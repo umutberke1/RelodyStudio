@@ -23,6 +23,20 @@ contextBridge.exposeInMainWorld("studio", {
             return () => ipcRenderer.removeListener("stems:event", listener);
         }
     },
+    mix: {
+        save: (id, mix) => ipcRenderer.invoke("library:update-mix", id, mix)
+    },
+    exporter: {
+        pick: options => ipcRenderer.invoke("export:pick", options),
+        start: job => ipcRenderer.invoke("export:start", job),
+        cancel: jobId => ipcRenderer.invoke("export:cancel", jobId),
+        reveal: file => ipcRenderer.invoke("export:reveal", file),
+        onEvent: fn => {
+            const listener = (_e, payload) => fn(payload);
+            ipcRenderer.on("export:event", listener);
+            return () => ipcRenderer.removeListener("export:event", listener);
+        }
+    },
     models: {
         status: () => ipcRenderer.invoke("models:status"),
         remove: id => ipcRenderer.invoke("models:remove", id)

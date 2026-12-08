@@ -12,6 +12,7 @@ export const ICONS = {
     plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>',
     split: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h4M6 8l3-4h5M6 8l3 4h5M9 8h5"/></svg>',
     redo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 4v3.5H9.5"/><path d="M12.6 7.5A5 5 0 1 0 13 10"/></svg>',
+    download: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>',
     check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>'
 };
 

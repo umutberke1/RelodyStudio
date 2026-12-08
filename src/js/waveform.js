@@ -20,7 +20,7 @@ export function computePeaks(buffer, buckets = 2000) {
 }
 
 /** Tuvali cihaz piksel oranına göre çizer; `progress` (0–1) öncesi vurgu rengiyle. */
-export function drawWaveform(canvas, peaks, progress, colors) {
+export function drawWaveform(canvas, peaks, progress, colors, { absolute = false } = {}) {
     const dpr = window.devicePixelRatio || 1;
     const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
     const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
@@ -33,9 +33,13 @@ export function drawWaveform(canvas, peaks, progress, colors) {
     ctx.fillRect(0, Math.floor(mid), w, Math.max(1, Math.round(dpr)));
     if (!peaks) return;
 
-    // Görselin tepeyi doldurması için en yüksek değere göre ölçekle (çok sessiz kayıtlar da görünsün).
-    let top = 0;
-    for (let i = 0; i < peaks.length; i++) top = Math.max(top, Math.abs(peaks[i]));
+    // Varsayılan: en yüksek değere göre ölçekle (sessiz kayıtlar da görünsün).
+    // absolute: 0 dBFS tam yükseklik; mikserde stem'lerin gerçek seviyeleri karşılaştırılabilsin.
+    let top = 1;
+    if (!absolute) {
+        top = 0;
+        for (let i = 0; i < peaks.length; i++) top = Math.max(top, Math.abs(peaks[i]));
+    }
     const scale = top > 0 ? (mid * 0.94) / top : 0;
 
     const buckets = peaks.length / 2;

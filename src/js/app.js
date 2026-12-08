@@ -2,6 +2,8 @@ import { t, setLanguage, resolveLanguage, formatDuration, formatClock, formatByt
 import { computePeaks, drawWaveform } from "./waveform.js";
 import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import * as stems from "./stems.js";
+import * as mixer from "./mixer.js";
+import * as exportDialog from "./exportDialog.js";
 
 const api = window.studio;
 
@@ -196,7 +198,6 @@ function renderMain() {
             <div id="stem-mount"></div>
 
             <section class="stages">
-                ${stageCard("mixer", p.stems ? "stage.soon" : "stage.needsStems", false)}
                 ${stageCard("midi", "stage.soon", false)}
             </section>
         </div>`;
@@ -215,7 +216,7 @@ function onProjectUpdated(project) {
         const mount = $("#stem-mount");
         if (mount) stems.mount(mount, project);
         const stages = $("#main .stages");
-        if (stages) stages.innerHTML = stageCard("mixer", project.stems ? "stage.soon" : "stage.needsStems", false) + stageCard("midi", "stage.soon", false);
+        if (stages) stages.innerHTML = stageCard("midi", "stage.soon", false);
     }
 }
 
@@ -282,7 +283,7 @@ function setupView(project) {
         if (project.durationSec == null && Number.isFinite(audio.duration)) saveMeta(project.id, { durationSec: audio.duration });
         updateTime();
     });
-    audio.addEventListener("play", () => { setPlayingUi(true); cancelAnimationFrame(view.raf); tick(); });
+    audio.addEventListener("play", () => { mixer.pause(); setPlayingUi(true); cancelAnimationFrame(view.raf); tick(); });
     audio.addEventListener("pause", () => { setPlayingUi(false); updateTime(); });
     audio.addEventListener("ended", () => { audio.currentTime = 0; updateTime(); });
 
@@ -379,7 +380,14 @@ function teardownView() {
     view = null;
 }
 
+/** Boşluk: çalan orijinali durdurur; stem'ler varsa mikseri, yoksa orijinali çalar/durdurur. */
 function togglePlay() {
+    if (view && !view.audio.paused) { view.audio.pause(); return; }
+    if (mixer.isMounted()) { mixer.toggle(); return; }
+    toggleSourcePlay();
+}
+
+function toggleSourcePlay() {
     if (!view || !(view.audio.duration > 0)) return;
     if (view.audio.paused) view.audio.play().catch(reportError);
     else view.audio.pause();
@@ -584,7 +592,7 @@ function bindEvents() {
         if (stems.handleClick(e)) return;
         const action = e.target.closest("[data-action]")?.dataset.action;
         if (action === "pick") pickFiles();
-        else if (action === "toggle-play") togglePlay();
+        else if (action === "toggle-play") toggleSourcePlay();
         else if (action === "rename") startRename();
         else if (action === "reveal") api.library.reveal(state.selectedId).catch(reportError);
         else if (action === "delete") removeSelected();
@@ -597,6 +605,7 @@ function bindEvents() {
         if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); return; }
         if (typing) return;
         if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(); }
+        else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
         else if (e.key === "F2") { e.preventDefault(); startRename(); }
         else if (e.key === "Delete" && selected()) { e.preventDefault(); removeSelected(); }
     });
@@ -623,8 +632,17 @@ async function start() {
         onProjectUpdated,
         settings: () => state.settings,
         saveSettings,
-        rerenderLibrary: renderLibrary
+        rerenderLibrary: renderLibrary,
+        mixerHooks: {
+            onPlay: () => view?.audio.pause(),
+            // Mikser kaydı yalnızca durumu günceller; görünümü yeniden çizmek çalan sesi keserdi.
+            onSaved: project => {
+                const i = state.projects.findIndex(p => p.id === project.id);
+                if (i >= 0) state.projects[i] = project;
+            }
+        }
     });
+    exportDialog.init();
     bindEvents();
     setupDragAndDrop();
     await refreshLibrary();

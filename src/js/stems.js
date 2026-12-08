@@ -1,6 +1,7 @@
 // Stem ayırma bölümü: model ve mod seçimi, ilerleme, iptal, oluşan stem'lerin listesi.
 import { t, formatDuration, formatBytes } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast } from "./ui.js";
+import * as mixer from "./mixer.js";
 
 const api = window.studio;
 const MODEL_RATE = 44100;
@@ -14,7 +15,6 @@ let modelStatus = {};
 let formOpenFor = null;        // stem'i olan projede "Yeniden ayır" açık mı
 let lastError = null;          // { projectId, code }
 let timer = 0;
-const preview = { audio: null, key: null };
 
 export function init(h) {
     host = h;
@@ -57,13 +57,13 @@ function chip(key) {
 
 /** Proje görünümüne bölümü yerleştirir (app.js çağırır). */
 export function mount(container, project) {
-    stopPreview();
+    mixer.unmount();
     container.innerHTML = `<section id="stem-section" class="panel" data-project-id="${project.id}" aria-labelledby="stem-heading"></section>`;
     render(project);
 }
 
 export function unmount() {
-    stopPreview();
+    mixer.unmount();
     clearInterval(timer);
     timer = 0;
 }
@@ -72,8 +72,13 @@ function render(project) {
     const el = section();
     if (!el || el.dataset.projectId !== project.id) return;
     const running = jobFor(project.id);
-    if (running) el.innerHTML = progressView();
-    else if (project.stems && formOpenFor !== project.id) el.innerHTML = resultView(project);
+    const showMixer = !running && project.stems && formOpenFor !== project.id;
+    // Mikser zaten bu projede açıksa yeniden kurma: çalan ses ve göstergeler kesilmesin.
+    if (showMixer && el.dataset.view === "mixer") return;
+    if (el.dataset.view === "mixer") mixer.unmount();
+    el.dataset.view = showMixer ? "mixer" : running ? "progress" : "form";
+    if (showMixer) mixer.mount(el, project, host.mixerHooks);
+    else if (running) el.innerHTML = progressView();
     else el.innerHTML = formView(project);
     if (running) { updateProgress(); startTimer(); }
 }
@@ -160,41 +165,6 @@ function progressView() {
             <span data-progress="text" aria-live="polite"></span>
             <span class="progress-time" data-progress="time"></span>
         </div>`;
-}
-
-function resultView(project) {
-    const st = project.stems;
-    const seconds = Math.round(st.seconds);
-    const meta = [
-        t(`model.${st.model}`),
-        t(st.device === "dml" ? "device.dml" : "device.cpu"),
-        t("stems.took", { time: formatDuration(seconds) })
-    ].join(" · ");
-    const rows = st.order.map(key => {
-        const part = st.parts[key];
-        const playing = preview.key === key;
-        const label = escapeHtml(t(playing ? "player.pause" : "stems.preview", { stem: stemLabel(key) }));
-        return `
-            <li class="stem-row" data-stem="${key}">
-                <i class="stem-swatch"></i>
-                <span class="stem-name">${escapeHtml(stemLabel(key))}</span>
-                <span class="stem-meta">${formatDuration(part.length / st.sampleRate)} · FLAC 24 bit</span>
-                <button class="btn btn-ghost btn-icon" type="button" data-stem-action="preview" data-key="${key}"
-                    aria-pressed="${playing}" title="${label}" aria-label="${label}">${playing ? ICONS.pause : ICONS.play}</button>
-            </li>`;
-    }).join("");
-    return `
-        <div class="panel-head">
-            <div>
-                <h2 id="stem-heading" class="panel-title">${escapeHtml(t("stems.done.title", { n: st.order.length }))}</h2>
-                <p class="panel-sub">${escapeHtml(meta)}</p>
-            </div>
-            <div class="panel-actions">
-                <button class="btn" type="button" data-stem-action="redo">${ICONS.redo}<span>${escapeHtml(t("stems.redo"))}</span></button>
-            </div>
-        </div>
-        <ul class="stem-list">${rows}</ul>
-        <p class="panel-note">${escapeHtml(t("stems.mixerSoon"))}</p>`;
 }
 
 /* ---------------- İlerleme ---------------- */
@@ -303,7 +273,7 @@ async function start(project) {
     const mode = modelId === "spleeter-2" ? "2" : s.stemMode === "custom" ? { type: "custom", stems: s.customStems } : s.stemMode;
     const options = { modelId, mode, device: s.device };
     lastError = null;
-    stopPreview();
+    mixer.unmount();
     job = { projectId: project.id, jobId: null, phase: "decode", fraction: 0, device: null, startedAt: Date.now(), options, cancelled: false };
     render(project);
     host.rerenderLibrary();
@@ -337,31 +307,6 @@ async function cancel() {
     if (job.jobId) await api.stems.cancel(job.jobId);
 }
 
-/* ---------------- Önizleme ---------------- */
-
-function stopPreview() {
-    if (preview.audio) {
-        preview.audio.pause();
-        preview.audio.removeAttribute("src");
-        preview.audio.load();
-    }
-    preview.audio = null;
-    preview.key = null;
-}
-
-function togglePreview(project, key) {
-    const wasKey = preview.key;
-    stopPreview();
-    if (wasKey !== key) {
-        const audio = new Audio(`media://lib/${project.id}/${project.stems.dir}/${encodeURIComponent(project.stems.parts[key].file)}`);
-        audio.addEventListener("ended", () => { stopPreview(); render(project); });
-        audio.play().catch(err => { console.error(err); toast(t("error.FAILED"), { error: true }); });
-        preview.audio = audio;
-        preview.key = key;
-    }
-    render(project);
-}
-
 /* ---------------- Olaylar ---------------- */
 
 export function handleClick(e) {
@@ -371,9 +316,8 @@ export function handleClick(e) {
     const action = btn.dataset.stemAction;
     if (action === "start") start(project);
     else if (action === "cancel") cancel();
-    else if (action === "redo") { formOpenFor = project.id; stopPreview(); render(project); }
+    else if (action === "redo") { formOpenFor = project.id; render(project); }
     else if (action === "close-form") { formOpenFor = null; lastError = null; render(project); }
-    else if (action === "preview") togglePreview(project, btn.dataset.key);
     return true;
 }
 
