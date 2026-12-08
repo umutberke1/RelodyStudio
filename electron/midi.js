@@ -1,0 +1,168 @@
+// Ses → MIDI işleri, kayıtlı notalar ve .mid dışa aktarma.
+// Dönüştürme ayrı bir utilityProcess'te çalışır; aynı anda tek iş.
+const { utilityProcess, dialog, shell } = require("electron");
+const fs = require("fs/promises");
+const path = require("path");
+const crypto = require("crypto");
+const library = require("./library");
+const { writeMidi } = require("./engine/midiFile");
+const { safeName } = require("./exporter");
+
+const SR = 22050;
+const MAX_SAMPLES = 20 * 60 * SR;
+const SOURCE_KEYS = ["mix", "vocals", "drums", "bass", "other", "accompaniment", "instruments", "remaining"];
+// General MIDI program (0 tabanlı): vokal → Voice Oohs, bas → Fingered Bass, diğerleri → piyano.
+const PROGRAMS = { vocals: 53, bass: 33 };
+const MONO_KEYS = new Set(["vocals", "bass"]);
+// Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
+const RANGES = { vocals: [70, 1400], bass: [30, 600] };
+const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8];   // kapalı, 1/8, 1/16, 1/32 (vuruş cinsinden)
+
+let current = null;
+const written = new Set();
+
+const fail = (code, message = code) => Object.assign(new Error(message), { code });
+const active = () => (current ? { jobId: current.id, projectId: current.projectId } : null);
+
+/** Arayüzün seçtiği ayarlardan kaynak başına Basic Pitch seçenekleri (doğrulanmış). */
+function sourceOptions(key, settings) {
+    const s = Math.min(100, Math.max(0, Number(settings?.sensitivity ?? 50))) / 100;
+    const minNoteMs = Math.min(500, Math.max(30, Number(settings?.minNoteMs ?? 80)));
+    const [minFreq, maxFreq] = RANGES[key] || [null, null];
+    return {
+        onsetThresh: 0.7 - 0.4 * s,      // %50 → 0,5 (başvuru varsayılanı)
+        frameThresh: 0.4 - 0.2 * s,      // %50 → 0,3
+        minNoteMs, minFreq, maxFreq,
+        mono: settings?.mono !== false && MONO_KEYS.has(key),
+        cleanHarmonics: settings?.cleanHarmonics !== false
+    };
+}
+
+const validSamples = a => a instanceof Float32Array && a.length > SR && a.length <= MAX_SAMPLES;
+
+/**
+ * payload: { sources: [{ key, samples }], tempoSamples, settings }
+ * send(channel, payload): arayüze olay gönderir.
+ */
+async function start(projectId, payload, send) {
+    library.assertId(projectId);
+    if (current) throw fail("MIDI_BUSY");
+    const project = await library.get(projectId);
+    const sources = Array.isArray(payload?.sources) ? payload.sources : [];
+    if (!sources.length || sources.length > 6) throw fail("NO_AUDIO");
+    const seen = new Set();
+    for (const src of sources) {
+        const ok = SOURCE_KEYS.includes(src?.key) && !seen.has(src.key)
+            && (src.key === "mix" || project.stems?.order.includes(src.key));
+        if (!ok) throw fail("NO_AUDIO", "Invalid source");
+        if (!validSamples(src.samples)) throw fail("NO_AUDIO");
+        seen.add(src.key);
+    }
+    const tempoSamples = validSamples(payload.tempoSamples) ? payload.tempoSamples : null;
+    const settings = payload.settings || {};
+
+    const id = crypto.randomUUID();
+    const child = utilityProcess.fork(path.join(__dirname, "engine", "midiProcess.js"), [], {
+        serviceName: "Relody audio to MIDI", stdio: "pipe"
+    });
+    const job = current = { id, projectId, child, cancelled: false, finished: false };
+    const emit = (type, data) => send("midi:event", { type, jobId: id, projectId, ...data });
+    child.stdout?.on("data", d => process.stdout.write(`[midi] ${d}`));
+    child.stderr?.on("data", d => process.stderr.write(`[midi] ${d}`));
+
+    const finish = (type, data) => {
+        if (job.finished) return;
+        job.finished = true;
+        if (current === job) current = null;
+        emit(type, data);
+        child.kill();
+    };
+    child.on("message", async msg => {
+        if (msg.type === "progress") emit("progress", msg);
+        else if (msg.type === "error") finish(job.cancelled ? "cancelled" : "error", { code: msg.code, message: msg.message });
+        else if (msg.type === "done") {
+            try {
+                const r = msg.result;
+                const data = {
+                    version: 1,
+                    createdAt: new Date().toISOString(),
+                    bpm: r.tempo?.bpm ?? null,
+                    detectedBpm: r.tempo?.bpm ?? null,
+                    firstBeat: r.tempo?.firstBeat ?? 0,
+                    settings: {
+                        sensitivity: Number(settings.sensitivity ?? 50), minNoteMs: Number(settings.minNoteMs ?? 80),
+                        mono: settings.mono !== false, cleanHarmonics: settings.cleanHarmonics !== false
+                    },
+                    seconds: r.seconds,
+                    tracks: r.tracks.map(t => ({ key: t.key, program: PROGRAMS[t.key] ?? 0, notes: t.notes }))
+                };
+                finish("done", { project: await library.setMidi(projectId, data) });
+            } catch (err) {
+                finish("error", { code: "SAVE_FAILED", message: err.message });
+            }
+        }
+    });
+    child.on("exit", code => {
+        if (!job.finished) finish(job.cancelled ? "cancelled" : "error", { code: "CRASHED", message: `Engine exited (${code})` });
+    });
+
+    child.postMessage({
+        type: "start",
+        job: { sources: sources.map(s => ({ key: s.key, samples: s.samples, options: sourceOptions(s.key, settings) })), tempoSamples }
+    });
+    emit("started", {});
+    return { jobId: id };
+}
+
+function cancel(jobId) {
+    if (!current || current.id !== jobId) return false;
+    const job = current;
+    job.cancelled = true;
+    job.child.postMessage({ type: "cancel" });
+    setTimeout(() => { if (!job.finished) job.child.kill(); }, 1500);
+    return true;
+}
+
+function shutdown() {
+    current?.child.kill();
+}
+
+/**
+ * .mid dosyası yazar. options: { keys (izler), quantize (QUANTIZE dizini), labels { key: ad } }
+ * Kullanıcı kaydetme penceresini kapatırsa null döner.
+ */
+async function exportFile(win, projectId, options) {
+    const project = await library.get(projectId);
+    const data = await library.readMidi(projectId);
+    const keys = Array.isArray(options?.keys) ? options.keys : [];
+    const tracks = data.tracks.filter(t => keys.includes(t.key));
+    if (!tracks.length) throw fail("NO_TRACKS");
+    const quantize = QUANTIZE[options?.quantize] ?? 0;
+    const label = key => String(options?.labels?.[key] ?? key).slice(0, 60);
+
+    let file;
+    const testDir = process.env.RELODY_CAPTURE && process.env.RELODY_EXPORT_DIR;   // yalnızca otomatik testte
+    if (testDir) file = path.join(testDir, `${safeName(project.name)}.mid`);
+    else {
+        const res = await dialog.showSaveDialog(win, {
+            defaultPath: `${safeName(project.name)}.mid`,
+            filters: [{ name: "MIDI", extensions: ["mid"] }]
+        });
+        if (res.canceled || !res.filePath) return null;
+        file = res.filePath;
+        if (!/\.midi?$/i.test(file)) file += ".mid";
+    }
+    const bytes = writeMidi({
+        name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize,
+        tracks: tracks.map(t => ({ name: label(t.key), program: t.program, notes: t.notes }))
+    });
+    await fs.writeFile(file, bytes);
+    written.add(file);
+    return { file, tracks: tracks.length, notes: tracks.reduce((s, t) => s + t.notes.length, 0) };
+}
+
+function reveal(file) {
+    if (written.has(file)) shell.showItemInFolder(file);
+}
+
+module.exports = { start, cancel, active, shutdown, exportFile, reveal, sourceOptions, QUANTIZE };

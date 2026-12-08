@@ -167,6 +167,50 @@ const updateMix = (id, mix) => serialize(id, async () => {
     return project;
 });
 
+const MIDI_FILE = "midi.json";
+
+/** Notalar ayrı dosyada; project.json'da yalnızca özet tutulur (kitaplık listesi hafif kalsın). */
+function midiSummary(data) {
+    return {
+        file: MIDI_FILE, createdAt: data.createdAt, bpm: data.bpm, detectedBpm: data.detectedBpm,
+        tracks: data.tracks.map(t => ({ key: t.key, count: t.notes.length }))
+    };
+}
+
+const setMidi = (id, data) => serialize(id, async () => {
+    const dir = projectDir(id);
+    const project = await readProject(id);
+    const tmp = path.join(dir, `${MIDI_FILE}.tmp`);
+    await fs.writeFile(tmp, JSON.stringify(data), "utf8");
+    await fs.rename(tmp, path.join(dir, MIDI_FILE));
+    project.midi = midiSummary(data);
+    project.updatedAt = data.createdAt;
+    await writeProject(project);
+    return project;
+});
+
+async function readMidi(id) {
+    const project = await readProject(assertId(id));
+    if (!project.midi) throw Object.assign(new Error("Project has no MIDI"), { code: "NO_MIDI" });
+    return JSON.parse(await fs.readFile(path.join(projectDir(id), MIDI_FILE), "utf8"));
+}
+
+/** Kullanıcının düzelttiği tempo (40–240 BPM). */
+const updateMidi = (id, patch) => serialize(id, async () => {
+    const data = await readMidi(id);
+    const bpm = Number(patch?.bpm);
+    if (Number.isFinite(bpm)) data.bpm = Math.min(240, Math.max(40, Math.round(bpm * 100) / 100));
+    const dir = projectDir(id);
+    const tmp = path.join(dir, `${MIDI_FILE}.tmp`);
+    await fs.writeFile(tmp, JSON.stringify(data), "utf8");
+    await fs.rename(tmp, path.join(dir, MIDI_FILE));
+    const project = await readProject(id);
+    project.midi = midiSummary(data);
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return project;
+});
+
 /** Yarım kalmış ayırmaların geçici klasörlerini temizler (uygulama ayırma sırasında kapanmışsa). */
 async function cleanupTemp() {
     const entries = await fs.readdir(root, { withFileTypes: true });
@@ -187,5 +231,5 @@ const remove = id => serialize(id, async () => {
 
 module.exports = {
     AUDIO_EXTENSIONS, init, isValidId, assertId, projectDir, list, get, importFiles, rename, updateMeta, remove,
-    setStems, updateMix, cleanupTemp, serialize
+    setStems, updateMix, setMidi, readMidi, updateMidi, cleanupTemp, serialize
 };

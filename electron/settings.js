@@ -1,7 +1,8 @@
 const fs = require("fs/promises");
 const path = require("path");
 
-const DEFAULTS = { language: null, sidebarWidth: 288, device: "auto", stemModel: "htdemucs", stemMode: "4", customStems: ["vocals", "drums"] };
+const DEFAULTS = { language: null, sidebarWidth: 288, device: "auto", stemModel: "htdemucs", stemMode: "4", customStems: ["vocals", "drums"],
+    midi: { sensitivity: 50, minNoteMs: 80, mono: true, cleanHarmonics: true } };
 const LANGUAGES = ["tr", "en"];
 const DEVICES = ["auto", "cpu"];
 const STEM_MODELS = ["spleeter-2", "spleeter-4", "htdemucs"];
@@ -29,11 +30,23 @@ function sanitize(s) {
         device: pick(s.device, DEVICES, DEFAULTS.device),
         stemModel: pick(s.stemModel, STEM_MODELS, DEFAULTS.stemModel),
         stemMode: pick(s.stemMode, STEM_MODES, DEFAULTS.stemMode),
-        customStems: custom.length >= 2 && custom.length <= 3 ? custom : DEFAULTS.customStems
+        customStems: custom.length >= 2 && custom.length <= 3 ? custom : DEFAULTS.customStems,
+        midi: sanitizeMidi(s.midi)
     };
 }
 
-const get = () => ({ ...current, customStems: [...current.customStems] });
+function sanitizeMidi(m) {
+    const d = DEFAULTS.midi;
+    const num = (v, min, max, def) => (Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : def);
+    return {
+        sensitivity: num(m?.sensitivity, 0, 100, d.sensitivity),
+        minNoteMs: num(m?.minNoteMs, 30, 500, d.minNoteMs),
+        mono: typeof m?.mono === "boolean" ? m.mono : d.mono,
+        cleanHarmonics: typeof m?.cleanHarmonics === "boolean" ? m.cleanHarmonics : d.cleanHarmonics
+    };
+}
+
+const get = () => ({ ...current, customStems: [...current.customStems], midi: { ...current.midi } });
 
 async function set(patch) {
     if (!patch || typeof patch !== "object") throw new Error("Invalid settings");
