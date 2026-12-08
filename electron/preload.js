@@ -13,6 +13,20 @@ contextBridge.exposeInMainWorld("studio", {
         remove: id => ipcRenderer.invoke("library:remove", id),
         reveal: id => ipcRenderer.invoke("library:reveal", id)
     },
+    stems: {
+        start: (projectId, options, channels) => ipcRenderer.invoke("stems:start", projectId, options, channels),
+        cancel: jobId => ipcRenderer.invoke("stems:cancel", jobId),
+        active: () => ipcRenderer.invoke("stems:active"),
+        onEvent: fn => {
+            const listener = (_e, payload) => fn(payload);
+            ipcRenderer.on("stems:event", listener);
+            return () => ipcRenderer.removeListener("stems:event", listener);
+        }
+    },
+    models: {
+        status: () => ipcRenderer.invoke("models:status"),
+        remove: id => ipcRenderer.invoke("models:remove", id)
+    },
     settings: {
         get: () => ipcRenderer.invoke("settings:get"),
         set: patch => ipcRenderer.invoke("settings:set", patch)

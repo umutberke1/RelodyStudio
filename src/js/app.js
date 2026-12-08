@@ -1,8 +1,9 @@
 import { t, setLanguage, resolveLanguage, formatDuration, formatClock, formatBytes, formatDate, fold } from "./i18n.js";
 import { computePeaks, drawWaveform } from "./waveform.js";
+import { $, escapeHtml, ICONS, toast } from "./ui.js";
+import * as stems from "./stems.js";
 
 const api = window.studio;
-const $ = sel => document.querySelector(sel);
 
 const state = {
     projects: [],
@@ -17,29 +18,8 @@ const state = {
 const peaksCache = new Map();     // proje id → Float32Array
 let view = null;                  // açık projenin oynatıcı durumu
 
-const ICONS = {
-    play: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4a.6.6 0 0 0 .9.5l8.2-5.2a.6.6 0 0 0 0-1L5.4 2.3a.6.6 0 0 0-.9.5Z"/></svg>',
-    pause: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="0.8"/><rect x="9.5" y="2.5" width="3" height="11" rx="0.8"/></svg>',
-    rename: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>',
-    folder: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.5h4.9A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>',
-    trash: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>',
-    upload: '<svg viewBox="0 0 24 24" aria-hidden="true" class="dropzone-icon"><path d="M12 15V4M7 9l5-5 5 5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>',
-    plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>'
-};
-
-const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const mediaUrl = p => `media://lib/${p.id}/${encodeURIComponent(p.source.file)}`;
 const selected = () => state.projects.find(p => p.id === state.selectedId) || null;
-
-/* ---------------- Bildirimler ---------------- */
-
-function toast(message, { error = false } = {}) {
-    const el = document.createElement("div");
-    el.className = "toast" + (error ? " is-error" : "");
-    el.textContent = message;
-    $("#toasts").append(el);
-    setTimeout(() => el.remove(), error ? 8000 : 4000);
-}
 
 function reportError(err) {
     console.error(err);
@@ -61,6 +41,18 @@ function projectMeta(p) {
     return parts.join(" · ");
 }
 
+function itemBadges(p) {
+    const job = stems.jobFor(p.id);
+    if (job) {
+        const pct = Math.round((job.fraction || 0) * 100);
+        return `<span class="item-progress" title="${escapeHtml(t("stems.running"))}">${pct}%</span>`;
+    }
+    return `<span class="item-badges">
+        <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t(p.stems ? "library.stems" : "library.noStems"))}"></i>
+        <i class="item-dot${p.midi ? " is-on" : ""}" data-kind="midi" title="${escapeHtml(t(p.midi ? "library.midi" : "library.noMidi"))}"></i>
+    </span>`;
+}
+
 function renderLibrary() {
     const list = $("#library-list");
     const items = visibleProjects();
@@ -76,10 +68,7 @@ function renderLibrary() {
             aria-selected="${p.id === state.selectedId}">
             <span class="item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             <span class="item-meta">${escapeHtml(projectMeta(p))}</span>
-            <span class="item-badges">
-                <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t("library.stems"))}"></i>
-                <i class="item-dot${p.midi ? " is-on" : ""}" data-kind="midi" title="${escapeHtml(t("library.midi"))}"></i>
-            </span>
+            ${itemBadges(p)}
         </li>`).join("");
     list.tabIndex = items.length ? 0 : -1;
     const active = items[state.activeIndex];
@@ -204,13 +193,30 @@ function renderMain() {
                 <div class="player-time"><span class="now">${formatClock(0)}</span><span class="total">${formatDuration(p.durationSec)}</span></div>
             </section>
 
+            <div id="stem-mount"></div>
+
             <section class="stages">
-                ${stageCard("stems", "stage.soon", true)}
                 ${stageCard("mixer", p.stems ? "stage.soon" : "stage.needsStems", false)}
                 ${stageCard("midi", "stage.soon", false)}
             </section>
         </div>`;
     setupView(p);
+    stems.mount($("#stem-mount"), p);
+}
+
+/** Ayırma bitince ya da meta değişince projeyi günceller; oynatıcıyı bozmadan yalnızca ilgili bölümleri çizer. */
+function onProjectUpdated(project) {
+    const i = state.projects.findIndex(p => p.id === project.id);
+    if (i < 0) return;
+    state.projects[i] = project;
+    renderLibrary();
+    if (state.selectedId === project.id) {
+        refreshProjectMeta(project);
+        const mount = $("#stem-mount");
+        if (mount) stems.mount(mount, project);
+        const stages = $("#main .stages");
+        if (stages) stages.innerHTML = stageCard("mixer", project.stems ? "stage.soon" : "stage.needsStems", false) + stageCard("midi", "stage.soon", false);
+    }
 }
 
 function iconButton(action, key, icon) {
@@ -362,6 +368,7 @@ function refreshProjectMeta(p) {
 }
 
 function teardownView() {
+    stems.unmount();
     if (!view) return;
     view.alive = false;
     cancelAnimationFrame(view.raf);
@@ -432,6 +439,7 @@ function confirmDialog({ title, body, ok }) {
 async function removeSelected() {
     const p = selected();
     if (!p) return;
+    if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true }); return; }
     const ok = await confirmDialog({
         title: t("confirm.delete.title", { name: p.name }),
         body: t("confirm.delete.body"),
@@ -460,8 +468,18 @@ async function removeSelected() {
 function openSettings() {
     const dlg = $("#settings-dialog");
     for (const r of dlg.querySelectorAll('input[name="language"]')) r.checked = r.value === (state.settings.language ?? "");
+    for (const r of dlg.querySelectorAll('input[name="device"]')) r.checked = r.value === state.settings.device;
     $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
+    stems.renderModelList($("#model-list"));
     dlg.showModal();
+    stems.refreshModelStatus().then(() => stems.renderModelList($("#model-list")));
+}
+
+async function saveSettings(patch) {
+    try {
+        state.settings = await api.settings.set(patch);
+    } catch (err) { reportError(err); }
+    return state.settings;
 }
 
 async function changeLanguage(value) {
@@ -521,6 +539,14 @@ function bindEvents() {
     $("#settings-btn").addEventListener("click", openSettings);
     $("#settings-dialog").addEventListener("change", e => {
         if (e.target.name === "language") changeLanguage(e.target.value);
+        else if (e.target.name === "device") saveSettings({ device: e.target.value }).then(() => {
+            const p = selected();
+            if (p && !stems.isBusy()) stems.mount($("#stem-mount"), p);
+        });
+    });
+    $("#model-list").addEventListener("click", e => {
+        const id = e.target.closest("[data-model-remove]")?.dataset.modelRemove;
+        if (id) stems.removeModel(id, $("#model-list"));
     });
 
     $("#search").addEventListener("input", e => {
@@ -553,7 +579,9 @@ function bindEvents() {
         if (state.activeIndex < 0 && visibleProjects().length) { state.activeIndex = 0; renderLibrary(); }
     });
 
+    $("#main").addEventListener("change", e => { stems.handleChange(e).catch(reportError); });
     $("#main").addEventListener("click", e => {
+        if (stems.handleClick(e)) return;
         const action = e.target.closest("[data-action]")?.dataset.action;
         if (action === "pick") pickFiles();
         else if (action === "toggle-play") togglePlay();
@@ -590,6 +618,13 @@ async function start() {
     state.systemLocale = appInfo.locale;
     setLanguage(resolveLanguage(settings.language, appInfo.locale));
     setupResizer();
+    stems.init({
+        getProject: id => state.projects.find(p => p.id === id) || null,
+        onProjectUpdated,
+        settings: () => state.settings,
+        saveSettings,
+        rerenderLibrary: renderLibrary
+    });
     bindEvents();
     setupDragAndDrop();
     await refreshLibrary();

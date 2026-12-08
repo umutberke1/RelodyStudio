@@ -76,6 +76,15 @@
                 <label class="radio"><input type="radio" name="language" value="tr"><span>Türkçe</span></label>
                 <label class="radio"><input type="radio" name="language" value="en"><span>English</span></label>
             </fieldset>
+            <fieldset class="field">
+                <legend data-i18n="settings.device">Processing hardware</legend>
+                <label class="radio"><input type="radio" name="device" value="auto"><span data-i18n="settings.device.auto">Automatic</span></label>
+                <label class="radio"><input type="radio" name="device" value="cpu"><span data-i18n="settings.device.cpu">CPU only</span></label>
+            </fieldset>
+            <div class="field">
+                <h3 class="field-title" data-i18n="settings.models">Stem models</h3>
+                <ul id="model-list" class="model-list"></ul>
+            </div>
             <p id="settings-about" class="dialog-note"></p>
             <div class="dialog-actions">
                 <button class="btn btn-primary" value="close" data-i18n="common.close">Close</button>

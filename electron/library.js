@@ -132,10 +132,41 @@ const updateMeta = (id, meta) => serialize(id, async () => {
     return project;
 });
 
+const STEMS_DIR = "stems";
+const isTempStems = name => /^stems\.[0-9a-f-]{36}\.tmp$/.test(name);
+
+/** Ayırma bitince geçici klasörü `stems/` yapar; varsa eski stem'lerin yerini alır. */
+const setStems = (id, tmpName, result) => serialize(id, async () => {
+    if (!isTempStems(tmpName)) throw new Error("Invalid stems folder");
+    const dir = projectDir(id);
+    const project = await readProject(id);
+    await fs.rm(path.join(dir, STEMS_DIR), { recursive: true, force: true });
+    await fs.rename(path.join(dir, tmpName), path.join(dir, STEMS_DIR));
+    project.stems = { ...result, dir: STEMS_DIR, createdAt: new Date().toISOString() };
+    project.updatedAt = project.stems.createdAt;
+    await writeProject(project);
+    return project;
+});
+
+/** Yarım kalmış ayırmaların geçici klasörlerini temizler (uygulama ayırma sırasında kapanmışsa). */
+async function cleanupTemp() {
+    const entries = await fs.readdir(root, { withFileTypes: true });
+    for (const e of entries) {
+        if (!e.isDirectory() || !isValidId(e.name)) continue;
+        const inner = await fs.readdir(path.join(root, e.name)).catch(() => []);
+        for (const name of inner.filter(isTempStems)) {
+            await fs.rm(path.join(root, e.name, name), { recursive: true, force: true });
+        }
+    }
+}
+
 /** Klasörü Geri Dönüşüm Kutusu'na taşır; kalıcı silme yapmaz. */
 const remove = id => serialize(id, async () => {
     await trash(projectDir(id));
     return true;
 });
 
-module.exports = { AUDIO_EXTENSIONS, init, isValidId, assertId, projectDir, list, get, importFiles, rename, updateMeta, remove };
+module.exports = {
+    AUDIO_EXTENSIONS, init, isValidId, assertId, projectDir, list, get, importFiles, rename, updateMeta, remove,
+    setStems, cleanupTemp, serialize
+};
