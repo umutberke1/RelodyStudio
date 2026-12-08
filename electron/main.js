@@ -6,6 +6,7 @@ const { pathToFileURL } = require("url");
 const library = require("./library");
 const settings = require("./settings");
 const stemJobs = require("./stemJobs");
+const exporter = require("./exporter");
 const models = require("./engine/models");
 
 const modelsRoot = () => path.join(app.getPath("userData"), "models");
@@ -131,6 +132,20 @@ function registerIpc(getWindow) {
         }
     });
     handle("stems:cancel", jobId => stemJobs.cancel(jobId));
+    handle("library:update-mix", (id, mix) => library.updateMix(id, mix));
+
+    handle("export:pick", options => exporter.pickTarget(getWindow(), options || {}));
+    ipcMain.handle("export:start", (event, job) => {
+        if (!event.senderFrame || !event.senderFrame.url.startsWith(APP_ORIGIN)) throw new Error("Untrusted sender");
+        const wc = event.sender;
+        try {
+            return exporter.start(job, (ch, payload) => { if (!wc.isDestroyed()) wc.send(ch, payload); });
+        } catch (err) {
+            return { error: err.code || "EXPORT_FAILED", message: err.message };
+        }
+    });
+    handle("export:cancel", jobId => exporter.cancel(jobId));
+    handle("export:reveal", file => exporter.reveal(file));
     handle("stems:active", () => stemJobs.active());
     handle("models:status", () => models.status(modelsRoot()));
     handle("models:remove", async id => {

@@ -143,7 +143,26 @@ const setStems = (id, tmpName, result) => serialize(id, async () => {
     await fs.rm(path.join(dir, STEMS_DIR), { recursive: true, force: true });
     await fs.rename(path.join(dir, tmpName), path.join(dir, STEMS_DIR));
     project.stems = { ...result, dir: STEMS_DIR, createdAt: new Date().toISOString() };
+    project.mix = null;   // eski mikser ayarları yeni stem düzenine uymayabilir
     project.updatedAt = project.stems.createdAt;
+    await writeProject(project);
+    return project;
+});
+
+/** Mikser ayarları: stem başına { gain (dB), pan, mute, solo }. Yalnızca var olan stem'ler kabul edilir. */
+const updateMix = (id, mix) => serialize(id, async () => {
+    const project = await readProject(id);
+    if (!project.stems) throw new Error("Project has no stems");
+    const clean = {};
+    for (const key of project.stems.order) {
+        const m = mix?.[key];
+        if (!m) continue;
+        const gain = Number.isFinite(m.gain) ? Math.min(12, Math.max(-60, m.gain)) : 0;
+        const pan = Number.isFinite(m.pan) ? Math.min(1, Math.max(-1, m.pan)) : 0;
+        clean[key] = { gain, pan, mute: m.mute === true, solo: m.solo === true };
+    }
+    project.mix = clean;
+    project.updatedAt = new Date().toISOString();
     await writeProject(project);
     return project;
 });
@@ -168,5 +187,5 @@ const remove = id => serialize(id, async () => {
 
 module.exports = {
     AUDIO_EXTENSIONS, init, isValidId, assertId, projectDir, list, get, importFiles, rename, updateMeta, remove,
-    setStems, cleanupTemp, serialize
+    setStems, updateMix, cleanupTemp, serialize
 };

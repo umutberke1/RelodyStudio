@@ -37,12 +37,15 @@ function peakOf(channels) {
     return peak;
 }
 
-/** `channels` (Float32Array[]) → dosya. Dönen: { scale, peak, length, channels }. */
-async function writeFlac(file, channels, sampleRate) {
+/**
+ * `channels` (Float32Array[]) → dosya. Dönen: { scale, peak, length, channels }.
+ * allowScale: tepe 1'i aşarsa bölerek sakla (stem deposu); false ise kırp (dışa aktarma).
+ */
+async function writeFlac(file, channels, sampleRate, { allowScale = true } = {}) {
     const Flac = await loadFlac();
     const length = channels[0].length;
     const peak = peakOf(channels);
-    const scale = Math.max(1, peak);
+    const scale = allowScale ? Math.max(1, peak) : 1;
     const encoder = Flac.create_libflac_encoder(sampleRate, channels.length, 24, 5, length, true);
     if (!encoder) throw new Error("Could not create the FLAC encoder");
     const fd = fs.openSync(file, "w");
