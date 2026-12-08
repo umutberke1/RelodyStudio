@@ -37,6 +37,20 @@ contextBridge.exposeInMainWorld("studio", {
             return () => ipcRenderer.removeListener("export:event", listener);
         }
     },
+    midi: {
+        start: (projectId, payload) => ipcRenderer.invoke("midi:start", projectId, payload),
+        cancel: jobId => ipcRenderer.invoke("midi:cancel", jobId),
+        active: () => ipcRenderer.invoke("midi:active"),
+        get: id => ipcRenderer.invoke("midi:get", id),
+        update: (id, patch) => ipcRenderer.invoke("midi:update", id, patch),
+        exportFile: (id, options) => ipcRenderer.invoke("midi:export", id, options),
+        reveal: file => ipcRenderer.invoke("midi:reveal", file),
+        onEvent: fn => {
+            const listener = (_e, payload) => fn(payload);
+            ipcRenderer.on("midi:event", listener);
+            return () => ipcRenderer.removeListener("midi:event", listener);
+        }
+    },
     models: {
         status: () => ipcRenderer.invoke("models:status"),
         remove: id => ipcRenderer.invoke("models:remove", id)

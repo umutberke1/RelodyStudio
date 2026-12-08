@@ -196,6 +196,7 @@ mark { background: var(--accent-wash); color: var(--accent-strong); border-radiu
 [data-stem="accompaniment"] { --c: var(--stem-other); }
 [data-stem="instruments"] { --c: var(--stem-bass); }
 [data-stem="remaining"] { --c: var(--text-3); }
+[data-stem="mix"] { --c: var(--accent); }
 
 /* Paneller */
 .panel {
@@ -256,7 +257,7 @@ mark { background: var(--accent-wash); color: var(--accent-strong); border-radiu
     background: var(--surface-2); border: 1px solid var(--line); font-size: var(--fs-sm);
 }
 .stem-chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
-.pick { cursor: pointer; }
+.pick { position: relative; cursor: pointer; }
 .pick input { position: absolute; opacity: 0; pointer-events: none; }
 .pick input:checked + .stem-chip { border-color: var(--c); background: color-mix(in oklch, var(--c) 18%, var(--surface-1)); }
 .pick input:not(:checked) + .stem-chip { color: var(--text-3); }
@@ -371,6 +372,41 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .check { display: flex; align-items: center; gap: var(--sp-2); cursor: pointer; }
 .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 .file-list { margin: 0; padding: var(--sp-3) var(--sp-4); list-style: none; background: var(--surface-0); border-radius: var(--radius-md); display: grid; gap: var(--sp-1); font: var(--fs-sm) var(--font-mono); color: var(--text-2); user-select: text; max-height: 160px; overflow: auto; }
+
+/* Ses → MIDI */
+.slider-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3) var(--sp-6); }
+.slider-field { display: grid; gap: var(--sp-1); }
+.slider-field input { width: 100%; }
+.slider-ends { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--fs-xs); color: var(--text-3); }
+.slider-ends output { font: var(--fs-sm) var(--font-mono); color: var(--text-1); font-variant-numeric: tabular-nums; }
+.check .field-hint { margin-left: var(--sp-1); }
+.chip-count { font: var(--fs-xs) var(--font-mono); color: var(--text-3); margin-left: 2px; font-variant-numeric: tabular-nums; }
+.midi-transport { flex-wrap: wrap; row-gap: var(--sp-2); }
+.midi-orig { font-size: var(--fs-sm); color: var(--text-2); }
+.midi-readout { margin-right: auto; min-width: 0; font: var(--fs-sm) var(--font-mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.bpm-field { display: flex; align-items: center; gap: var(--sp-2); }
+.bpm-field input {
+    width: 76px; height: var(--control-h); padding: 0 var(--sp-2); border-radius: var(--radius-md);
+    background: var(--surface-1); color: var(--text-1); border: 1px solid var(--line-strong);
+    font: var(--fs-md) var(--font-mono); font-variant-numeric: tabular-nums;
+}
+.bpm-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.zoom-group { display: flex; gap: 2px; }
+.zoom-group svg { width: 16px; height: 16px; }
+.midi-tracks .midi-tempo-hint { margin-left: auto; }
+.roll-wrap { position: relative; display: grid; border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--surface-0); }
+.roll { display: block; width: 100%; height: clamp(260px, 42vh, 460px); cursor: text; outline: none; }
+.roll:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.roll-empty { position: absolute; inset: 0 0 12px; display: grid; place-items: center; color: var(--text-3); font-size: var(--fs-sm); pointer-events: none; }
+.roll-scroll { overflow-x: auto; overflow-y: hidden; height: 12px; border-top: 1px solid var(--line); }
+.roll-scroll > div { height: 1px; }
+.roll-scroll::-webkit-scrollbar { height: 10px; }
+.toast-action {
+    margin-left: var(--sp-3); padding: 0; border: 0; background: none; cursor: pointer;
+    color: var(--accent); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px;
+}
+.toast-action:hover { color: var(--accent-strong); }
+@media (max-width: 900px) { .slider-grid { grid-template-columns: 1fr; } }
 
 /* Aşamalar */
 .stages { display: grid; grid-template-columns: 1fr; gap: var(--sp-4); }

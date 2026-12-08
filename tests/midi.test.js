@@ -1,0 +1,152 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const ort = require("onnxruntime-node");
+const bp = require("../electron/engine/basicPitch");
+const { detectTempo } = require("../electron/engine/tempo");
+const { writeMidi, PPQ } = require("../electron/engine/midiFile");
+
+/* ---------- küçük SMF okuyucu (yalnızca test için) ---------- */
+function readMidi(buf) {
+    assert.equal(buf.toString("ascii", 0, 4), "MThd");
+    const format = buf.readUInt16BE(8), ntrks = buf.readUInt16BE(10), division = buf.readUInt16BE(12);
+    let pos = 14;
+    const tracks = [];
+    for (let k = 0; k < ntrks; k++) {
+        assert.equal(buf.toString("ascii", pos, pos + 4), "MTrk");
+        const len = buf.readUInt32BE(pos + 4);
+        let p = pos + 8;
+        const end = p + len;
+        let tick = 0, status = 0;
+        const events = [];
+        const vlq = () => { let v = 0, b; do { b = buf[p++]; v = (v << 7) | (b & 0x7f); } while (b & 0x80); return v; };
+        while (p < end) {
+            tick += vlq();
+            if (buf[p] & 0x80) status = buf[p++];
+            if (status === 0xff) {
+                const type = buf[p++], l = vlq();
+                events.push({ tick, meta: type, data: buf.subarray(p, p + l) });
+                p += l;
+            } else {
+                const kind = status & 0xf0, ch = status & 0x0f;
+                if (kind === 0xc0) events.push({ tick, kind, ch, a: buf[p++] });
+                else { events.push({ tick, kind, ch, a: buf[p++], b: buf[p++] }); }
+            }
+        }
+        tracks.push(events);
+        pos = end;
+    }
+    return { format, ntrks, division, tracks };
+}
+
+test("writeMidi: format 1, tempo izi, kaynak başına iz ve kanal", () => {
+    const tracks = Array.from({ length: 11 }, (_, i) => ({ name: `T${i}`, program: i, notes: [[60 + i, 0.5, 1, 100]] }));
+    const m = readMidi(writeMidi({ name: "Şarkı", bpm: 120, tracks }));
+    assert.equal(m.format, 1);
+    assert.equal(m.ntrks, 12);
+    assert.equal(m.division, PPQ);
+    const tempo = m.tracks[0].find(e => e.meta === 0x51).data;
+    assert.equal((tempo[0] << 16) | (tempo[1] << 8) | tempo[2], 500000);
+    assert.equal(m.tracks[0].find(e => e.meta === 0x03).data.toString("utf8"), "Şarkı");
+    const channels = m.tracks.slice(1).map(tr => tr.find(e => e.kind === 0x90).ch);
+    assert.ok(!channels.includes(9), "kanal 10 davula ayrılır");
+    assert.equal(new Set(channels).size, 11);
+    const on = m.tracks[1].find(e => e.kind === 0x90);
+    const off = m.tracks[1].find(e => e.kind === 0x80);
+    assert.equal(on.tick, 480);      // 0,5 sn @120 BPM = 1 vuruş
+    assert.equal(off.tick, 960);
+    assert.equal(m.tracks[1].find(e => e.kind === 0xc0).a, 0);
+});
+
+test("writeMidi: aynı perdede çakışma kesilir, aynı anda önce note-off", () => {
+    const m = readMidi(writeMidi({ bpm: 60, tracks: [{ name: "a", notes: [[64, 0, 2, 90], [64, 1, 3, 90], [67, 2, 3, 80]] }] }));
+    const ev = m.tracks[1].filter(e => e.kind === 0x90 || e.kind === 0x80);
+    const on64 = ev.filter(e => e.a === 64 && e.kind === 0x90).map(e => e.tick);
+    const off64 = ev.filter(e => e.a === 64 && e.kind === 0x80).map(e => e.tick);
+    assert.deepEqual(on64, [0, 480]);
+    assert.deepEqual(off64, [480, 1440]);
+    const at480 = ev.filter(e => e.tick === 480);
+    assert.equal(at480[0].kind, 0x80);
+});
+
+test("writeMidi: kuantize ilk vuruşa göre ızgaraya oturtur", () => {
+    // 120 BPM, ilk vuruş 0,1 sn → ızgara 96 tick kaymalı; 1/16 = 120 tick
+    const m = readMidi(writeMidi({ bpm: 120, firstBeat: 0.1, quantize: 1 / 4, tracks: [{ name: "a", notes: [[60, 0.33, 0.52, 90]] }] }));
+    const on = m.tracks[1].find(e => e.kind === 0x90), off = m.tracks[1].find(e => e.kind === 0x80);
+    assert.equal((on.tick - 96) % 120, 0);
+    assert.equal((off.tick - 96) % 120, 0);
+    assert.ok(off.tick > on.tick);
+});
+
+test("frameTime: sıfırdan başlar ve tekdüze artar", () => {
+    assert.equal(bp.frameTime(0), 0);
+    let prev = -1;
+    for (let f = 0; f < 2000; f++) { const t = bp.frameTime(f); assert.ok(t > prev); prev = t; }
+    assert.ok(Math.abs(bp.frameTime(1000) - 1000 * 256 / 22050) < 0.12);
+});
+
+test("decodeNotes: başlangıç + sürekli kare tek nota verir; kısa olan atılır", () => {
+    const n = 100, P = bp.N_PITCH;
+    const frames = new Float32Array(n * P), onsets = new Float32Array(n * P);
+    const p = 60 - bp.MIDI_OFFSET;
+    for (let t = 10; t < 40; t++) frames[t * P + p] = 0.8;
+    onsets[10 * P + p] = 0.9;
+    const q = 70 - bp.MIDI_OFFSET;   // çok kısa nota
+    for (let t = 60; t < 63; t++) frames[t * P + q] = 0.8;
+    onsets[60 * P + q] = 0.9;
+    const notes = bp.decodeNotes(frames, onsets, n, { minNoteLen: 5, inferOnsets: false });
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].pitch, 60);
+    assert.equal(notes[0].start, 10);
+    assert.equal(notes[0].end, 40);
+});
+
+test("monophonic ve hayalet armonik temizliği", () => {
+    const mono = bp.monophonic([
+        { pitch: 60, start: 0, end: 50, amp: 0.8 },
+        { pitch: 62, start: 30, end: 80, amp: 0.7 },   // öncekini keser
+        { pitch: 72, start: 35, end: 45, amp: 0.2 }    // zayıf, içerde: atılır
+    ], 5);
+    assert.deepEqual(mono.map(n => [n.pitch, n.start, n.end]), [[60, 0, 30], [62, 30, 80]]);
+    const clean = bp.removeGhostHarmonics([
+        { pitch: 48, start: 0, end: 40, amp: 0.9 },
+        { pitch: 76, start: 1, end: 30, amp: 0.4 },    // +28: 5. armonik
+        { pitch: 52, start: 0, end: 40, amp: 0.85 }    // gerçek akor notası
+    ]);
+    assert.deepEqual(clean.map(n => n.pitch), [48, 52]);
+});
+
+test("transcribe: gerçek modelle sentetik melodi doğru perde ve zamanlamayla çıkar", async () => {
+    const SR = bp.SR;
+    const melody = [60, 62, 64, 65, 67, 69, 71, 72, 48];
+    const a = new Float32Array(Math.round((melody.length * 0.5 + 1) * SR));
+    melody.forEach((m, k) => {
+        const f = 440 * 2 ** ((m - 69) / 12), s0 = Math.round(k * 0.5 * SR);
+        for (let i = 0; i < 0.45 * SR; i++) {
+            const t = i / SR, env = Math.min(1, i / 200) * Math.exp(-t * 2);
+            let v = 0;
+            for (let h = 1; h <= 5; h++) v += Math.sin(2 * Math.PI * f * h * t) / h;
+            a[s0 + i] += 0.3 * env * v;
+        }
+    });
+    const session = await ort.InferenceSession.create(bp.MODEL_PATH, { executionProviders: ["cpu"] });
+    const notes = await bp.transcribe(session, a, { minNoteMs: 80 }, { ort });
+    assert.deepEqual(notes.map(n => n[0]), melody);
+    notes.forEach((n, k) => {
+        assert.ok(Math.abs(n[1] - k * 0.5) < 0.03, `nota ${k} başlangıcı ${n[1]}`);
+        assert.ok(n[3] >= 1 && n[3] <= 127);
+    });
+    assert.deepEqual(await bp.transcribe(session, new Float32Array(SR * 3), {}, { ort }), [], "sessizlik boş döner");
+});
+
+test("detectTempo: 100 BPM tıklama izini bulur", () => {
+    const SR = 22050, bpm = 100;
+    const a = new Float32Array(SR * 20);
+    for (let b = 0.25; b < 20; b += 60 / bpm) {
+        const s0 = Math.round(b * SR);
+        for (let i = 0; i < 800 && s0 + i < a.length; i++) a[s0 + i] = Math.sin(i * 0.3) * Math.exp(-i / 150);
+    }
+    const r = detectTempo(a, SR);
+    assert.equal(r.bpm, 100);
+    assert.ok(Math.abs(r.firstBeat - 0.25) < 0.03, `ilk vuruş ${r.firstBeat}`);
+    assert.equal(detectTempo(new Float32Array(SR * 20), SR), null);
+});

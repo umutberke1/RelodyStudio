@@ -7,6 +7,7 @@ const library = require("./library");
 const settings = require("./settings");
 const stemJobs = require("./stemJobs");
 const exporter = require("./exporter");
+const midi = require("./midi");
 const models = require("./engine/models");
 
 const modelsRoot = () => path.join(app.getPath("userData"), "models");
@@ -147,6 +148,25 @@ function registerIpc(getWindow) {
     handle("export:cancel", jobId => exporter.cancel(jobId));
     handle("export:reveal", file => exporter.reveal(file));
     handle("stems:active", () => stemJobs.active());
+
+    ipcMain.handle("midi:start", async (event, projectId, payload) => {
+        if (!event.senderFrame || !event.senderFrame.url.startsWith(APP_ORIGIN)) throw new Error("Untrusted sender");
+        const wc = event.sender;
+        try {
+            return await midi.start(projectId, payload, (ch, data) => { if (!wc.isDestroyed()) wc.send(ch, data); });
+        } catch (err) {
+            return { error: err.code || "MIDI_FAILED", message: err.message };
+        }
+    });
+    handle("midi:cancel", jobId => midi.cancel(jobId));
+    handle("midi:active", () => midi.active());
+    handle("midi:get", id => library.readMidi(id));
+    handle("midi:update", (id, patch) => library.updateMidi(id, patch));
+    handle("midi:export", async (id, options) => {
+        try { return await midi.exportFile(getWindow(), id, options); }
+        catch (err) { return { error: err.code || "MIDI_EXPORT_FAILED", message: err.message }; }
+    });
+    handle("midi:reveal", file => midi.reveal(file));
     handle("models:status", () => models.status(modelsRoot()));
     handle("models:remove", async id => {
         if (stemJobs.active()) throw Object.assign(new Error("A separation is running"), { code: "BUSY" });
@@ -216,5 +236,5 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     app.on("window-all-closed", () => app.quit());
-    app.on("will-quit", () => stemJobs.shutdown());
+    app.on("will-quit", () => { stemJobs.shutdown(); midi.shutdown(); });
 }

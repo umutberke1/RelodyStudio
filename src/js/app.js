@@ -4,6 +4,7 @@ import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
+import * as midi from "./midi.js";
 
 const api = window.studio;
 
@@ -44,10 +45,11 @@ function projectMeta(p) {
 }
 
 function itemBadges(p) {
-    const job = stems.jobFor(p.id);
+    const job = stems.jobFor(p.id) || midi.jobFor(p.id);
     if (job) {
         const pct = Math.round((job.fraction || 0) * 100);
-        return `<span class="item-progress" title="${escapeHtml(t("stems.running"))}">${pct}%</span>`;
+        const label = stems.jobFor(p.id) ? "stems.running" : "midi.running";
+        return `<span class="item-progress" title="${escapeHtml(t(label))}">${pct}%</span>`;
     }
     return `<span class="item-badges">
         <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t(p.stems ? "library.stems" : "library.noStems"))}"></i>
@@ -196,13 +198,11 @@ function renderMain() {
             </section>
 
             <div id="stem-mount"></div>
-
-            <section class="stages">
-                ${stageCard("midi", "stage.soon", false)}
-            </section>
+            <div id="midi-mount"></div>
         </div>`;
     setupView(p);
     stems.mount($("#stem-mount"), p);
+    midi.mount($("#midi-mount"), p);
 }
 
 /** Ayırma bitince ya da meta değişince projeyi günceller; oynatıcıyı bozmadan yalnızca ilgili bölümleri çizer. */
@@ -215,26 +215,14 @@ function onProjectUpdated(project) {
         refreshProjectMeta(project);
         const mount = $("#stem-mount");
         if (mount) stems.mount(mount, project);
-        const stages = $("#main .stages");
-        if (stages) stages.innerHTML = stageCard("midi", "stage.soon", false);
+        const midiMount = $("#midi-mount");
+        if (midiMount) midi.mount(midiMount, project);
     }
 }
 
 function iconButton(action, key, icon) {
     const label = escapeHtml(t(key));
     return `<button class="btn btn-ghost btn-icon" type="button" data-action="${action}" title="${label}" aria-label="${label}">${icon}</button>`;
-}
-
-function stageCard(kind, tagKey, swatches) {
-    return `
-        <article class="stage">
-            <div class="stage-head">
-                <h3>${escapeHtml(t(`stage.${kind}`))}</h3>
-                ${swatches ? '<span class="stage-swatches" aria-hidden="true"><i class="sw-vocals"></i><i class="sw-drums"></i><i class="sw-bass"></i><i class="sw-other"></i></span>' : ""}
-            </div>
-            <p>${escapeHtml(t(`stage.${kind}.body`))}</p>
-            <div><span class="tag">${escapeHtml(t(tagKey))}</span></div>
-        </article>`;
 }
 
 /* ---------------- Oynatıcı ---------------- */
@@ -283,7 +271,7 @@ function setupView(project) {
         if (project.durationSec == null && Number.isFinite(audio.duration)) saveMeta(project.id, { durationSec: audio.duration });
         updateTime();
     });
-    audio.addEventListener("play", () => { mixer.pause(); setPlayingUi(true); cancelAnimationFrame(view.raf); tick(); });
+    audio.addEventListener("play", () => { mixer.pause(); midi.pause(); setPlayingUi(true); cancelAnimationFrame(view.raf); tick(); });
     audio.addEventListener("pause", () => { setPlayingUi(false); updateTime(); });
     audio.addEventListener("ended", () => { audio.currentTime = 0; updateTime(); });
 
@@ -370,6 +358,7 @@ function refreshProjectMeta(p) {
 
 function teardownView() {
     stems.unmount();
+    midi.unmount();
     if (!view) return;
     view.alive = false;
     cancelAnimationFrame(view.raf);
@@ -381,8 +370,9 @@ function teardownView() {
 }
 
 /** Boşluk: çalan orijinali durdurur; stem'ler varsa mikseri, yoksa orijinali çalar/durdurur. */
-function togglePlay() {
+function togglePlay(target) {
     if (view && !view.audio.paused) { view.audio.pause(); return; }
+    if (midi.isPlaying() || (midi.hasPreview() && target?.closest?.("#midi-section"))) { midi.togglePreview(); return; }
     if (mixer.isMounted()) { mixer.toggle(); return; }
     toggleSourcePlay();
 }
@@ -448,6 +438,7 @@ async function removeSelected() {
     const p = selected();
     if (!p) return;
     if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true }); return; }
+    if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true }); return; }
     const ok = await confirmDialog({
         title: t("confirm.delete.title", { name: p.name }),
         body: t("confirm.delete.body"),
@@ -587,9 +578,12 @@ function bindEvents() {
         if (state.activeIndex < 0 && visibleProjects().length) { state.activeIndex = 0; renderLibrary(); }
     });
 
-    $("#main").addEventListener("change", e => { stems.handleChange(e).catch(reportError); });
+    $("#main").addEventListener("change", e => {
+        midi.handleChange(e).then(done => done || stems.handleChange(e)).catch(reportError);
+    });
+    $("#main").addEventListener("input", e => midi.handleInput(e));
     $("#main").addEventListener("click", e => {
-        if (stems.handleClick(e)) return;
+        if (stems.handleClick(e) || midi.handleClick(e)) return;
         const action = e.target.closest("[data-action]")?.dataset.action;
         if (action === "pick") pickFiles();
         else if (action === "toggle-play") toggleSourcePlay();
@@ -604,7 +598,7 @@ function bindEvents() {
         if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); pickFiles(); return; }
         if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); return; }
         if (typing) return;
-        if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(); }
+        if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(e.target); }
         else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
         else if (e.key === "F2") { e.preventDefault(); startRename(); }
         else if (e.key === "Delete" && selected()) { e.preventDefault(); removeSelected(); }
@@ -634,13 +628,21 @@ async function start() {
         saveSettings,
         rerenderLibrary: renderLibrary,
         mixerHooks: {
-            onPlay: () => view?.audio.pause(),
+            onPlay: () => { view?.audio.pause(); midi.pause(); },
             // Mikser kaydı yalnızca durumu günceller; görünümü yeniden çizmek çalan sesi keserdi.
             onSaved: project => {
                 const i = state.projects.findIndex(p => p.id === project.id);
                 if (i >= 0) state.projects[i] = project;
             }
         }
+    });
+    midi.init({
+        getProject: id => state.projects.find(p => p.id === id) || null,
+        onProjectUpdated,
+        settings: () => state.settings,
+        saveSettings,
+        rerenderLibrary: renderLibrary,
+        onPreviewPlay: () => { view?.audio.pause(); mixer.pause(); }
     });
     exportDialog.init();
     bindEvents();
