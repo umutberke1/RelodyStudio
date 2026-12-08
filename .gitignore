@@ -1,0 +1,21 @@
+# Kişisel / yerel notlar ve gizli bilgiler: asla commit edilmez
+.env
+.env.*
+*.key
+*.pem
+secrets/
+private/
+notes-local.md
+*.local.md
+
+# Editör ve işletim sistemi dosyaları
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Bağımlılıklar ve derleme çıktıları
+node_modules/
+dist/
+build/
