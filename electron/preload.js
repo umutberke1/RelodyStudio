@@ -1,0 +1,63 @@
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
+
+contextBridge.exposeInMainWorld("studio", {
+    library: {
+        list: () => ipcRenderer.invoke("library:list"),
+        get: id => ipcRenderer.invoke("library:get", id),
+        pick: () => ipcRenderer.invoke("library:pick"),
+        // Bırakılan File nesnelerinin disk yolları yalnızca preload'da okunabilir.
+        importFiles: files => ipcRenderer.invoke("library:import",
+            Array.from(files, f => webUtils.getPathForFile(f)).filter(Boolean)),
+        rename: (id, name) => ipcRenderer.invoke("library:rename", id, name),
+        updateMeta: (id, meta) => ipcRenderer.invoke("library:update-meta", id, meta),
+        remove: id => ipcRenderer.invoke("library:remove", id),
+        reveal: id => ipcRenderer.invoke("library:reveal", id)
+    },
+    stems: {
+        start: (projectId, options, channels) => ipcRenderer.invoke("stems:start", projectId, options, channels),
+        cancel: jobId => ipcRenderer.invoke("stems:cancel", jobId),
+        active: () => ipcRenderer.invoke("stems:active"),
+        onEvent: fn => {
+            const listener = (_e, payload) => fn(payload);
+            ipcRenderer.on("stems:event", listener);
+            return () => ipcRenderer.removeListener("stems:event", listener);
+        }
+    },
+    mix: {
+        save: (id, mix) => ipcRenderer.invoke("library:update-mix", id, mix)
+    },
+    exporter: {
+        pick: options => ipcRenderer.invoke("export:pick", options),
+        start: job => ipcRenderer.invoke("export:start", job),
+        cancel: jobId => ipcRenderer.invoke("export:cancel", jobId),
+        reveal: file => ipcRenderer.invoke("export:reveal", file),
+        onEvent: fn => {
+            const listener = (_e, payload) => fn(payload);
+            ipcRenderer.on("export:event", listener);
+            return () => ipcRenderer.removeListener("export:event", listener);
+        }
+    },
+    midi: {
+        start: (projectId, payload) => ipcRenderer.invoke("midi:start", projectId, payload),
+        cancel: jobId => ipcRenderer.invoke("midi:cancel", jobId),
+        active: () => ipcRenderer.invoke("midi:active"),
+        get: id => ipcRenderer.invoke("midi:get", id),
+        update: (id, patch) => ipcRenderer.invoke("midi:update", id, patch),
+        exportFile: (id, options) => ipcRenderer.invoke("midi:export", id, options),
+        reveal: file => ipcRenderer.invoke("midi:reveal", file),
+        onEvent: fn => {
+            const listener = (_e, payload) => fn(payload);
+            ipcRenderer.on("midi:event", listener);
+            return () => ipcRenderer.removeListener("midi:event", listener);
+        }
+    },
+    models: {
+        status: () => ipcRenderer.invoke("models:status"),
+        remove: id => ipcRenderer.invoke("models:remove", id)
+    },
+    settings: {
+        get: () => ipcRenderer.invoke("settings:get"),
+        set: patch => ipcRenderer.invoke("settings:set", patch)
+    },
+    appInfo: () => ipcRenderer.invoke("app:info")
+});
