@@ -19,3 +19,5 @@ desktop.ini
 node_modules/
 dist/
 build/
+out/
+*.log
