@@ -9,7 +9,7 @@ async function run(win, app) {
     const out = path.resolve(process.env.RELODY_CAPTURE);
     const steps = JSON.parse(process.env.RELODY_CAPTURE_STEPS || '[{"name":"home"}]');
     const errors = [];
-    setTimeout(() => { console.error("capture timed out"); app.exit(2); }, 60000).unref();
+    setTimeout(() => { console.error("capture timed out"); app.exit(2); }, Number(process.env.RELODY_CAPTURE_TIMEOUT) || 60000).unref();
     win.webContents.on("console-message", e => { if (e.level === "error" || e.level === "warning") errors.push(e.message); });
     if (win.webContents.isLoading()) await new Promise(r => win.webContents.once("did-finish-load", r));
     win.show();
@@ -20,6 +20,10 @@ async function run(win, app) {
         if (step.js) {
             const res = await win.webContents.executeJavaScript(`(() => { try { ${step.js}; return "ok"; } catch (e) { return "ERR " + e.message; } })()`);
             console.log(`capture ${step.name}: ${res}`);
+        }
+        if (step.until) {
+            const deadline = Date.now() + (step.timeout ?? 120000);
+            while (Date.now() < deadline && !(await win.webContents.executeJavaScript(`Boolean(${step.until})`))) await wait(500);
         }
         await wait(step.wait ?? 1200);
         const img = await win.webContents.capturePage();

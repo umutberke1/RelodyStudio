@@ -5,6 +5,10 @@ const { Readable } = require("stream");
 const { pathToFileURL } = require("url");
 const library = require("./library");
 const settings = require("./settings");
+const stemJobs = require("./stemJobs");
+const models = require("./engine/models");
+
+const modelsRoot = () => path.join(app.getPath("userData"), "models");
 
 const UI_ROOT = path.join(__dirname, "..", "src");
 const APP_ORIGIN = "app://studio/";
@@ -53,8 +57,11 @@ function registerProtocols() {
     protocol.handle("media", request => {
         const url = new URL(request.url);
         if (url.host !== "lib") return new Response("Not found", { status: 404 });
-        const [id, name] = decodeURIComponent(url.pathname).split("/").filter(Boolean);
-        if (!library.isValidId(id) || !name) return new Response("Forbidden", { status: 403 });
+        const [id, ...rest] = decodeURIComponent(url.pathname).split("/").filter(Boolean);
+        const name = rest.join("/");
+        if (!library.isValidId(id) || !name || !AUDIO_MIME[path.extname(name).toLowerCase()]) {
+            return new Response("Forbidden", { status: 403 });
+        }
         const file = resolveInside(library.projectDir(id), name);
         if (!file) return new Response("Forbidden", { status: 403 });
         return serveRange(file, request);
@@ -113,6 +120,25 @@ function registerIpc(getWindow) {
     handle("library:remove", id => library.remove(id));
     handle("library:reveal", id => { shell.openPath(library.projectDir(library.assertId(id))); });
 
+    ipcMain.handle("stems:start", async (event, projectId, options, channels) => {
+        if (!event.senderFrame || !event.senderFrame.url.startsWith(APP_ORIGIN)) throw new Error("Untrusted sender");
+        const wc = event.sender;
+        // Hata kodu IPC'de kaybolmasın diye hata fırlatmak yerine nesne döndürülür.
+        try {
+            return await stemJobs.start(projectId, options, channels, (ch, payload) => { if (!wc.isDestroyed()) wc.send(ch, payload); });
+        } catch (err) {
+            return { error: err.code || "FAILED", message: err.message };
+        }
+    });
+    handle("stems:cancel", jobId => stemJobs.cancel(jobId));
+    handle("stems:active", () => stemJobs.active());
+    handle("models:status", () => models.status(modelsRoot()));
+    handle("models:remove", async id => {
+        if (stemJobs.active()) throw Object.assign(new Error("A separation is running"), { code: "BUSY" });
+        await models.remove(modelsRoot(), id);
+        return models.status(modelsRoot());
+    });
+
     handle("settings:get", () => settings.get());
     handle("settings:set", patch => settings.set(patch));
     handle("app:info", () => ({ version: app.getVersion(), locale: app.getLocale() }));
@@ -163,6 +189,8 @@ if (!app.requestSingleInstanceLock()) {
         const root = app.getPath("userData");
         await settings.init(root);
         await library.init(path.join(root, "library"));
+        await library.cleanupTemp().catch(err => console.warn("Temp cleanup failed:", err));
+        stemJobs.init(modelsRoot());
         registerProtocols();
         session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) =>
             cb(["clipboard-sanitized-write", "fullscreen"].includes(permission)));
@@ -173,4 +201,5 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     app.on("window-all-closed", () => app.quit());
+    app.on("will-quit", () => stemJobs.shutdown());
 }
