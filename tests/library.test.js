@@ -114,3 +114,10 @@ test("region is clamped, rounded and cleared when too short", async () => {
     assert.equal((await library.updateRegion(p.id, null)).region, null);
     assert.equal(library.cleanRegion({ start: "x", end: 3 }), null);
 });
+
+test("tempo analysis is stored and validated", async () => {
+    const [p] = await library.list();
+    assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: 120.5, firstBeat: 0.25 } })).tempo, { bpm: 120.5, firstBeat: 0.25 });
+    assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: null } })).tempo, { bpm: null, firstBeat: 0 });
+    assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: 999, firstBeat: 1 } })).tempo, { bpm: null, firstBeat: 0 });
+});

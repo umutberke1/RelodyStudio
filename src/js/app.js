@@ -1,11 +1,13 @@
-import { t, setLanguage, resolveLanguage, formatDuration, formatClock, formatBytes, formatDate, fold } from "./i18n.js";
-import { computePeaks, drawWaveform } from "./waveform.js";
+import { t, setLanguage, resolveLanguage, formatDuration, formatBytes, formatDate, fold } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
 import * as midi from "./midi.js";
-import { regionOf, regionText, MIN_REGION } from "./region.js";
+import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
+import * as settingsDialog from "./settingsDialog.js";
+import * as history from "./history.js";
+import * as help from "./help.js";
 
 const api = window.studio;
 
@@ -27,6 +29,7 @@ const selected = () => state.projects.find(p => p.id === state.selectedId) || nu
 
 function reportError(err) {
     console.error(err);
+    api.log("error", err?.stack || err?.message || String(err));
     toast(t("toast.error", { message: err?.message || String(err) }), { error: true });
 }
 
@@ -184,6 +187,10 @@ function renderMain() {
                     <div class="project-meta">${meta.map(m => `<span>${escapeHtml(m)}</span>`).join("")}</div>
                 </div>
                 <div class="project-actions">
+                    <div class="history-actions" role="group" aria-label="${escapeHtml(t("history.group"))}">
+                        ${iconButton("undo", "history.undo", ICONS.undo)}
+                        ${iconButton("redo", "history.redo", ICONS.redo)}
+                    </div>
                     ${iconButton("rename", "project.rename", ICONS.rename)}
                     ${iconButton("reveal", "project.reveal", ICONS.folder)}
                     ${iconButton("delete", "project.delete", ICONS.trash)}
@@ -195,26 +202,13 @@ function renderMain() {
                 <div><strong>${escapeHtml(t("missing.title"))}</strong><p>${escapeHtml(t("missing.body", { path: p.source.location }))}</p></div>
                 <button class="btn btn-primary" type="button" data-action="relink">${escapeHtml(t("missing.relink"))}</button>
             </div>` : ""}
-            <section class="player" aria-label="${escapeHtml(p.name)}">
-                <button class="play-btn" type="button" data-action="toggle-play" disabled
-                    aria-label="${escapeHtml(t("player.play"))}" title="${escapeHtml(t("player.play"))}">${ICONS.play}</button>
-                <div class="wave-wrap">
-                    <div class="wave-region" hidden>
-                        <span class="region-handle" data-edge="start" title="${escapeHtml(t("region.drag"))}"></span>
-                        <span class="region-handle" data-edge="end" title="${escapeHtml(t("region.drag"))}"></span>
-                    </div>
-                    <canvas class="wave" role="slider" tabindex="0" aria-label="${escapeHtml(t("player.seek"))}"
-                        aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
-                    <div class="wave-status">${escapeHtml(t("project.decoding"))}</div>
-                </div>
-                <div class="player-time"><span class="now">${formatClock(0)}</span><span class="total">${formatDuration(p.durationSec)}</span></div>
-                <div class="region-bar" aria-live="polite"></div>
-            </section>
+            ${playerMarkup(p)}
 
             <div id="stem-mount"></div>
             <div id="midi-mount"></div>
         </div>`;
     setupView(p);
+    renderHistoryButtons();
     stems.mount($("#stem-mount"), p);
     midi.mount($("#midi-mount"), p);
 }
@@ -244,187 +238,37 @@ function iconButton(action, key, icon) {
 function waveColors() {
     const css = getComputedStyle(document.documentElement);
     const v = name => css.getPropertyValue(name).trim();
-    return { wave: v("--line-strong"), played: v("--accent"), head: v("--text-1"), axis: v("--line") };
+    return { wave: v("--line-strong"), played: v("--accent"), head: v("--text-1"), axis: v("--line"), grid: v("--grid-beat"), gridBar: v("--grid-bar") };
 }
 
 function setupView(project) {
-    const root = $("#main");
-    const audio = new Audio();
-    audio.preload = "metadata";
-    audio.src = mediaUrl(project);
-    const canvas = root.querySelector(".wave");
-    const playBtn = root.querySelector(".play-btn");
-    const status = root.querySelector(".wave-status");
-    const now = root.querySelector(".player-time .now");
-    const total = root.querySelector(".player-time .total");
-    const colors = waveColors();
-
-    view = { id: project.id, audio, canvas, raf: 0, resize: null, alive: true };
-
-    const progress = () => (audio.duration > 0 ? audio.currentTime / audio.duration : 0);
-    const draw = () => drawWaveform(canvas, peaksCache.get(project.id) || null, progress(), colors);
-    const updateTime = () => {
-        now.textContent = formatClock(audio.currentTime);
-        canvas.setAttribute("aria-valuenow", audio.currentTime.toFixed(1));
-        canvas.setAttribute("aria-valuetext", `${formatDuration(audio.currentTime)} / ${formatDuration(audio.duration)}`);
-        draw();
-    };
-    const tick = () => {
-        if (view.stopAt != null && audio.currentTime >= view.stopAt) { audio.pause(); audio.currentTime = view.stopAt; view.stopAt = null; }
-        updateTime();
-        if (!audio.paused) view.raf = requestAnimationFrame(tick);
-    };
-    const setPlayingUi = playing => {
-        const key = playing ? "player.pause" : "player.play";
-        playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
-        playBtn.title = t(key);
-        playBtn.setAttribute("aria-label", t(key));
-    };
-
-    audio.addEventListener("loadedmetadata", () => {
-        if (!view?.alive) return;
-        playBtn.disabled = false;
-        total.textContent = formatDuration(Number.isFinite(audio.duration) ? audio.duration : project.durationSec);
-        canvas.setAttribute("aria-valuemax", audio.duration.toFixed(1));
-        if (project.durationSec == null && Number.isFinite(audio.duration)) saveMeta(project.id, { durationSec: audio.duration });
-        updateTime();
-    });
-    audio.addEventListener("play", () => { mixer.pause(); midi.pause(); setPlayingUi(true); cancelAnimationFrame(view.raf); tick(); });
-    audio.addEventListener("pause", () => { setPlayingUi(false); updateTime(); });
-    audio.addEventListener("ended", () => { audio.currentTime = 0; updateTime(); });
-
-    const seekTo = sec => {
-        if (!(audio.duration > 0)) return;
-        audio.currentTime = Math.min(audio.duration, Math.max(0, sec));
-        updateTime();
-    };
-    /* ---- Bölge (kırpma): sürükle = seç, tıkla = konuma git, kenar tutamaçları = ayarla ---- */
-    const regionEl = root.querySelector(".wave-region");
-    const regionBar = root.querySelector(".region-bar");
-    const length = () => (audio.duration > 0 ? audio.duration : project.durationSec || 0);
-    const timeAt = clientX => {
-        const r = canvas.getBoundingClientRect();
-        return Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * length();
-    };
-    view.region = regionOf(project);
-    view.stopAt = null;
-    const renderRegion = () => {
-        const reg = view.region, len = length();
-        regionEl.hidden = !reg || !len;
-        if (reg && len) {
-            regionEl.style.left = `${(reg.start / len) * 100}%`;
-            regionEl.style.width = `${((reg.end - reg.start) / len) * 100}%`;
+    view = createSourcePlayer($("#main .player"), project, {
+        peaks: peaksCache,
+        mediaUrl,
+        colors: waveColors,
+        settings: () => state.settings,
+        saveSettings,
+        saveMeta,
+        replaceProject: updated => {
+            const i = state.projects.findIndex(p => p.id === updated.id);
+            if (i >= 0) state.projects[i] = updated;
+        },
+        reportError,
+        onPlay: () => { mixer.pause(); midi.pause(); },
+        commitRegion: (id, before, after) => {
+            saveRegion(id, after);
+            history.record({
+                projectId: id, label: t(after ? "history.region" : "history.regionClear"),
+                undo: () => applyRegion(id, before), redo: () => applyRegion(id, after)
+            });
         }
-        regionBar.innerHTML = reg
-            ? `<span class="region-label">${escapeHtml(t("region.label"))}</span>
-               <span class="region-range">${escapeHtml(regionText(reg))}</span>
-               <button class="btn btn-ghost btn-small" type="button" data-region="play">${ICONS.play}<span>${escapeHtml(t("region.play"))}</span></button>
-               <button class="btn btn-ghost btn-small" type="button" data-region="clear">${ICONS.close}<span>${escapeHtml(t("region.clear"))}</span></button>`
-            : `<span class="region-hint">${escapeHtml(t("region.hint"))}</span>`;
-    };
-    const commitRegion = reg => {
-        view.region = reg && reg.end - reg.start >= MIN_REGION ? reg : null;
-        renderRegion();
-        saveRegion(project.id, view.region);
-    };
-    view.setRegionEdge = edge => {
-        const now = audio.currentTime, len = length();
-        if (!len) return;
-        const cur = view.region || { start: 0, end: len };
-        const next = edge === "start" ? { start: now, end: Math.max(cur.end, now + MIN_REGION) } : { start: Math.min(cur.start, now - MIN_REGION), end: now };
-        commitRegion({ start: Math.max(0, next.start), end: Math.min(len, next.end) });
-    };
-    view.clearRegion = () => { if (view.region) commitRegion(null); };
-    view.playRegion = () => {
-        if (!view.region) return;
-        seekTo(view.region.start);
-        view.stopAt = view.region.end;
-        audio.play().catch(reportError);
-    };
-    regionBar.addEventListener("click", e => {
-        const act = e.target.closest("[data-region]")?.dataset.region;
-        if (act === "play") view.playRegion();
-        else if (act === "clear") view.clearRegion();
     });
-    regionEl.addEventListener("pointerdown", e => {
-        const edge = e.target.closest(".region-handle")?.dataset.edge;
-        if (!edge || !view.region) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const handle = e.target;
-        handle.setPointerCapture(e.pointerId);
-        handle.onpointermove = ev => {
-            const at = timeAt(ev.clientX), r = view.region;
-            view.region = edge === "start"
-                ? { start: Math.min(at, r.end - MIN_REGION), end: r.end }
-                : { start: r.start, end: Math.max(at, r.start + MIN_REGION) };
-            view.region.start = Math.max(0, view.region.start);
-            view.region.end = Math.min(length(), view.region.end);
-            renderRegion();
-        };
-        handle.onpointerup = () => { handle.onpointermove = handle.onpointerup = null; commitRegion(view.region); };
-    });
-    canvas.addEventListener("pointerdown", e => {
-        if (e.button !== 0 || !length()) return;
-        canvas.setPointerCapture(e.pointerId);
-        const x0 = e.clientX, t0 = timeAt(e.clientX);
-        let dragging = false;
-        canvas.onpointermove = ev => {
-            if (!dragging && Math.abs(ev.clientX - x0) < 5) return;
-            dragging = true;
-            const t1 = timeAt(ev.clientX);
-            view.region = { start: Math.min(t0, t1), end: Math.max(t0, t1) };
-            regionEl.hidden = false;
-            renderRegion();
-        };
-        canvas.onpointerup = ev => {
-            canvas.onpointermove = canvas.onpointerup = null;
-            if (dragging) commitRegion(view.region);
-            else { view.stopAt = null; seekTo(timeAt(ev.clientX)); }
-        };
-    });
-    audio.addEventListener("loadedmetadata", renderRegion);
-    renderRegion();
-    canvas.addEventListener("keydown", e => {
-        const step = e.shiftKey ? 10 : 5;
-        if (e.key === "ArrowLeft") seekTo(audio.currentTime - step);
-        else if (e.key === "ArrowRight") seekTo(audio.currentTime + step);
-        else if (e.key === "Home") seekTo(0);
-        else if (e.key === "End") seekTo(audio.duration - 0.05);
-        else if (e.key === "Escape" && view.region) view.clearRegion();
-        else return;
-        e.preventDefault();
-    });
-
-    view.resize = new ResizeObserver(draw);
-    view.resize.observe(canvas);
-    draw();
-
-    if (peaksCache.has(project.id)) status.hidden = true;
-    else if (project.source.available === false) { status.textContent = t("library.missing"); status.classList.add("is-error"); }
-    else loadPeaks(project, status, draw);
 }
 
-async function loadPeaks(project, status, draw) {
-    try {
-        const res = await fetch(mediaUrl(project));
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.arrayBuffer();
-        // Örnekleme hızı yalnızca çözüm için; dalga formu ve süre ölçeğe duyarsız.
-        const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(data);
-        peaksCache.set(project.id, computePeaks(buffer));
-        const patch = { channels: buffer.numberOfChannels };
-        if (project.durationSec == null) patch.durationSec = buffer.duration;
-        if (project.channels !== buffer.numberOfChannels || patch.durationSec != null) saveMeta(project.id, patch);
-        if (view?.id !== project.id) return;
-        status.hidden = true;
-        draw();
-    } catch (err) {
-        console.error(err);
-        if (view?.id !== project.id) return;
-        status.textContent = t("project.decodeFailed");
-        status.classList.add("is-error");
-    }
+/** Geri al / yinele: bölgeyi açık görünüme ve diske uygular. */
+function applyRegion(id, region) {
+    if (view?.id === id) view.applyRegion(region);
+    saveRegion(id, region);
 }
 
 let regionTimer = 0;
@@ -474,13 +318,7 @@ function refreshProjectMeta(p) {
 function teardownView() {
     stems.unmount();
     midi.unmount();
-    if (!view) return;
-    view.alive = false;
-    cancelAnimationFrame(view.raf);
-    view.resize?.disconnect();
-    view.audio.pause();
-    view.audio.removeAttribute("src");
-    view.audio.load();
+    view?.destroy();
     view = null;
 }
 
@@ -492,13 +330,17 @@ function togglePlay(target) {
     toggleSourcePlay();
 }
 
-function toggleSourcePlay() {
-    if (!view || !(view.audio.duration > 0)) return;
-    if (view.audio.paused) view.audio.play().catch(reportError);
-    else view.audio.pause();
-}
+const toggleSourcePlay = () => view?.toggle();
 
 /* ---------------- Proje işlemleri ---------------- */
+
+async function applyName(id, name) {
+    const updated = await api.library.rename(id, name);
+    state.projects = state.projects.map(x => (x.id === id ? updated : x));
+    const title = $("#project-title");
+    if (state.selectedId === id && title) { title.textContent = updated.name; title.title = updated.name; }
+    renderLibrary();
+}
 
 function startRename() {
     const p = selected();
@@ -520,8 +362,12 @@ function startRename() {
         const name = input.value.trim();
         if (commit && name && name !== p.name) {
             try {
-                const updated = await api.library.rename(p.id, name);
-                state.projects = state.projects.map(x => (x.id === p.id ? updated : x));
+                await applyName(p.id, name);
+                const before = p.name;
+                history.record({
+                    projectId: p.id, label: t("history.rename"),
+                    undo: () => applyName(p.id, before), redo: () => applyName(p.id, name)
+                });
             } catch (err) { reportError(err); }
         }
         input.replaceWith(title);
@@ -564,6 +410,7 @@ async function removeSelected() {
         teardownView();
         await api.library.remove(p.id);
         peaksCache.delete(p.id);
+        history.forget(p.id);
         const items = visibleProjects();
         const idx = items.findIndex(x => x.id === p.id);
         const next = items[idx + 1] || items[idx - 1] || null;
@@ -574,6 +421,30 @@ async function removeSelected() {
     } catch (err) {
         reportError(err);
         renderMain();
+    }
+}
+
+/** Geri al / yinele: adımın projesi açık değilse önce onu açar, sonra uygular. */
+async function runHistory(which) {
+    const entry = which === "undo" ? history.peekUndo() : history.peekRedo();
+    if (!entry || history.isApplying()) return;
+    if (entry.projectId !== state.selectedId && state.projects.some(p => p.id === entry.projectId)) select(entry.projectId);
+    try {
+        await history[which]();
+        toast(t(which === "undo" ? "history.undone" : "history.redone", { action: entry.label }));
+    } catch (err) { reportError(err); }
+}
+
+/** Başlıktaki düğmeler: etkinlik ve hangi adımın geri alınacağını gösteren ipucu. */
+function renderHistoryButtons() {
+    for (const [action, peek, key] of [["undo", history.peekUndo, "history.undo"], ["redo", history.peekRedo, "history.redo"]]) {
+        const btn = document.querySelector(`.project-actions [data-action="${action}"]`);
+        if (!btn) continue;
+        const entry = peek();
+        btn.disabled = !entry;
+        const label = entry ? t(`${key}.named`, { action: entry.label }) : t(key);
+        btn.title = label;
+        btn.setAttribute("aria-label", label);
     }
 }
 
@@ -611,8 +482,11 @@ function openSettings() {
     for (const r of dlg.querySelectorAll('input[name="language"]')) r.checked = r.value === (state.settings.language ?? "");
     for (const r of dlg.querySelectorAll('input[name="device"]')) r.checked = r.value === state.settings.device;
     for (const r of dlg.querySelectorAll('input[name="importMode"]')) r.checked = r.value === state.settings.importMode;
-    api.library.info().then(info => { $("#library-root").textContent = info.root; $("#library-root").title = info.root; }).catch(reportError);
-    $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
+    dlg.querySelector('input[name="autoUpdate"]').checked = state.settings.autoUpdate;
+    $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+    settingsDialog.showTab("general");
+    api.library.info().then(info => { $("#library-root").textContent = `‎${info.root}‎`; $("#library-root").title = info.root; }).catch(reportError);
+    $("#settings-about").textContent = t("settings.about");
     stems.renderModelList($("#model-list"));
     dlg.showModal();
     stems.refreshModelStatus().then(() => stems.renderModelList($("#model-list")));
@@ -629,7 +503,9 @@ async function changeLanguage(value) {
     try {
         state.settings = await api.settings.set({ language: value || null });
         applyLanguage();
-        $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
+        $("#settings-about").textContent = t("settings.about");
+        $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+        settingsDialog.refresh();
     } catch (err) { reportError(err); }
 }
 
@@ -645,7 +521,10 @@ function setupResizer() {
     const shell = $(".shell");
     const handle = $(".sidebar-resizer");
     const clamp = w => Math.min(480, Math.max(220, Math.round(w)));
-    const apply = w => shell.style.setProperty("--sidebar-w", `${clamp(w)}px`);
+    const apply = w => {
+        shell.style.setProperty("--sidebar-w", `${clamp(w)}px`);
+        handle.setAttribute("aria-valuenow", String(clamp(w)));
+    };
     const persist = () => api.settings.set({ sidebarWidth: clamp(parseFloat(shell.style.getPropertyValue("--sidebar-w"))) })
         .then(s => { state.settings = s; }).catch(reportError);
 
@@ -669,6 +548,8 @@ function setupResizer() {
         const cur = parseFloat(shell.style.getPropertyValue("--sidebar-w"));
         if (e.key === "ArrowLeft") apply(cur - 16);
         else if (e.key === "ArrowRight") apply(cur + 16);
+        else if (e.key === "Home") apply(220);
+        else if (e.key === "End") apply(480);
         else return;
         e.preventDefault();
         persist();
@@ -680,12 +561,25 @@ function setupResizer() {
 function bindEvents() {
     $("#add-btn").addEventListener("click", pickFiles);
     $("#settings-btn").addEventListener("click", openSettings);
+    $("#help-btn").addEventListener("click", help.openHelp);
+    help.init({
+        settings: () => state.settings,
+        saveSettings,
+        changeLanguage,
+        libraryRoot: () => api.library.info().then(info => info.root),
+        openDiagnostics: () => { openSettings(); settingsDialog.showTab("about"); }
+    });
+    settingsDialog.init({ reportError });
+    history.onChange(renderHistoryButtons);
+    window.addEventListener("error", e => api.log("error", e.error?.stack || e.message));
+    window.addEventListener("unhandledrejection", e => api.log("error", e.reason?.stack || String(e.reason)));
     $("#library-open").addEventListener("click", () => api.library.openRoot().catch(reportError));
     $("#library-move").addEventListener("click", relocateLibrary);
     $("#licenses-btn").addEventListener("click", () => api.openLicenses().then(err => { if (err) reportError(new Error(err)); }));
     $("#settings-dialog").addEventListener("change", e => {
         if (e.target.name === "language") changeLanguage(e.target.value);
         else if (e.target.name === "importMode") saveSettings({ importMode: e.target.value });
+        else if (e.target.name === "autoUpdate") saveSettings({ autoUpdate: e.target.checked });
         else if (e.target.name === "device") saveSettings({ device: e.target.value }).then(() => {
             const p = selected();
             if (p && !stems.isBusy()) stems.mount($("#stem-mount"), p);
@@ -739,14 +633,23 @@ function bindEvents() {
         else if (action === "reveal") api.library.reveal(state.selectedId).catch(reportError);
         else if (action === "delete") removeSelected();
         else if (action === "relink") relinkSelected();
+        else if (action === "undo") runHistory("undo");
+        else if (action === "redo") runHistory("redo");
     });
 
     document.addEventListener("keydown", e => {
+        if (e.key === "F1") { e.preventDefault(); help.openHelp(); return; }
         if (document.querySelector("dialog[open]")) return;
+        if (e.ctrlKey && e.key === ",") { e.preventDefault(); openSettings(); return; }
         const typing = e.target.closest?.("input, textarea, [contenteditable]");
         if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); pickFiles(); return; }
         if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); return; }
-        if (typing) return;
+        if (typing) return;   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
+        if (e.ctrlKey && !e.altKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
+            e.preventDefault();
+            runHistory(e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo");
+            return;
+        }
         if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(e.target); }
         else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
         else if (e.key === "F2") { e.preventDefault(); startRename(); }
@@ -755,6 +658,7 @@ function bindEvents() {
             view.setRegionEdge(e.key.toLowerCase() === "i" ? "start" : "end");
         }
         else if (e.key === "Delete" && selected()) { e.preventDefault(); removeSelected(); }
+        else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
     });
 }
 
@@ -802,6 +706,7 @@ async function start() {
     setupDragAndDrop();
     await refreshLibrary();
     renderMain();
+    help.maybeOnboard();
 }
 
 start().catch(reportError);

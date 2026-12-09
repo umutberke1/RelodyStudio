@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("studio", {
         rename: (id, name) => ipcRenderer.invoke("library:rename", id, name),
         updateMeta: (id, meta) => ipcRenderer.invoke("library:update-meta", id, meta),
         updateRegion: (id, region) => ipcRenderer.invoke("library:update-region", id, region),
+        analyzeTempo: (id, samples) => ipcRenderer.invoke("analysis:tempo", id, samples),
         remove: id => ipcRenderer.invoke("library:remove", id),
         reveal: id => ipcRenderer.invoke("library:reveal", id),
         revealSource: id => ipcRenderer.invoke("library:reveal-source", id),
@@ -67,5 +68,20 @@ contextBridge.exposeInMainWorld("studio", {
         set: patch => ipcRenderer.invoke("settings:set", patch)
     },
     appInfo: () => ipcRenderer.invoke("app:info"),
+    log: (level, message) => ipcRenderer.invoke("log:renderer", level, message).catch(() => {}),
+    diagnostics: {
+        copy: () => ipcRenderer.invoke("diag:copy"),
+        openLogs: () => ipcRenderer.invoke("diag:logs")
+    },
+    updates: {
+        state: () => ipcRenderer.invoke("update:state"),
+        check: () => ipcRenderer.invoke("update:check"),
+        install: () => ipcRenderer.invoke("update:install"),
+        onEvent: fn => {
+            const listener = (_e, payload) => fn(payload);
+            ipcRenderer.on("update:event", listener);
+            return () => ipcRenderer.removeListener("update:event", listener);
+        }
+    },
     openLicenses: () => ipcRenderer.invoke("app:licenses")
 });

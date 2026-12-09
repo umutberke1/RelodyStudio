@@ -103,3 +103,16 @@ test("writeFlac writes a FLAC stream and reports scale above full scale", async 
     assert.equal(info.length, 44100);
     assert.ok(bytes.length > 1000 && bytes.length < 44100 * 2 * 3);
 });
+
+test("timecode formats and parses region times", async () => {
+    const { formatPrecise, parseTime } = await import("../src/js/timecode.js");
+    assert.equal(formatPrecise(62.4375), "1:02.438");
+    assert.equal(formatPrecise(0), "0:00.000");
+    assert.equal(formatPrecise(3723.5), "1:02:03.500");
+    assert.equal(parseTime("1:02.437"), 62.437);
+    assert.equal(parseTime("62,5"), 62.5);
+    assert.equal(parseTime(" 1:02 "), 62);
+    assert.equal(parseTime("1:02:03.5"), 3723.5);
+    assert.equal(parseTime("75"), 75);
+    for (const bad of ["", "1:75", "a", "1.5:00", "-3", "1:2:3:4"]) assert.ok(Number.isNaN(parseTime(bad)), bad);
+});

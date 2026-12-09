@@ -5,6 +5,7 @@ import { stemLabel } from "./stems.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
 import { createPreview } from "./midiPreview.js";
 import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
+import * as history from "./history.js";
 
 const api = window.studio;
 const RATE = 22050;
@@ -609,17 +610,34 @@ export async function handleChange(e) {
         const bpm = Number(e.target.value);
         if (!(bpm >= 40 && bpm <= 240)) { e.target.value = res.data.bpm ?? ""; toast(t("midi.tempo.range"), { error: true }); return true; }
         try {
-            const updated = await api.midi.update(project.id, { bpm });
-            res.data.bpm = Math.round(bpm * 100) / 100;
-            res.createdAt = updated.midi.createdAt;
-            res.roll.setTempo(res.data.bpm);
-            host.onProjectUpdated(updated);
+            const before = res.data.bpm;
+            await applyBpm(project.id, bpm);
+            if (before !== res.data.bpm) {
+                const after = res.data.bpm;
+                history.record({
+                    projectId: project.id, label: t("history.tempo"),
+                    undo: () => applyBpm(project.id, before ?? res?.data.detectedBpm ?? 120), redo: () => applyBpm(project.id, after)
+                });
+            }
         } catch (err) {
             console.error(err);
             toast(t("midi.error.SAVE_FAILED"), { error: true });
         }
     } else return false;
     return true;
+}
+
+/** Tempoyu kaydeder; sonuç görünümü bu projede açıksa piyano rulosunu ve alanı da günceller. */
+async function applyBpm(projectId, bpm) {
+    const updated = await api.midi.update(projectId, { bpm });
+    if (res?.projectId === projectId) {
+        res.data.bpm = Math.round(bpm * 100) / 100;
+        res.createdAt = updated.midi.createdAt;
+        res.roll.setTempo(res.data.bpm);
+        const input = res.el.querySelector('input[name="midi-bpm"]');
+        if (input) input.value = String(res.data.bpm);
+    }
+    host.onProjectUpdated(updated);
 }
 
 /** Kaydırıcı sürüklenirken değeri canlı göster (kaydetme "change" olayında). */

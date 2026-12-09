@@ -6,6 +6,7 @@ import { computePeaks, drawWaveform } from "./waveform.js";
 import { stemLabel } from "./stems.js";
 import * as exportDialog from "./exportDialog.js";
 import { regionText } from "./region.js";
+import * as history from "./history.js";
 
 const api = window.studio;
 const MIN_DB = -60, MAX_DB = 6;
@@ -36,8 +37,11 @@ export function isAudible(mix, key) {
 
 /* ---------------- Bağlama ---------------- */
 
+let lastHooks = null;   // mikser kapalıyken geri alınan ayarı kaydetmek için
+
 export function mount(container, project, hooks) {
     unmount();
+    lastHooks = hooks;
     // Her bağlamada yeni bir kök: dinleyiciler eski köke takılı kalır, birikmez.
     container.innerHTML = '<div class="mixer"></div>';
     const root = container.firstElementChild;
@@ -230,6 +234,29 @@ function setValue(key, field, value) {
     scheduleSave();
 }
 
+/* ---------------- Geri al / yinele ---------------- */
+
+const cloneMix = mix => JSON.parse(JSON.stringify(mix));
+
+function remember(label, before, mergeKey = null) {
+    const id = m.project.id, after = cloneMix(m.mix);
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    history.record({ projectId: id, label, mergeKey, undo: () => setMixFor(id, before), redo: () => setMixFor(id, after) });
+}
+
+async function setMixFor(id, mix) {
+    if (m?.project.id === id) {
+        m.mix = cloneMix(mix);
+        for (const input of m.container.querySelectorAll("input[data-mix]")) input.value = String(m.mix[input.dataset.key][input.dataset.mix]);
+        for (const key of Object.keys(m.mix)) m.container.querySelector(`[data-db="${key}"]`).textContent = formatDb(m.mix[key].gain);
+        applyMix();
+        scheduleSave();
+        flushSave();
+    } else {
+        lastHooks?.onSaved(await api.mix.save(id, mix));
+    }
+}
+
 /* ---------------- Oynatma ---------------- */
 
 const position = () => (m.playing ? Math.min(m.duration, audioCtx().currentTime - m.startAt) : m.offset);
@@ -349,20 +376,25 @@ function bind(root) {
         const el = e.target.closest("[data-mix]");
         if (!el || !m) return;
         const { mix: action, key } = el.dataset;
+        const before = cloneMix(m.mix);
         if (action === "play") toggle();
-        else if (action === "mute") setValue(key, "mute", !m.mix[key].mute);
-        else if (action === "solo") {
+        else if (action === "mute") {
+            setValue(key, "mute", !m.mix[key].mute);
+            remember(t("history.mute", { stem: stemLabel(key) }), before);
+        } else if (action === "solo") {
             if (e.altKey) {
                 // Alt+tık: yalnızca bu stem solo
                 const only = !(m.mix[key].solo && Object.values(m.mix).filter(x => x.solo).length === 1);
                 for (const k of Object.keys(m.mix)) m.mix[k].solo = only && k === key;
                 applyMix(); scheduleSave();
             } else setValue(key, "solo", !m.mix[key].solo);
+            remember(t("history.solo", { stem: stemLabel(key) }), before);
         } else if (action === "reset") {
             for (const k of Object.keys(m.mix)) m.mix[k] = { gain: 0, pan: 0, mute: false, solo: false };
             for (const input of root.querySelectorAll("input[data-mix]")) input.value = "0";
             for (const k of Object.keys(m.mix)) root.querySelector(`[data-db="${k}"]`).textContent = formatDb(0);
             applyMix(); scheduleSave();
+            remember(t("history.mixReset"), before);
         } else if (action === "clip") {
             m.clip = false;
             el.classList.remove("is-on");
@@ -371,16 +403,27 @@ function bind(root) {
             exportDialog.open(m.project, m.mix);
         }
     });
+    // Sürükleme tek adımdır: ilk "input"ta önceki durum alınır, "change"te (bırakınca) kaydedilir.
+    const sliderLabel = el => t(el.dataset.mix === "gain" ? "history.gain" : "history.pan", { stem: stemLabel(el.dataset.key) });
     root.addEventListener("input", e => {
         const el = e.target;
-        if (el.dataset.mix === "gain") setValue(el.dataset.key, "gain", Number(el.value));
-        else if (el.dataset.mix === "pan") setValue(el.dataset.key, "pan", Number(el.value));
+        if (el.dataset.mix !== "gain" && el.dataset.mix !== "pan") return;
+        m.gestureBefore ??= cloneMix(m.mix);
+        setValue(el.dataset.key, el.dataset.mix, Number(el.value));
+    });
+    root.addEventListener("change", e => {
+        const el = e.target;
+        if ((el.dataset.mix !== "gain" && el.dataset.mix !== "pan") || !m.gestureBefore) return;
+        remember(sliderLabel(el), m.gestureBefore, `${el.dataset.key}:${el.dataset.mix}`);
+        m.gestureBefore = null;
     });
     root.addEventListener("dblclick", e => {
         const el = e.target.closest('input[data-mix="gain"], input[data-mix="pan"]');
         if (!el) return;
+        const before = cloneMix(m.mix);
         el.value = "0";
         setValue(el.dataset.key, el.dataset.mix, 0);
+        remember(sliderLabel(el), before, `${el.dataset.key}:${el.dataset.mix}`);
     });
     root.addEventListener("pointerdown", e => {
         const lane = e.target.closest(".track-lane");

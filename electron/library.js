@@ -251,6 +251,11 @@ const updateMeta = (id, meta) => serialize(id, async () => {
     if (durationSec !== undefined) project.durationSec = durationSec;
     if (sampleRate !== undefined) project.sampleRate = sampleRate;
     if (channels !== undefined) project.channels = channels;
+    // Kaynağın tempo analizi (vuruş ızgarası). bpm null: analiz edildi ama belirgin bir tempo yok.
+    if (meta?.tempo && typeof meta.tempo === "object") {
+        const bpm = num(meta.tempo.bpm, 40, 240);
+        project.tempo = bpm === undefined ? { bpm: null, firstBeat: 0 } : { bpm, firstBeat: num(meta.tempo.firstBeat, 0, 60) ?? 0 };
+    }
     project.updatedAt = new Date().toISOString();
     await writeProject(project);
     return withStatus(project);
