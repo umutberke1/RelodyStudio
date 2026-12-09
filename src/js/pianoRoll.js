@@ -203,9 +203,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         if (data.bpm) {
             const beat = beatSec();
             const grid = hooks.snap?.() || 0;
-            if (grid && grid < beat && grid * pps >= 10) {
+            if (grid && grid < beat && grid * pps >= 5) {
                 ctx.fillStyle = colors.line;
-                ctx.globalAlpha = 0.3;
+                ctx.globalAlpha = 0.4;
                 for (let s = data.firstBeat + Math.floor((left - data.firstBeat) / grid) * grid; s <= right; s += grid) {
                     const x = Math.round(xOf(s));
                     if (x >= KEYS_W) ctx.fillRect(x, RULER_H, 1, H - RULER_H);
