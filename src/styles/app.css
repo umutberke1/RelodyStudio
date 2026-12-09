@@ -429,11 +429,6 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .roll-scroll { overflow-x: auto; overflow-y: hidden; height: 12px; border-top: 1px solid var(--line); }
 .roll-scroll > div { height: 1px; }
 .roll-scroll::-webkit-scrollbar { height: 10px; }
-.toast-action {
-    margin-left: var(--sp-3); padding: 0; border: 0; background: none; cursor: pointer;
-    color: var(--accent-text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px;
-}
-.toast-action:hover { color: var(--accent-strong); }
 @media (max-width: 900px) { .slider-grid { grid-template-columns: 1fr; } }
 
 /* Aşamalar */
@@ -470,16 +465,48 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .drop-overlay-card svg { width: 32px; height: 32px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---------- Bildirimler ---------- */
-.toasts { position: fixed; right: var(--sp-4); bottom: var(--sp-4); z-index: 30; display: grid; gap: var(--sp-2); justify-items: end; }
-.toast {
-    max-width: 420px; padding: var(--sp-3) var(--sp-4);
-    background: var(--surface-2); border-radius: var(--radius-md); box-shadow: var(--shadow-pop);
-    border-left: 3px solid var(--ok);
-    animation: toast-in var(--dur-med) var(--ease-out);
-    user-select: text;
+.toasts {
+    position: fixed; right: var(--sp-4); bottom: var(--sp-4); z-index: 30;
+    display: grid; gap: var(--sp-2); width: min(360px, calc(100vw - 2 * var(--sp-4)));
 }
-.toast.is-error { border-left-color: var(--danger); }
-@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
+.toast {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--sp-3);
+    padding: 10px 8px 10px 12px;
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-md);
+    box-shadow: 0 8px 24px oklch(0.1 0.03 292 / 0.28);
+    animation: toast-in var(--dur-med) var(--ease-out);
+}
+.toast.is-link { cursor: pointer; }
+.toast.is-link:hover { border-color: var(--line-strong); }
+.toast.is-leaving { animation: toast-out 160ms ease-in forwards; }
+.toast-icon {
+    display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+    color: var(--text-2); background: var(--surface-3);
+}
+.toast-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.toast.is-success .toast-icon { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.toast.is-error .toast-icon { color: var(--danger-text); background: var(--danger-wash); }
+.toast.is-undo .toast-icon { color: var(--accent-text); background: var(--accent-wash); }
+.toast-text { display: grid; min-width: 0; line-height: 1.35; }
+.toast-title { font-weight: 600; color: var(--text-1); overflow-wrap: anywhere; }
+.toast-body { font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toast-buttons { display: flex; gap: 2px; }
+.toast-buttons:empty { display: none; }
+.toast-btn {
+    padding: 4px 8px; border: 0; border-radius: var(--radius-sm); background: none; cursor: pointer;
+    font: 600 var(--fs-sm) var(--font-ui); color: var(--text-2); white-space: nowrap;
+}
+.toast-btn:hover { background: var(--surface-3); color: var(--text-1); }
+.toast-btn.is-go { color: var(--accent-text); }
+.toast-close {
+    display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: var(--radius-sm);
+    background: none; color: var(--text-3); cursor: pointer; opacity: 0; transition: opacity var(--dur-fast);
+}
+.toast:hover .toast-close, .toast:focus-within .toast-close, .toast.is-error .toast-close { opacity: 1; }
+.toast-close:hover { background: var(--surface-3); color: var(--text-1); }
+.toast-close svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+@keyframes toast-out { to { opacity: 0; transform: translateX(12px); } }
 
 /* ---------- Diyaloglar ---------- */
 .dialog {
@@ -489,7 +516,6 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     border: 0; border-radius: var(--radius-lg); box-shadow: var(--shadow-pop);
 }
 .dialog::backdrop { background: var(--scrim); }
-.dialog[open] { animation: toast-in var(--dur-med) var(--ease-out); }
 .dialog-title { font-size: var(--fs-xl); font-weight: 600; margin-bottom: var(--sp-3); overflow-wrap: anywhere; }
 .dialog-body { color: var(--text-2); }
 .dialog-note { color: var(--text-3); font-size: var(--fs-sm); margin-top: var(--sp-4); }
@@ -686,3 +712,54 @@ kbd {
 .theme-option:has(input:checked) { color: var(--text-1); font-weight: 600; }
 .theme-option:has(input:checked) .theme-swatch { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .theme-option:has(input:focus-visible) .theme-swatch { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- Hareket: yumuşak geçişler ---------- */
+@keyframes view-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes pop-in { from { opacity: 0; transform: scale(0.96); } }
+
+/* Proje değişince içerik hafifçe yükselerek belirir; paneller sırayla gelir. */
+.main.enter .welcome, .main.enter .project-head { animation: view-in 260ms var(--ease-out) both; }
+.main.enter .panel, .main.enter .missing-banner { animation: view-in 320ms var(--ease-out) both; }
+.main.enter .panel:nth-of-type(1) { animation-delay: 40ms; }
+.main.enter .panel:nth-of-type(2) { animation-delay: 90ms; }
+.main.enter .panel:nth-of-type(3) { animation-delay: 140ms; }
+.main.enter .panel:nth-of-type(n+4) { animation-delay: 190ms; }
+.main.enter .steps li { animation: view-in 360ms var(--ease-out) both; }
+.main.enter .steps li:nth-child(2) { animation-delay: 60ms; }
+.main.enter .steps li:nth-child(3) { animation-delay: 120ms; }
+
+/* Kitaplık satırları */
+.library-item { transition: background 160ms var(--ease-out), transform 160ms var(--ease-out); }
+.library-item:active { transform: scale(0.99); }
+
+/* Düğmeler, sekmeler, rozetler */
+.btn { transition: background 160ms var(--ease-out), border-color 160ms var(--ease-out), color 160ms var(--ease-out), transform 120ms var(--ease-out), box-shadow 200ms var(--ease-out), opacity 160ms; }
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn-primary:hover:not(:disabled) { box-shadow: 0 4px 14px color-mix(in oklch, var(--accent) 35%, transparent); }
+.section-link { transition: color 160ms var(--ease-out), border-color 200ms var(--ease-out); }
+.stem-chip, .stem-chip i, .choice, .item-tag, .tag, .stage, .dropzone { transition: background 180ms var(--ease-out), border-color 180ms var(--ease-out), color 180ms var(--ease-out); }
+.section-done { animation: pop-in 260ms var(--ease-out); }
+.search { transition: border-color 160ms var(--ease-out), box-shadow 200ms var(--ease-out); }
+.search:focus-within { box-shadow: 0 0 0 3px var(--accent-wash); }
+
+/* Diyalog: açılırken ve kapanırken yumuşak geçiş */
+.dialog {
+    opacity: 1; transform: none;
+    transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-out), overlay 220ms allow-discrete, display 220ms allow-discrete;
+}
+.dialog::backdrop { transition: opacity 200ms var(--ease-out), overlay 220ms allow-discrete, display 220ms allow-discrete; }
+.dialog:not([open]) { opacity: 0; transform: translateY(8px) scale(0.98); }
+.dialog:not([open])::backdrop { opacity: 0; }
+@starting-style {
+    .dialog[open] { opacity: 0; transform: translateY(8px) scale(0.98); }
+    .dialog[open]::backdrop { opacity: 0; }
+}
+
+/* Sürükle-bırak katmanı */
+.drop-overlay:not([hidden]) { animation: pop-in 160ms var(--ease-out); }
+.drop-overlay-card { animation: pop-in 220ms var(--ease-out); }
+
+@media (prefers-reduced-motion: reduce) {
+    .main.enter *, .section-done, .drop-overlay, .drop-overlay-card { animation: none !important; }
+    .dialog, .dialog::backdrop, .btn { transition: none; }
+}

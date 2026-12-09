@@ -229,10 +229,10 @@ function onEngineEvent(e) {
         lastError = null;
         if (formOpenFor === finished.projectId) formOpenFor = null;
         const n = e.project.midi.tracks.reduce((s, tr) => s + tr.count, 0);
-        toast(t("toast.midi.done", { name: e.project.name, n }));
+        toast(e.project.name, { title: t("toast.midi.title", { n }), go: { projectId: e.project.id, section: "midi" }, goLabel: t("toast.go.notes") });
         host.onProjectUpdated(e.project);
     } else if (e.type === "cancelled") {
-        toast(t("toast.midi.cancelled"));
+        toast(host.getProject(finished.projectId)?.name ?? "", { title: t("toast.midi.cancelled"), kind: "info" });
         rerender(finished.projectId);
     } else {
         console.error("MIDI conversion failed:", e.code, e.message);
@@ -245,7 +245,9 @@ function onEngineEvent(e) {
 function setError(projectId, code) {
     const known = code && t(`midi.error.${code}`) !== `midi.error.${code}`;
     lastError = { projectId, code: known ? code : "MIDI_FAILED" };
-    toast(t(`midi.error.${lastError.code}`), { error: true });
+    toast(host.getProject(projectId)?.name ?? "", {
+        title: t(`midi.error.${lastError.code}`), error: true, go: { projectId, section: "midi" }, goLabel: t("toast.go.details")
+    });
 }
 
 /* ---------------- Başlatma ---------------- */
@@ -314,7 +316,7 @@ async function start(project) {
         }
     } catch (err) {
         job = null;
-        if (err.code === "CANCELLED") toast(t("toast.midi.cancelled"));
+        if (err.code === "CANCELLED") toast(project.name, { title: t("toast.midi.cancelled"), kind: "info" });
         else { console.error(err); setError(project.id, err.code); }
         rerender(project.id);
         host.rerenderLibrary();
@@ -540,24 +542,12 @@ function openExport(project) {
             const out = await api.midi.exportFile(project.id, { keys, quantize, labels });
             if (!out) return;
             if (out.error) { toast(t(`midi.error.${out.error}`) || out.error, { error: true }); return; }
-            toastWithReveal(t("toast.midi.exported", { file: out.file.split(/[\\/]/).pop() }), out.file);
+            toast(out.file.split(/[\\/]/).pop(), { title: t("toast.midi.savedTitle"), go: () => api.midi.reveal(out.file), goLabel: t("project.reveal") });
         } catch (err) {
             console.error(err);
             toast(t("midi.error.MIDI_EXPORT_FAILED"), { error: true });
         }
     }, { once: true });
-}
-
-function toastWithReveal(message, file) {
-    toast(message);
-    const el = $("#toasts").lastElementChild;
-    if (!el) return;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "toast-action";
-    btn.textContent = t("project.reveal");
-    btn.addEventListener("click", () => api.midi.reveal(file));
-    el.append(btn);
 }
 
 /* ---------------- Olaylar ---------------- */

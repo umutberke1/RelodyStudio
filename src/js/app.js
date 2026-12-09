@@ -1,5 +1,5 @@
 import { t, setLanguage, resolveLanguage, formatDuration, formatBytes, formatDate, fold } from "./i18n.js";
-import { $, escapeHtml, ICONS, toast } from "./ui.js";
+import { $, escapeHtml, ICONS, toast, setToastNavigator } from "./ui.js";
 import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
@@ -110,9 +110,10 @@ async function handleImport(result) {
     for (const r of rejected) toast(t("toast.rejected", { name: r.name, reason: t("reason." + r.reason) }), { error: true });
     if (!added.length) return;
     await refreshLibrary();
-    toast(added.length === 1 ? t("toast.added.one", { name: added[0].name }) : t("toast.added.many", { n: added.length }));
     state.selectedId = null;
     select(added[0].id);
+    toast(added.length === 1 ? added[0].name : t("toast.added.manyBody", { name: added[0].name, n: added.length - 1 }),
+        { title: added.length === 1 ? t("toast.added.title") : t("toast.added.manyTitle", { n: added.length }), key: "import" });
 }
 
 const pickFiles = () => handleImport(api.library.pick()).catch(reportError);
@@ -147,10 +148,20 @@ function setupDragAndDrop() {
 
 /* ---------------- Ana alan ---------------- */
 
+let shownKey = null;
+
 function renderMain() {
     teardownView();
     const main = $("#main");
     const p = selected();
+    // Yalnızca proje değişince yumuşak giriş; aynı projenin yeniden çizimi titremesin.
+    const key = p ? p.id : state.projects.length ? "select" : "empty";
+    if (key !== shownKey) {
+        shownKey = key;
+        main.classList.remove("enter");
+        void main.offsetWidth;
+        main.classList.add("enter");
+    }
     if (!p) {
         main.innerHTML = state.projects.length ? `
             <div class="welcome"><p class="hint">${escapeHtml(t("welcome.select"))}</p></div>` : `
@@ -329,7 +340,12 @@ function setupSectionNav() {
     sectionObserver?.disconnect();
     const main = $("#main"), head = $("#main .project-head");
     if (!head) return;
-    const onScroll = () => head.classList.toggle("is-stuck", main.scrollTop > 24);
+    // Histerezis: başlık küçülünce sayfa yüksekliği değişir; tek eşik olsaydı sınıf açılıp kapanarak titrerdi.
+    const onScroll = () => {
+        const y = main.scrollTop, stuck = head.classList.contains("is-stuck");
+        if (!stuck && y > 80) head.classList.add("is-stuck");
+        else if (stuck && y < 8) head.classList.remove("is-stuck");
+    };
     main.onscroll = onScroll;
     onScroll();
     const visible = new Map();
@@ -452,8 +468,8 @@ function confirmDialog({ title, body, ok }) {
 async function removeSelected() {
     const p = selected();
     if (!p) return;
-    if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true }); return; }
-    if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true }); return; }
+    if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "stems" }, goLabel: t("toast.go.progress") }); return; }
+    if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "midi" }, goLabel: t("toast.go.progress") }); return; }
     const ok = await confirmDialog({
         title: t("confirm.delete.title", { name: p.name }),
         body: t("confirm.delete.body"),
@@ -470,7 +486,7 @@ async function removeSelected() {
         const next = items[idx + 1] || items[idx - 1] || null;
         state.selectedId = null;
         await refreshLibrary();
-        toast(t("toast.removed", { name: p.name }));
+        toast(p.name, { title: t("toast.removed.title"), kind: "info" });
         if (next) select(next.id); else renderMain();
     } catch (err) {
         reportError(err);
@@ -485,7 +501,11 @@ async function runHistory(which) {
     if (entry.projectId !== state.selectedId && state.projects.some(p => p.id === entry.projectId)) select(entry.projectId);
     try {
         await history[which]();
-        toast(t(which === "undo" ? "history.undone" : "history.redone", { action: entry.label }));
+        const back = which === "undo" ? "redo" : "undo";
+        toast(t(which === "undo" ? "history.undone" : "history.redone", { action: entry.label }), {
+            kind: "undo", key: "history",
+            action: { label: t(back === "redo" ? "toast.redo" : "toast.undo"), run: () => runHistory(back) }
+        });
     } catch (err) { reportError(err); }
 }
 
@@ -512,7 +532,9 @@ async function relocateLibrary() {
         peaksCache.clear();
         await refreshLibrary();
         renderMain();
-        toast(t(res.mode === "moved" ? "toast.libraryMoved" : "toast.libraryOpened", { n: res.moved }));
+        toast(t(res.mode === "moved" ? "toast.libraryMoved" : "toast.libraryOpened", { n: res.moved }), {
+            kind: "success", go: () => api.library.openRoot(), goLabel: t("toast.go.folder")
+        });
     } catch (err) {
         reportError(err?.message?.includes("BUSY") || err?.code === "BUSY" ? new Error(t("library.busy")) : err);
     }
@@ -525,7 +547,7 @@ async function relinkSelected() {
         peaksCache.delete(project.id);
         await refreshLibrary();
         renderMain();
-        toast(t("toast.relinked", { name: project.name }));
+        toast(project.name, { title: t("toast.relinked.title") });
     } catch (err) { reportError(err); }
 }
 
@@ -622,6 +644,14 @@ function bindEvents() {
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
         const playing = (view && !view.audio.paused) || mixer.isPlaying() || midi.isPlaying();
         if (!playing && !document.querySelector("dialog[open] .export-form")) renderMain();
+    });
+    // Bildirime tıklanınca: projeyi aç, ilgili bölüme kaydır.
+    setToastNavigator(({ projectId, section }) => {
+        if (!state.projects.some(p => p.id === projectId)) return;
+        document.querySelector("dialog[open]")?.close();
+        if (state.query && !visibleProjects().some(p => p.id === projectId)) { state.query = ""; $("#search").value = ""; renderLibrary(); }
+        select(projectId);
+        if (section) requestAnimationFrame(() => goToSection(section));
     });
     help.init({
         settings: () => state.settings,
