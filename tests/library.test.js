@@ -136,3 +136,30 @@ test("MIDI note edits and track instruments are validated and stored", async () 
     assert.deepEqual(data.tracks[0].notes, [[64, 0.25, 0.5, 80], [72, 1, 1.5, 127]]);
     assert.equal(data.tracks[0].instrument, "strings");
 });
+
+test("deleted MIDI notes are detected, restored from backup or forgotten", async () => {
+    const [p] = await library.list();
+    await library.setMidi(p.id, {
+        version: 1, createdAt: new Date().toISOString(), bpm: 120, detectedBpm: 120, firstBeat: 0, region: null,
+        settings: {}, seconds: 1, tracks: [{ key: "mix", program: 0, notes: [[60, 0, 1, 90]] }]
+    });
+    await library.updateMidi(p.id, { tracks: { mix: { notes: [[62, 0, 1, 90]] } } });
+    const dir = library.projectDir(p.id);
+    assert.equal((await library.get(p.id)).midi.available, true);
+
+    await fs.rm(path.join(dir, "MIDI"), { recursive: true });
+    const lost = await library.get(p.id);
+    assert.equal(lost.midi.available, false);
+    assert.equal(lost.midi.backup, true);
+    await assert.rejects(library.readMidi(p.id), /missing/);
+
+    const back = await library.restoreMidi(p.id);
+    assert.equal(back.midi.available, true);
+    assert.deepEqual((await library.readMidi(p.id)).tracks[0].notes, [[62, 0, 1, 90]]);   // düzenleme korunur
+
+    await fs.rm(path.join(dir, "MIDI"), { recursive: true });
+    const gone = await library.forgetMidi(p.id);
+    assert.equal(gone.midi, null);
+    assert.equal(fsSync.existsSync(path.join(dir, ".notes-backup.json")), false);
+    await assert.rejects(library.restoreMidi(p.id), { code: "NO_MIDI" });
+});
