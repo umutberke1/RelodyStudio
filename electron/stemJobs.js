@@ -25,7 +25,7 @@ async function start(projectId, options, channels, send) {
         throw Object.assign(new Error("Invalid audio"), { code: "NO_AUDIO" });
     }
     const id = crypto.randomUUID();
-    const tmpName = `stems.${id}.tmp`;
+    const tmpName = library.tempStemsName(id);
     const outDir = path.join(library.projectDir(projectId), tmpName);
     await fs.mkdir(outDir);
 
@@ -52,7 +52,7 @@ async function start(projectId, options, channels, send) {
         else if (msg.type === "error") finish(job.cancelled ? "cancelled" : "error", { code: msg.code, message: msg.message });
         else if (msg.type === "done") {
             try {
-                const project = await library.setStems(projectId, tmpName, msg.result);
+                const project = await library.setStems(projectId, tmpName, msg.result, library.cleanRegion(options.region));
                 finish("done", { project });
             } catch (err) {
                 finish("error", { code: "SAVE_FAILED", message: err.message });

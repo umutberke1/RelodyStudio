@@ -5,6 +5,7 @@ import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
 import * as midi from "./midi.js";
+import { regionOf, regionText, MIN_REGION } from "./region.js";
 
 const api = window.studio;
 
@@ -21,7 +22,7 @@ const state = {
 const peaksCache = new Map();     // proje id → Float32Array
 let view = null;                  // açık projenin oynatıcı durumu
 
-const mediaUrl = p => `media://lib/${p.id}/${encodeURIComponent(p.source.file)}`;
+const mediaUrl = p => `media://lib/${p.id}/source?v=${encodeURIComponent(p.source.mtimeMs || 0)}`;
 const selected = () => state.projects.find(p => p.id === state.selectedId) || null;
 
 function reportError(err) {
@@ -50,6 +51,9 @@ function itemBadges(p) {
         const pct = Math.round((job.fraction || 0) * 100);
         const label = stems.jobFor(p.id) ? "stems.running" : "midi.running";
         return `<span class="item-progress" title="${escapeHtml(t(label))}">${pct}%</span>`;
+    }
+    if (p.source.available === false) {
+        return `<span class="item-missing" title="${escapeHtml(t("library.missing"))}">!</span>`;
     }
     return `<span class="item-badges">
         <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t(p.stems ? "library.stems" : "library.noStems"))}"></i>
@@ -132,8 +136,8 @@ function setupDragAndDrop() {
         e.preventDefault();
         depth = 0;
         overlay.hidden = true;
-        const files = e.dataTransfer?.files;
-        if (files?.length) handleImport(api.library.importFiles(files)).catch(reportError);
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.length) handleImport(api.library.importFiles(files)).catch(reportError);
     });
 }
 
@@ -186,15 +190,25 @@ function renderMain() {
                 </div>
             </header>
 
+            ${p.source.available === false ? `
+            <div class="missing-banner" role="alert">
+                <div><strong>${escapeHtml(t("missing.title"))}</strong><p>${escapeHtml(t("missing.body", { path: p.source.location }))}</p></div>
+                <button class="btn btn-primary" type="button" data-action="relink">${escapeHtml(t("missing.relink"))}</button>
+            </div>` : ""}
             <section class="player" aria-label="${escapeHtml(p.name)}">
                 <button class="play-btn" type="button" data-action="toggle-play" disabled
                     aria-label="${escapeHtml(t("player.play"))}" title="${escapeHtml(t("player.play"))}">${ICONS.play}</button>
                 <div class="wave-wrap">
+                    <div class="wave-region" hidden>
+                        <span class="region-handle" data-edge="start" title="${escapeHtml(t("region.drag"))}"></span>
+                        <span class="region-handle" data-edge="end" title="${escapeHtml(t("region.drag"))}"></span>
+                    </div>
                     <canvas class="wave" role="slider" tabindex="0" aria-label="${escapeHtml(t("player.seek"))}"
                         aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
                     <div class="wave-status">${escapeHtml(t("project.decoding"))}</div>
                 </div>
                 <div class="player-time"><span class="now">${formatClock(0)}</span><span class="total">${formatDuration(p.durationSec)}</span></div>
+                <div class="region-bar" aria-live="polite"></div>
             </section>
 
             <div id="stem-mount"></div>
@@ -255,7 +269,11 @@ function setupView(project) {
         canvas.setAttribute("aria-valuetext", `${formatDuration(audio.currentTime)} / ${formatDuration(audio.duration)}`);
         draw();
     };
-    const tick = () => { updateTime(); if (!audio.paused) view.raf = requestAnimationFrame(tick); };
+    const tick = () => {
+        if (view.stopAt != null && audio.currentTime >= view.stopAt) { audio.pause(); audio.currentTime = view.stopAt; view.stopAt = null; }
+        updateTime();
+        if (!audio.paused) view.raf = requestAnimationFrame(tick);
+    };
     const setPlayingUi = playing => {
         const key = playing ? "player.pause" : "player.play";
         playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
@@ -280,22 +298,100 @@ function setupView(project) {
         audio.currentTime = Math.min(audio.duration, Math.max(0, sec));
         updateTime();
     };
-    canvas.addEventListener("pointerdown", e => {
-        const seekFromEvent = ev => {
-            const r = canvas.getBoundingClientRect();
-            seekTo(((ev.clientX - r.left) / r.width) * audio.duration);
-        };
-        canvas.setPointerCapture(e.pointerId);
-        seekFromEvent(e);
-        canvas.onpointermove = seekFromEvent;
-        canvas.onpointerup = () => { canvas.onpointermove = null; canvas.onpointerup = null; };
+    /* ---- Bölge (kırpma): sürükle = seç, tıkla = konuma git, kenar tutamaçları = ayarla ---- */
+    const regionEl = root.querySelector(".wave-region");
+    const regionBar = root.querySelector(".region-bar");
+    const length = () => (audio.duration > 0 ? audio.duration : project.durationSec || 0);
+    const timeAt = clientX => {
+        const r = canvas.getBoundingClientRect();
+        return Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * length();
+    };
+    view.region = regionOf(project);
+    view.stopAt = null;
+    const renderRegion = () => {
+        const reg = view.region, len = length();
+        regionEl.hidden = !reg || !len;
+        if (reg && len) {
+            regionEl.style.left = `${(reg.start / len) * 100}%`;
+            regionEl.style.width = `${((reg.end - reg.start) / len) * 100}%`;
+        }
+        regionBar.innerHTML = reg
+            ? `<span class="region-label">${escapeHtml(t("region.label"))}</span>
+               <span class="region-range">${escapeHtml(regionText(reg))}</span>
+               <button class="btn btn-ghost btn-small" type="button" data-region="play">${ICONS.play}<span>${escapeHtml(t("region.play"))}</span></button>
+               <button class="btn btn-ghost btn-small" type="button" data-region="clear">${ICONS.close}<span>${escapeHtml(t("region.clear"))}</span></button>`
+            : `<span class="region-hint">${escapeHtml(t("region.hint"))}</span>`;
+    };
+    const commitRegion = reg => {
+        view.region = reg && reg.end - reg.start >= MIN_REGION ? reg : null;
+        renderRegion();
+        saveRegion(project.id, view.region);
+    };
+    view.setRegionEdge = edge => {
+        const now = audio.currentTime, len = length();
+        if (!len) return;
+        const cur = view.region || { start: 0, end: len };
+        const next = edge === "start" ? { start: now, end: Math.max(cur.end, now + MIN_REGION) } : { start: Math.min(cur.start, now - MIN_REGION), end: now };
+        commitRegion({ start: Math.max(0, next.start), end: Math.min(len, next.end) });
+    };
+    view.clearRegion = () => { if (view.region) commitRegion(null); };
+    view.playRegion = () => {
+        if (!view.region) return;
+        seekTo(view.region.start);
+        view.stopAt = view.region.end;
+        audio.play().catch(reportError);
+    };
+    regionBar.addEventListener("click", e => {
+        const act = e.target.closest("[data-region]")?.dataset.region;
+        if (act === "play") view.playRegion();
+        else if (act === "clear") view.clearRegion();
     });
+    regionEl.addEventListener("pointerdown", e => {
+        const edge = e.target.closest(".region-handle")?.dataset.edge;
+        if (!edge || !view.region) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const handle = e.target;
+        handle.setPointerCapture(e.pointerId);
+        handle.onpointermove = ev => {
+            const at = timeAt(ev.clientX), r = view.region;
+            view.region = edge === "start"
+                ? { start: Math.min(at, r.end - MIN_REGION), end: r.end }
+                : { start: r.start, end: Math.max(at, r.start + MIN_REGION) };
+            view.region.start = Math.max(0, view.region.start);
+            view.region.end = Math.min(length(), view.region.end);
+            renderRegion();
+        };
+        handle.onpointerup = () => { handle.onpointermove = handle.onpointerup = null; commitRegion(view.region); };
+    });
+    canvas.addEventListener("pointerdown", e => {
+        if (e.button !== 0 || !length()) return;
+        canvas.setPointerCapture(e.pointerId);
+        const x0 = e.clientX, t0 = timeAt(e.clientX);
+        let dragging = false;
+        canvas.onpointermove = ev => {
+            if (!dragging && Math.abs(ev.clientX - x0) < 5) return;
+            dragging = true;
+            const t1 = timeAt(ev.clientX);
+            view.region = { start: Math.min(t0, t1), end: Math.max(t0, t1) };
+            regionEl.hidden = false;
+            renderRegion();
+        };
+        canvas.onpointerup = ev => {
+            canvas.onpointermove = canvas.onpointerup = null;
+            if (dragging) commitRegion(view.region);
+            else { view.stopAt = null; seekTo(timeAt(ev.clientX)); }
+        };
+    });
+    audio.addEventListener("loadedmetadata", renderRegion);
+    renderRegion();
     canvas.addEventListener("keydown", e => {
         const step = e.shiftKey ? 10 : 5;
         if (e.key === "ArrowLeft") seekTo(audio.currentTime - step);
         else if (e.key === "ArrowRight") seekTo(audio.currentTime + step);
         else if (e.key === "Home") seekTo(0);
         else if (e.key === "End") seekTo(audio.duration - 0.05);
+        else if (e.key === "Escape" && view.region) view.clearRegion();
         else return;
         e.preventDefault();
     });
@@ -305,6 +401,7 @@ function setupView(project) {
     draw();
 
     if (peaksCache.has(project.id)) status.hidden = true;
+    else if (project.source.available === false) { status.textContent = t("library.missing"); status.classList.add("is-error"); }
     else loadPeaks(project, status, draw);
 }
 
@@ -328,6 +425,24 @@ async function loadPeaks(project, status, draw) {
         status.textContent = t("project.decodeFailed");
         status.classList.add("is-error");
     }
+}
+
+let regionTimer = 0;
+/** Bölgeyi kısa bir gecikmeyle kaydeder; açık formlar (ayırma, MIDI) yeni bölgeyi gösterir. */
+function saveRegion(id, region) {
+    const i = state.projects.findIndex(p => p.id === id);
+    if (i >= 0) {
+        state.projects[i] = { ...state.projects[i], region };
+        stems.refresh(state.projects[i]);
+        midi.refresh(state.projects[i]);
+    }
+    clearTimeout(regionTimer);
+    regionTimer = setTimeout(() => {
+        api.library.updateRegion(id, region).then(updated => {
+            const j = state.projects.findIndex(p => p.id === id);
+            if (j >= 0) state.projects[j] = updated;
+        }).catch(reportError);
+    }, 250);
 }
 
 async function saveMeta(id, meta) {
@@ -462,12 +577,41 @@ async function removeSelected() {
     }
 }
 
+async function relocateLibrary() {
+    try {
+        const res = await api.library.relocate();
+        if (!res) return;
+        $("#library-root").textContent = res.root;
+        $("#library-root").title = res.root;
+        state.selectedId = null;
+        peaksCache.clear();
+        await refreshLibrary();
+        renderMain();
+        toast(t(res.mode === "moved" ? "toast.libraryMoved" : "toast.libraryOpened", { n: res.moved }));
+    } catch (err) {
+        reportError(err?.message?.includes("BUSY") || err?.code === "BUSY" ? new Error(t("library.busy")) : err);
+    }
+}
+
+async function relinkSelected() {
+    try {
+        const project = await api.library.relink(state.selectedId);
+        if (!project) return;
+        peaksCache.delete(project.id);
+        await refreshLibrary();
+        renderMain();
+        toast(t("toast.relinked", { name: project.name }));
+    } catch (err) { reportError(err); }
+}
+
 /* ---------------- Ayarlar ---------------- */
 
 function openSettings() {
     const dlg = $("#settings-dialog");
     for (const r of dlg.querySelectorAll('input[name="language"]')) r.checked = r.value === (state.settings.language ?? "");
     for (const r of dlg.querySelectorAll('input[name="device"]')) r.checked = r.value === state.settings.device;
+    for (const r of dlg.querySelectorAll('input[name="importMode"]')) r.checked = r.value === state.settings.importMode;
+    api.library.info().then(info => { $("#library-root").textContent = info.root; $("#library-root").title = info.root; }).catch(reportError);
     $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
     stems.renderModelList($("#model-list"));
     dlg.showModal();
@@ -536,8 +680,12 @@ function setupResizer() {
 function bindEvents() {
     $("#add-btn").addEventListener("click", pickFiles);
     $("#settings-btn").addEventListener("click", openSettings);
+    $("#library-open").addEventListener("click", () => api.library.openRoot().catch(reportError));
+    $("#library-move").addEventListener("click", relocateLibrary);
+    $("#licenses-btn").addEventListener("click", () => api.openLicenses().then(err => { if (err) reportError(new Error(err)); }));
     $("#settings-dialog").addEventListener("change", e => {
         if (e.target.name === "language") changeLanguage(e.target.value);
+        else if (e.target.name === "importMode") saveSettings({ importMode: e.target.value });
         else if (e.target.name === "device") saveSettings({ device: e.target.value }).then(() => {
             const p = selected();
             if (p && !stems.isBusy()) stems.mount($("#stem-mount"), p);
@@ -590,6 +738,7 @@ function bindEvents() {
         else if (action === "rename") startRename();
         else if (action === "reveal") api.library.reveal(state.selectedId).catch(reportError);
         else if (action === "delete") removeSelected();
+        else if (action === "relink") relinkSelected();
     });
 
     document.addEventListener("keydown", e => {
@@ -601,6 +750,10 @@ function bindEvents() {
         if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(e.target); }
         else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
         else if (e.key === "F2") { e.preventDefault(); startRename(); }
+        else if (!e.ctrlKey && !e.altKey && view && ["i", "o"].includes(e.key.toLowerCase())) {
+            e.preventDefault();
+            view.setRegionEdge(e.key.toLowerCase() === "i" ? "start" : "end");
+        }
         else if (e.key === "Delete" && selected()) { e.preventDefault(); removeSelected(); }
     });
 }

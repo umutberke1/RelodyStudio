@@ -81,6 +81,19 @@
                 <label class="radio"><input type="radio" name="language" value="en"><span>English</span></label>
             </fieldset>
             <fieldset class="field">
+                <legend data-i18n="settings.import">When adding songs</legend>
+                <label class="radio"><input type="radio" name="importMode" value="link"><span data-i18n="settings.import.link">Keep files where they are</span></label>
+                <label class="radio"><input type="radio" name="importMode" value="copy"><span data-i18n="settings.import.copy">Copy into the library</span></label>
+            </fieldset>
+            <div class="field">
+                <h3 class="field-title" data-i18n="settings.library">Library location</h3>
+                <p id="library-root" class="library-root"></p>
+                <div class="library-root-actions">
+                    <button id="library-open" class="btn" type="button" data-i18n="settings.library.open">Open folder</button>
+                    <button id="library-move" class="btn" type="button" data-i18n="settings.library.move">Change…</button>
+                </div>
+            </div>
+            <fieldset class="field">
                 <legend data-i18n="settings.device">Processing hardware</legend>
                 <label class="radio"><input type="radio" name="device" value="auto"><span data-i18n="settings.device.auto">Automatic</span></label>
                 <label class="radio"><input type="radio" name="device" value="cpu"><span data-i18n="settings.device.cpu">CPU only</span></label>
@@ -90,6 +103,7 @@
                 <ul id="model-list" class="model-list"></ul>
             </div>
             <p id="settings-about" class="dialog-note"></p>
+            <button id="licenses-btn" class="btn btn-ghost licenses-btn" type="button" data-i18n="settings.licenses">Open-source licenses</button>
             <div class="dialog-actions">
                 <button class="btn btn-primary" value="close" data-i18n="common.close">Close</button>
             </div>

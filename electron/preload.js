@@ -5,13 +5,20 @@ contextBridge.exposeInMainWorld("studio", {
         list: () => ipcRenderer.invoke("library:list"),
         get: id => ipcRenderer.invoke("library:get", id),
         pick: () => ipcRenderer.invoke("library:pick"),
-        // Bırakılan File nesnelerinin disk yolları yalnızca preload'da okunabilir.
+        // Bırakılan File nesnelerinin disk yolları yalnızca preload'da okunabilir. FileList köprüden
+        // geçerken boş nesneye dönüşür; arayüz bu yüzden düz bir File dizisi gönderir.
         importFiles: files => ipcRenderer.invoke("library:import",
-            Array.from(files, f => webUtils.getPathForFile(f)).filter(Boolean)),
+            (Array.isArray(files) ? files : []).map(f => webUtils.getPathForFile(f)).filter(Boolean)),
         rename: (id, name) => ipcRenderer.invoke("library:rename", id, name),
         updateMeta: (id, meta) => ipcRenderer.invoke("library:update-meta", id, meta),
+        updateRegion: (id, region) => ipcRenderer.invoke("library:update-region", id, region),
         remove: id => ipcRenderer.invoke("library:remove", id),
-        reveal: id => ipcRenderer.invoke("library:reveal", id)
+        reveal: id => ipcRenderer.invoke("library:reveal", id),
+        revealSource: id => ipcRenderer.invoke("library:reveal-source", id),
+        relink: id => ipcRenderer.invoke("library:relink", id),
+        info: () => ipcRenderer.invoke("library:info"),
+        openRoot: () => ipcRenderer.invoke("library:open-root"),
+        relocate: () => ipcRenderer.invoke("library:relocate")
     },
     stems: {
         start: (projectId, options, channels) => ipcRenderer.invoke("stems:start", projectId, options, channels),
@@ -59,5 +66,6 @@ contextBridge.exposeInMainWorld("studio", {
         get: () => ipcRenderer.invoke("settings:get"),
         set: patch => ipcRenderer.invoke("settings:set", patch)
     },
-    appInfo: () => ipcRenderer.invoke("app:info")
+    appInfo: () => ipcRenderer.invoke("app:info"),
+    openLicenses: () => ipcRenderer.invoke("app:licenses")
 });

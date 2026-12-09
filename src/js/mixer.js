@@ -5,6 +5,7 @@ import { escapeHtml, ICONS } from "./ui.js";
 import { computePeaks, drawWaveform } from "./waveform.js";
 import { stemLabel } from "./stems.js";
 import * as exportDialog from "./exportDialog.js";
+import { regionText } from "./region.js";
 
 const api = window.studio;
 const MIN_DB = -60, MAX_DB = 6;
@@ -76,7 +77,7 @@ export const isPlaying = () => Boolean(m?.playing);
 
 function view(project) {
     const st = project.stems;
-    const meta = [t(`model.${st.model}`), t(st.device === "dml" ? "device.dml" : "device.cpu"), t("stems.took", { time: formatDuration(Math.round(st.seconds)) })].join(" · ");
+    const meta = [t(`model.${st.model}`), t(st.device === "dml" ? "device.dml" : "device.cpu"), t("stems.took", { time: formatDuration(Math.round(st.seconds)) }), ...(st.region ? [regionText(st.region)] : [])].join(" · ");
     const rows = st.order.map(key => {
         const s = mixFor(project)[key];
         const label = escapeHtml(stemLabel(key));
