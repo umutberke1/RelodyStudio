@@ -43,7 +43,8 @@ function sourceOptions(key, settings) {
         // Tam şarkıda kapı yok: orada her ses kasıtlı.
         gate: key === "mix" ? null : GATES[key] || QUIET_GATE,
         mono: settings?.mono !== false && MONO_KEYS.has(key),
-        cleanHarmonics: settings?.cleanHarmonics !== false
+        cleanHarmonics: settings?.cleanHarmonics !== false,
+        velocityFromLevel: settings?.velocityFromLevel !== false
     };
 }
 
@@ -101,7 +102,8 @@ async function start(projectId, payload, send) {
                     region: library.cleanRegion(payload.region),   // not zamanları bu bölgenin başına göre
                     settings: {
                         sensitivity: Number(settings.sensitivity ?? 50), minNoteMs: Number(settings.minNoteMs ?? 80),
-                        mono: settings.mono !== false, cleanHarmonics: settings.cleanHarmonics !== false
+                        mono: settings.mono !== false, cleanHarmonics: settings.cleanHarmonics !== false,
+                        velocityFromLevel: settings.velocityFromLevel !== false
                     },
                     seconds: r.seconds,
                     tracks: r.tracks.map(t => ({ key: t.key, program: PROGRAMS[t.key] ?? 0, notes: t.notes }))

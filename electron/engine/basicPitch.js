@@ -504,6 +504,8 @@ function onsetOffset(onsets, n, t, p) {
  * her dB ~2,5 velocity; mikslenmiş vokal gibi sıkıştırılmış kaynakta da dinamik farkı duyulur.
  * Modelin nota olasılığı küçük bir pay alır (aynı anda çalan akorda notaları ayırır).
  */
+const FIXED_VELOCITY = 100;
+
 function velocities(notes, audio, { perDb = 2.5, center = 88 } = {}) {
     const BLOCK = Math.round(SR * 0.01);
     const nb = Math.floor(audio.length / BLOCK);
@@ -531,7 +533,7 @@ function velocities(notes, audio, { perDb = 2.5, center = 88 } = {}) {
 /**
  * Tüm hat: normalize → model → nota çözümü (tek seste perde eğrisiyle izleme) → temizlik →
  * kare altı başlangıç ve ses seviyesinden velocity.
- * opts: { onsetThresh, frameThresh, minNoteMs, minFreq, maxFreq, mono, cleanHarmonics, gate }
+ * opts: { onsetThresh, frameThresh, minNoteMs, minFreq, maxFreq, mono, cleanHarmonics, velocityFromLevel, gate }
  * Döner: [[pitch, startSec, endSec, velocity]] başlangıca göre sıralı.
  */
 async function transcribe(session, audio, opts = {}, hooks = {}) {
@@ -554,7 +556,8 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
         if (opts.gate) notes = gateNotes(notes, input, opts.gate);
     }
     notes = notes.filter(nt => nt.end - nt.start > minNoteLen).sort((a, b) => a.start - b.start || a.pitch - b.pitch);
-    const vel = velocities(notes, input);
+    // Kapalıysa tüm notalar sabit şiddette (kullanıcı sonradan düzenler).
+    const vel = opts.velocityFromLevel === false ? notes.map(() => FIXED_VELOCITY) : velocities(notes, input);
     const frameSec = HOP / SR;
     return notes.map((nt, i) => {
         const start = Math.max(0, frameTime(nt.start) + onsetOffset(onsets, n, nt.start, nt.pitch - MIDI_OFFSET) * frameSec);
