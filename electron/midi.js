@@ -19,7 +19,7 @@ const MONO_KEYS =new Set(["vocals", "bass"]);
 // Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
 const RANGES = { vocals: [75, 1100], bass: [30, 600] };
 // Ayrılmış stem'deki sızıntıyı ayıklayan enerji kapısı ve kaynak başına eşik sıkılaştırması.
-const GATES = { vocals: { db: -28, minAmp: 0.32 }, bass: { db: -34, minAmp: 0.25 } };
+const GATES = { vocals: { db: -22, minAmp: 0.4 }, bass: { db: -30, minAmp: 0.28 } };
 const STRICTER = { vocals: 0.08 };
 const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8];   // kapalı, 1/8, 1/16, 1/32 (vuruş cinsinden)
 

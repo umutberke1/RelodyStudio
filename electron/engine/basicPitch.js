@@ -299,9 +299,10 @@ function gateNotes(notes, audio, { db = -30, minAmp = 0.3 } = {}) {
         if (nt.amp < minAmp) return false;
         const b0 = Math.max(0, Math.floor(frameTime(nt.start) * SR / BLOCK));
         const b1 = Math.min(nb, Math.max(b0 + 1, Math.ceil(frameTime(nt.end) * SR / BLOCK)));
-        let peak = 0;
-        for (let b = b0; b < b1; b++) if (rms[b] > peak) peak = rms[b];
-        return peak >= floor;
+        // Tepe değil ortalama: kısa bir sızıntı patlaması uzun bir notayı kurtarmasın.
+        let sum = 0;
+        for (let b = b0; b < b1; b++) sum += rms[b];
+        return sum / (b1 - b0) >= floor;
     });
 }
 
