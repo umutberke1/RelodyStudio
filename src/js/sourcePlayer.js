@@ -11,6 +11,7 @@ const MIN_VIEW_SEC = 0.5;        // en fazla yakınlaştırma: ekranda yarım sa
 const ZOOM_STEP = 1.6;
 const DRAG_THRESHOLD_PX = 5;
 
+const ICON_CROP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 1.5v9a1 1 0 0 0 1 1h9M1.5 4.5h9a1 1 0 0 1 1 1v9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 const ICON_MAGNET = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v5a4 4 0 0 0 8 0v-5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 2.5h3M10.5 2.5h3M2.5 5h3M10.5 5h3" stroke="currentColor" stroke-width="1.5"/></svg>';
 const ICON_ZOOM_REGION = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="5.5" y="5.5" width="5" height="5" rx="0.5" fill="currentColor"/></svg>';
 
@@ -51,6 +52,7 @@ export function playerMarkup(p) {
                 </label>
                 <div class="view-tools" role="toolbar" aria-label="${escapeHtml(t("zoom.toolbar"))}">
                     <span class="tempo-chip" hidden></span>
+                    ${toolButton('data-tool="crop"', "crop.label", ICON_CROP, ' aria-pressed="false"')}
                     ${toolButton('data-tool="snap"', "snap.label", ICON_MAGNET, ' aria-pressed="false"')}
                     ${toolButton('data-tool="follow"', "wave.follow", ICONS.follow, ` aria-pressed="${localStorage.getItem("wave.follow") === "1"}"`)}
                     <span class="tool-sep" aria-hidden="true"></span>
@@ -399,6 +401,14 @@ export function createSourcePlayer(root, project, host) {
     canvas.addEventListener("pointerdown", e => {
         if (e.button !== 0 || !length()) return;
         canvas.setPointerCapture(e.pointerId);
+        if (!player.cropMode) {
+            // Normal mod: basılı tutup sürükleyerek oynatma konumunu kaydır.
+            player.stopAt = null;
+            seekTo(timeAt(e.clientX));
+            canvas.onpointermove = ev => seekTo(timeAt(ev.clientX));
+            canvas.onpointerup = canvas.onpointercancel = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; };
+            return;
+        }
         const x0 = e.clientX, t0 = timeAt(e.clientX);
         let dragging = false;
         canvas.onpointermove = ev => {
@@ -435,6 +445,11 @@ export function createSourcePlayer(root, project, host) {
         else if (tool === "zoom-out") player.zoomOut();
         else if (tool === "zoom-fit") player.zoomFit();
         else if (tool === "zoom-region") player.zoomRegion();
+        else if (tool === "crop") {
+            player.cropMode = !player.cropMode;
+            $('[data-tool="crop"]').setAttribute("aria-pressed", String(player.cropMode));
+            canvas.style.cursor = player.cropMode ? "crosshair" : "";
+        }
         else if (tool === "follow") {
             player.follow = !player.follow;
             localStorage.setItem("wave.follow", player.follow ? "1" : "0");

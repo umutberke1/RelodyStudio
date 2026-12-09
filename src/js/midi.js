@@ -390,9 +390,9 @@ async function cancel() {
 
 /* ---------------- Sonuç: piyano rulosu ---------------- */
 
-// Yakalama ızgarası (vuruş cinsinden): kapalı, 1/4, 1/8, 1/16, 1/32.
-const SNAP_KEYS = ["off", "4", "8", "16", "32"];
-const SNAP_BEATS = { off: 0, 4: 1, 8: 0.5, 16: 0.25, 32: 0.125 };
+// Yakalama ızgarası (vuruş cinsinden): kapalı, 1/4, 1/8, 1/16, 1/32, 1/64, 1/128.
+const SNAP_KEYS = ["off", "4", "8", "16", "32", "64", "128"];
+const SNAP_BEATS = { off: 0, 4: 1, 8: 0.5, 16: 0.25, 32: 0.125, 64: 0.0625, 128: 0.03125 };
 const TRANSPOSE_STEPS = [-12, -1, 1, 12];
 
 const pref = (key, fallback) => localStorage.getItem(`midi.${key}`) ?? fallback;
