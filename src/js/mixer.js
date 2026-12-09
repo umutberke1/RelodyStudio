@@ -61,6 +61,10 @@ export function mount(container, project, hooks) {
         if (m !== mine || !mine.alive) return;
         root.querySelector(".mixer-status").textContent = t("mixer.loadFailed");
         root.querySelector(".mixer-status").classList.add("is-error");
+        // Dosya uygulama açıkken silinmiş olabilir: kurtarma seçeneklerine geç.
+        window.studio.library.get(project.id).then(p => {
+            if (m === mine && mine.alive && p.stems?.missing?.length) hooks.onMissing?.(p);
+        }).catch(() => {});
     });
 }
 

@@ -200,28 +200,24 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         ctx.font = "11px 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace";
         ctx.textBaseline = "middle";
         const left = scroll, right = scroll + visibleSec();
-        if (data.bpm) {
+        if (data.bpm || hooks.snap?.()) {
             const beat = beatSec();
             const grid = hooks.snap?.() || 0;
-            if (grid && grid < beat && grid * pps >= 10) {
-                ctx.fillStyle = colors.line;
-                ctx.globalAlpha = 0.3;
-                for (let s = data.firstBeat + Math.floor((left - data.firstBeat) / grid) * grid; s <= right; s += grid) {
-                    const x = Math.round(xOf(s));
-                    if (x >= KEYS_W) ctx.fillRect(x, RULER_H, 1, H - RULER_H);
-                }
-                ctx.globalAlpha = 1;
-            }
-            const showBeats = beat * pps >= 8;
+            // Seçili ızgara çok sıkışıksa aralık ikiye katlanarak seyreltilir (en fazla vuruşa kadar)
+            let step = grid || beat;
+            while (step * pps < 7 && step < beat) step *= 2;
             const showBars = beat * 4 * pps >= 6;
-            const first = Math.floor((left - data.firstBeat) / beat);
-            for (let b = first; data.firstBeat + b * beat <= right; b++) {
-                const x = Math.round(xOf(data.firstBeat + b * beat));
+            const frac = v => Math.abs(v - Math.round(v)) < 1e-6;
+            const first = Math.floor((left - data.firstBeat) / step);
+            for (let i = first; data.firstBeat + i * step <= right; i++) {
+                const rel = i * step;
+                const x = Math.round(xOf(data.firstBeat + rel));
                 if (x < KEYS_W) continue;
-                const isBar = ((b % 4) + 4) % 4 === 0;
-                if (isBar ? !showBars : !showBeats) continue;
-                ctx.fillStyle = isBar ? colors.strong : colors.line;
-                ctx.globalAlpha = isBar ? 0.9 : 0.6;
+                const isBar = frac(rel / (beat * 4));
+                const isBeat = frac(rel / beat);
+                if (isBar ? !showBars : step * pps < 4) continue;
+                ctx.fillStyle = colors.text;
+                ctx.globalAlpha = isBar ? 0.3 : isBeat ? 0.17 : 0.09;
                 ctx.fillRect(x, RULER_H, 1, H - RULER_H);
                 ctx.globalAlpha = 1;
             }
@@ -326,7 +322,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             ctx.fillRect(x, RULER_H - 6, 1, 5);
             ctx.fillText(text, x + 4, RULER_H / 2);
         };
-        if (data.bpm) {
+        if (data.bpm || hooks.snap?.()) {
             const bar = beatSec() * 4;
             let step = 1;
             while (bar * step * pps < 56) step *= 2;

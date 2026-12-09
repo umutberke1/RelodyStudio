@@ -63,6 +63,7 @@ function renderHelp() {
                         <li>${escapeHtml(t("help.note.region"))}</li>
                         <li>${escapeHtml(t("help.note.undo"))}</li>
                         <li>${escapeHtml(t("help.note.midiFile"))}</li>
+                        <li>${escapeHtml(t("help.note.stemFiles"))}</li>
                     </ul>
                 </section>
             </div>

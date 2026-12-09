@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld("studio", {
         start: (projectId, options, channels) => ipcRenderer.invoke("stems:start", projectId, options, channels),
         cancel: jobId => ipcRenderer.invoke("stems:cancel", jobId),
         active: () => ipcRenderer.invoke("stems:active"),
+        dropMissing: id => ipcRenderer.invoke("stems:drop-missing", id),
+        forget: id => ipcRenderer.invoke("stems:forget", id),
         onEvent: fn => {
             const listener = (_e, payload) => fn(payload);
             ipcRenderer.on("stems:event", listener);

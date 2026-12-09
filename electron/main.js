@@ -237,6 +237,14 @@ function registerIpc(getWindow, onRendererReady) {
     };
     handle("midi:restore", recover(library.restoreMidi));
     handle("midi:forget", recover(library.forgetMidi));
+    // Stem dosyaları silinmişse: kalanlarla devam et ya da stem kaydını kaldır.
+    const recoverStems = fn => async id => {
+        if (stemJobs.active()?.projectId === id) return { error: "BUSY" };
+        try { return { project: await fn(id) }; }
+        catch (err) { return { error: err.code || "FAILED", message: err.message }; }
+    };
+    handle("stems:drop-missing", recoverStems(library.dropMissingStems));
+    handle("stems:forget", recoverStems(library.forgetStems));
     handle("midi:export", async (id, options) => {
         try { return await midi.exportFile(getWindow(), id, options); }
         catch (err) { return { error: err.code || "MIDI_EXPORT_FAILED", message: err.message }; }

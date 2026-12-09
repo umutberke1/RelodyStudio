@@ -81,15 +81,60 @@ function render(project) {
     const el = section();
     if (!el || el.dataset.projectId !== project.id) return;
     const running = jobFor(project.id);
-    const showMixer = !running && project.stems && formOpenFor !== project.id;
+    const idle = !running && project.stems && formOpenFor !== project.id;
+    const lost = idle && project.stems.missing?.length > 0;   // stem dosyaları elle silinmiş/taşınmış
+    const showMixer = idle && !lost;
     // Mikser zaten bu projede açıksa yeniden kurma: çalan ses ve göstergeler kesilmesin.
     if (showMixer && el.dataset.view === "mixer") return;
     if (el.dataset.view === "mixer") mixer.unmount();
-    el.dataset.view = showMixer ? "mixer" : running ? "progress" : "form";
+    el.dataset.view = showMixer ? "mixer" : lost ? "missing" : running ? "progress" : "form";
     if (showMixer) mixer.mount(el, project, host.mixerHooks);
+    else if (lost) el.innerHTML = missingView(project);
     else if (running) el.innerHTML = progressView();
     else el.innerHTML = formView(project);
     if (running) { updateProgress(); startTimer(); }
+}
+
+/* ---------------- Kayıp stem'ler ---------------- */
+
+/** Stem dosyaları silinmişse: hangilerinin eksik olduğunu ve kullanıcının seçeneklerini adım adım gösterir. */
+function missingView(project) {
+    const st = project.stems, missing = st.missing;
+    const all = missing.length === st.order.length;
+    const step = (text, buttons) => `<li><p>${escapeHtml(text)}</p><div class="recover-actions">${buttons}</div></li>`;
+    const btn = (action, label, primary = false) =>
+        `<button class="btn${primary ? " btn-primary" : ""}" type="button" data-stem-action="${action}">${escapeHtml(t(label))}</button>`;
+    const files = missing.map(k => st.parts?.[k]?.file || k).join(", ");
+    const steps = [
+        step(t("stems.missing.step.recycle", { files }), btn("reveal-project", "stems.missing.openFolder") + btn("retry", "stems.missing.retry")),
+        !all && step(t("stems.missing.step.drop", { n: st.order.length - missing.length }), btn("drop-missing", "stems.missing.drop")),
+        step(t("stems.missing.step.redo"), btn("redo", "stems.redo", true)),
+        step(t("stems.missing.step.forget"), btn("forget", "stems.missing.forget"))
+    ].filter(Boolean).join("");
+    return `
+        <div class="panel-head"><div>
+            <h2 id="stem-heading" class="panel-title">${escapeHtml(t(all ? "stems.missing.titleAll" : "stems.missing.title", { n: missing.length }))}</h2>
+            <p class="panel-sub">${escapeHtml(t("stems.missing.body", { names: missing.map(stemLabel).join(", ") }))}</p>
+        </div></div>
+        <div class="alert" role="alert">${escapeHtml(t("stems.missing.noBackup"))}</div>
+        <ol class="recover">${steps}</ol>`;
+}
+
+async function recover(project, action) {
+    if (action === "retry") {
+        const fresh = await api.library.get(project.id);
+        if (fresh.stems?.missing?.length) toast(t("stems.missing.still"), { error: true });
+        host.onProjectUpdated(fresh);
+        return;
+    }
+    if (action === "forget") {
+        const ok = await host.confirm({ title: t("stems.missing.forgetTitle"), body: t("stems.missing.forgetBody"), ok: t("stems.missing.forget") });
+        if (!ok) return;
+    }
+    const r = await (action === "drop-missing" ? api.stems.dropMissing(project.id) : api.stems.forget(project.id));
+    if (r.error) { toast(t("stems.missing.failed"), { error: true }); return; }
+    host.onProjectUpdated(r.project);
+    host.rerenderLibrary();
 }
 
 function formView(project) {
@@ -334,6 +379,12 @@ export function handleClick(e) {
     else if (action === "cancel") cancel();
     else if (action === "redo") { formOpenFor = project.id; render(project); }
     else if (action === "close-form") { formOpenFor = null; lastError = null; render(project); }
+    else if (action === "retry" || action === "drop-missing" || action === "forget") {
+        btn.disabled = true;
+        recover(project, action).catch(err => { console.error(err); toast(t("stems.missing.failed"), { error: true }); })
+            .finally(() => { btn.disabled = false; });
+    }
+    else if (action === "reveal-project") api.library.reveal(project.id);
     return true;
 }
 

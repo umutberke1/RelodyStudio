@@ -107,10 +107,16 @@ async function withStatus(project) {
     // folder: kitaplıkta gruplama için orijinal klasör (kopyalanmış eski projelerde bilinmiyorsa null).
     const folder = project.source.mode === "copied" ? project.source.originDir || null : path.dirname(location);
     const out = { ...project, source: { ...project.source, location, available, folder } };
-    // Notalar dosyası elle silinmiş/taşınmış olabilir: arayüz kurtarma seçeneklerini göstersin.
+    // Stem ya da notalar dosyası elle silinmiş/taşınmış olabilir: arayüz kurtarma seçeneklerini göstersin.
+    const exists = f => fs.stat(f).then(st => st.isFile(), () => false);
+    if (project.stems && index.has(project.id)) {
+        const dir = path.join(projectDir(project.id), project.stems.dir || STEMS_DIR);
+        const ok = await Promise.all(project.stems.order.map(k => project.stems.parts?.[k]?.file
+            ? exists(path.join(dir, project.stems.parts[k].file)) : false));
+        out.stems = { ...project.stems, missing: project.stems.order.filter((_, i) => !ok[i]) };
+    }
     if (project.midi && index.has(project.id)) {
         const dir = projectDir(project.id);
-        const exists = f => fs.stat(f).then(st => st.isFile(), () => false);
         const [fileOk, backup] = await Promise.all([exists(path.join(dir, MIDI_DIR, MIDI_FILE)), exists(path.join(dir, MIDI_BACKUP))]);
         out.midi = { ...project.midi, available: fileOk, backup };
     }
@@ -318,6 +324,33 @@ const setStems = (id, tmpName, result, region = null) => serialize(id, async () 
     project.mix = null;   // eski mikser ayarları yeni stem düzenine uymayabilir
     project.updatedAt = project.stems.createdAt;
     await writeProject(project);
+    return withStatus(project);
+});
+
+/** Diski bulunamayan stem'leri projeden çıkarır; kalanlarla devam edilir. */
+const dropMissingStems = id => serialize(id, async () => {
+    const project = await readProject(id);
+    if (!project.stems) throw Object.assign(new Error("Project has no stems"), { code: "NO_STEMS" });
+    const { missing } = (await withStatus(project)).stems;
+    const keep = project.stems.order.filter(k => !missing.includes(k));
+    if (!keep.length) throw Object.assign(new Error("No stems left"), { code: "NO_STEMS_LEFT" });
+    project.stems.order = keep;
+    project.stems.parts = Object.fromEntries(keep.map(k => [k, project.stems.parts[k]]));
+    if (project.mix) for (const k of Object.keys(project.mix)) if (!keep.includes(k)) delete project.mix[k];
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return withStatus(project);
+});
+
+/** Stem kaydını kaldırır; klasörde kalan stem dosyaları Geri Dönüşüm Kutusu'na gider. */
+const forgetStems = id => serialize(id, async () => {
+    const project = await readProject(id);
+    const dir = path.join(projectDir(id), project.stems?.dir || STEMS_DIR);
+    project.stems = null;
+    project.mix = null;
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    if (fsSync.existsSync(dir)) await trash(dir).catch(err => console.warn("Stems folder not trashed:", err.message));
     return withStatus(project);
 });
 
@@ -557,6 +590,6 @@ async function migrateLegacy(oldDir) {
 
 module.exports = {
     AUDIO_EXTENSIONS, PROJECT_FILE, init, getRoot, isValidId, assertId, projectDir, sourcePath, list, get, readProject,
-    cleanRegion, importFiles, rename, updateMeta, updateRegion, relink, remove, setStems, tempStemsName, updateMix, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
+    cleanRegion, importFiles, rename, updateMeta, updateRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
     exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
 };
