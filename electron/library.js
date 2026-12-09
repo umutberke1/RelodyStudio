@@ -1,24 +1,50 @@
-// Proje kitaplığı: her şarkı <kitaplık>/<uuid>/ klasöründe, project.json + kaynak ses dosyası.
-// Stem'ler (M1) ve MIDI çıktıları (M3) aynı klasöre eklenecek.
+// Proje kitaplığı. Diskteki düzen (varsayılan kök: Belgeler\Relody Studio):
+//
+//   Projects\<Şarkı adı>\Project.relody     proje bilgisi (JSON)
+//                       \Source\<dosya>     yalnızca "kopyala" modunda; "bağla" modunda orijinal yerinde kalır
+//                       \Stems\Vocals.flac  ayrılan stem'ler (24 bit FLAC)
+//                       \MIDI\notes.json    çıkarılan notalar
+//                       \Exports\           dışa aktarma pencerelerinin varsayılan klasörü
+//
+// Klasör adları okunabilir; uygulama projeleri Project.relody içindeki kimlikle tanır, klasör adı
+// yalnızca görünüştür (yeniden adlandırma başarısız olsa da proje çalışır).
 const fs = require("fs/promises");
+const fsSync = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { safeName, stemFileName } = require("./fsNames");
 
 const AUDIO_EXTENSIONS = [".mp3", ".wav", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".webm"];
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_NAME = 200;
+const PROJECTS = "Projects";
+const PROJECT_FILE = "Project.relody";
+const SOURCE_DIR = "Source";
+const STEMS_DIR = "Stems";
+const MIDI_DIR = "MIDI";
+const MIDI_FILE = "notes.json";
+const EXPORTS_DIR = "Exports";
+const MAX_IMPORT = 500;
 
 let root = null;
 let trash = null;
+let importMode = () => "link";
+let isBusy = () => false;
+const index = new Map();     // proje id → klasör adı (Projects altında)
 const queues = new Map();
 
 async function init(dir, options = {}) {
     root = path.resolve(dir);
     trash = options.trash || require("electron").shell.trashItem;
-    await fs.mkdir(root, { recursive: true });
+    if (options.importMode) importMode = options.importMode;
+    if (options.isBusy) isBusy = options.isBusy;
+    await fs.mkdir(path.join(root, PROJECTS), { recursive: true });
+    await scan();
 }
 
+const getRoot = () => root;
+const projectsRoot = () => path.join(root, PROJECTS);
 const isValidId = id => typeof id === "string" && ID_RE.test(id);
 
 function assertId(id) {
@@ -26,7 +52,24 @@ function assertId(id) {
     return id;
 }
 
-const projectDir = id => path.join(root, assertId(id));
+/** Projects klasörünü tarar, kimlik → klasör eşlemesini yeniler. */
+async function scan() {
+    index.clear();
+    const entries = await fs.readdir(projectsRoot(), { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        try {
+            const p = JSON.parse(await fs.readFile(path.join(projectsRoot(), e.name, PROJECT_FILE), "utf8"));
+            if (isValidId(p.id) && !index.has(p.id)) index.set(p.id, e.name);
+        } catch { /* proje dosyası olmayan klasörler yok sayılır */ }
+    }
+}
+
+function projectDir(id) {
+    const folder = index.get(assertId(id));
+    if (!folder) throw Object.assign(new Error("Project not found"), { code: "NOT_FOUND" });
+    return path.join(projectsRoot(), folder);
+}
 
 /** Aynı projeye yapılan yazmaları sıraya koyar, böylece eşzamanlı güncellemeler birbirini ezmez. */
 async function serialize(id, fn) {
@@ -39,26 +82,36 @@ async function serialize(id, fn) {
 }
 
 async function readProject(id) {
-    const raw = await fs.readFile(path.join(projectDir(id), "project.json"), "utf8");
-    return JSON.parse(raw);
+    if (!index.has(assertId(id))) await scan();
+    return JSON.parse(await fs.readFile(path.join(projectDir(id), PROJECT_FILE), "utf8"));
 }
 
-async function writeProject(project) {
-    const dir = projectDir(project.id);
-    const tmp = path.join(dir, "project.json.tmp");
+async function writeProject(project, dir = projectDir(project.id)) {
+    const tmp = path.join(dir, `${PROJECT_FILE}.tmp`);
     await fs.writeFile(tmp, JSON.stringify(project, null, 2), "utf8");
-    await fs.rename(tmp, path.join(dir, "project.json"));
+    await fs.rename(tmp, path.join(dir, PROJECT_FILE));
+}
+
+/** Kaynak sesin diskteki yolu: bağlıysa orijinal, kopyaysa proje klasöründeki. */
+function sourcePath(project) {
+    return project.source.mode === "copied" ? path.join(projectDir(project.id), project.source.path) : project.source.path;
+}
+
+/** Arayüze giden proje: kaynağın şu an erişilebilir olup olmadığı eklenir (kaydedilmez). */
+async function withStatus(project) {
+    const location = sourcePath(project);
+    let available = false;
+    try { available = (await fs.stat(location)).isFile(); } catch { /* bulunamadı */ }
+    return { ...project, source: { ...project.source, location, available } };
 }
 
 async function list() {
-    const entries = await fs.readdir(root, { withFileTypes: true });
-    const projects = await Promise.all(entries
-        .filter(e => e.isDirectory() && isValidId(e.name))
-        .map(e => readProject(e.name).catch(() => null)));
+    await scan();
+    const projects = await Promise.all([...index.keys()].map(id => readProject(id).then(withStatus).catch(() => null)));
     return projects.filter(Boolean).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-const get = async id => readProject(assertId(id));
+const get = async id => withStatus(await readProject(assertId(id)));
 
 function cleanName(name) {
     const s = String(name ?? "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, MAX_NAME);
@@ -66,55 +119,126 @@ function cleanName(name) {
     return s;
 }
 
-async function importOne(src) {
+/** Projects altında boş bir klasör adı: "Şarkı", varsa "Şarkı (2)" ... */
+function uniqueFolder(name, except = null) {
+    const base = safeName(name);
+    const taken = n => n.toLowerCase() !== except?.toLowerCase() && fsSync.existsSync(path.join(projectsRoot(), n));
+    let folder = base;
+    for (let i = 2; taken(folder); i++) folder = `${base} (${i})`;
+    return folder;
+}
+
+/** Klasör veya dosyayı taşır; farklı sürücüler arasında kopyalayıp siler. */
+async function move(from, to) {
+    try {
+        await fs.rename(from, to);
+    } catch (err) {
+        if (err.code !== "EXDEV") throw err;
+        await fs.cp(from, to, { recursive: true, errorOnExist: true, force: false });
+        await fs.rm(from, { recursive: true, force: true });
+    }
+}
+
+const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+async function importOne(src, mode) {
     const ext = path.extname(src).toLowerCase();
     if (!AUDIO_EXTENSIONS.includes(ext)) return { error: "unsupported" };
     let stat;
     try { stat = await fs.stat(src); } catch { return { error: "unreadable" }; }
     if (!stat.isFile()) return { error: "unreadable" };
     if (stat.size === 0) return { error: "empty" };
+    if (mode === "link") {
+        for (const id of index.keys()) {
+            const p = await readProject(id).catch(() => null);
+            if (p?.source.mode === "linked" && samePath(p.source.path, src)) return { error: "duplicate" };
+        }
+    }
 
     const id = crypto.randomUUID();
-    const dir = projectDir(id);
-    const sourceFile = "source" + ext;
+    const name = cleanName(path.basename(src, path.extname(src)));
+    const folder = uniqueFolder(name);
+    const dir = path.join(projectsRoot(), folder);
     await fs.mkdir(dir);
     try {
-        await fs.copyFile(src, path.join(dir, sourceFile));
+        let rel = src;
+        if (mode === "copy") {
+            await fs.mkdir(path.join(dir, SOURCE_DIR));
+            rel = path.join(SOURCE_DIR, path.basename(src));
+            await fs.copyFile(src, path.join(dir, rel));
+        }
         const now = new Date().toISOString();
         const project = {
-            schema: SCHEMA_VERSION, id,
-            name: cleanName(path.basename(src, path.extname(src))),
-            source: { file: sourceFile, originalName: path.basename(src), size: stat.size, format: ext.slice(1) },
+            schema: SCHEMA_VERSION, id, name,
+            source: {
+                mode: mode === "copy" ? "copied" : "linked", path: rel, originalName: path.basename(src),
+                size: stat.size, mtimeMs: stat.mtimeMs, format: ext.slice(1)
+            },
             durationSec: null, sampleRate: null, channels: null,
-            stems: null, midi: null,
+            region: null, stems: null, midi: null, mix: null,
             createdAt: now, updatedAt: now
         };
-        await writeProject(project);
-        return { project };
+        await writeProject(project, dir);
+        index.set(id, folder);
+        return { project: await withStatus(project) };
     } catch (err) {
         await fs.rm(dir, { recursive: true, force: true });
         return { error: err.code === "ENOSPC" ? "disk-full" : "copy-failed" };
     }
 }
 
+/** Bırakılan klasörlerin içindeki ses dosyalarını bulur (3 kat derinliğe kadar, gizli klasörler hariç). */
+async function expand(p, depth = 0, out = []) {
+    let st;
+    try { st = await fs.stat(p); } catch { out.push(p); return out; }
+    if (!st.isDirectory()) { out.push(p); return out; }
+    if (depth > 3) return out;
+    const entries = await fs.readdir(p, { withFileTypes: true }).catch(() => []);
+    entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    for (const e of entries) {
+        if (out.length >= MAX_IMPORT || e.name.startsWith(".")) continue;
+        const child = path.join(p, e.name);
+        if (e.isDirectory()) await expand(child, depth + 1, out);
+        else if (AUDIO_EXTENSIONS.includes(path.extname(e.name).toLowerCase())) out.push(child);
+    }
+    return out;
+}
+
 async function importFiles(paths) {
     if (!Array.isArray(paths)) throw new Error("paths must be an array");
+    await scan();
+    const files = [];
+    for (const p of paths.slice(0, MAX_IMPORT)) {
+        if (typeof p === "string" && path.isAbsolute(p)) await expand(p, 0, files);
+    }
+    const mode = importMode() === "copy" ? "copy" : "link";
     const added = [], rejected = [];
-    for (const p of paths.slice(0, 200)) {
-        if (typeof p !== "string" || !path.isAbsolute(p)) continue;
-        const res = await importOne(p);
+    for (const f of files.slice(0, MAX_IMPORT)) {
+        const res = await importOne(f, mode);
         if (res.project) added.push(res.project);
-        else rejected.push({ name: path.basename(p), reason: res.error });
+        else rejected.push({ name: path.basename(f), reason: res.error });
     }
     return { added, rejected };
 }
 
+/** Adı değiştirir; iş çalışmıyorsa proje klasörünü de yeni adla yeniden adlandırır. */
 const rename = (id, name) => serialize(id, async () => {
     const project = await readProject(id);
     project.name = cleanName(name);
     project.updatedAt = new Date().toISOString();
     await writeProject(project);
-    return project;
+    const current = index.get(id);
+    const folder = uniqueFolder(project.name, current);
+    if (folder !== current && !isBusy(id)) {
+        try {
+            await fs.rename(path.join(projectsRoot(), current), path.join(projectsRoot(), folder));
+            index.set(id, folder);
+        } catch (err) {
+            // Explorer'da açık bir dosya varsa Windows izin vermez; ad yine de değişmiş olur.
+            console.warn("Project folder rename skipped:", err.code || err.message);
+        }
+    }
+    return withStatus(project);
 });
 
 /** Arayüzün ses dosyasını çözünce öğrendiği bilgiler. Yalnızca bilinen alanlar, makul aralıkta kabul edilir. */
@@ -127,26 +251,61 @@ const updateMeta = (id, meta) => serialize(id, async () => {
     if (durationSec !== undefined) project.durationSec = durationSec;
     if (sampleRate !== undefined) project.sampleRate = sampleRate;
     if (channels !== undefined) project.channels = channels;
+    // Kaynağın tempo analizi (vuruş ızgarası). bpm null: analiz edildi ama belirgin bir tempo yok.
+    if (meta?.tempo && typeof meta.tempo === "object") {
+        const bpm = num(meta.tempo.bpm, 40, 240);
+        project.tempo = bpm === undefined ? { bpm: null, firstBeat: 0 } : { bpm, firstBeat: num(meta.tempo.firstBeat, 0, 60) ?? 0 };
+    }
     project.updatedAt = new Date().toISOString();
     await writeProject(project);
-    return project;
+    return withStatus(project);
 });
 
-const STEMS_DIR = "stems";
-const isTempStems = name => /^stems\.[0-9a-f-]{36}\.tmp$/.test(name);
+/** İşlenecek bölge { start, end } (sn) ya da null (tüm şarkı). En az 1 sn; şarkı süresine kırpılır. */
+function cleanRegion(region, duration = Infinity) {
+    if (!region) return null;
+    const start = Math.max(0, Number(region.start)), end = Math.min(Number(region.end), duration || Infinity);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 1) return null;
+    return { start: Math.round(start * 1000) / 1000, end: Math.round(end * 1000) / 1000 };
+}
 
-/** Ayırma bitince geçici klasörü `stems/` yapar; varsa eski stem'lerin yerini alır. */
-const setStems = (id, tmpName, result) => serialize(id, async () => {
+const updateRegion = (id, region) => serialize(id, async () => {
+    const project = await readProject(id);
+    project.region = cleanRegion(region, project.durationSec || Infinity);
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return withStatus(project);
+});
+
+/** Taşınmış ya da yeniden adlandırılmış orijinal dosyayı yeniden bağlar. */
+const relink = (id, file) => serialize(id, async () => {
+    const ext = path.extname(String(file)).toLowerCase();
+    if (!path.isAbsolute(String(file)) || !AUDIO_EXTENSIONS.includes(ext)) throw Object.assign(new Error("Unsupported"), { code: "unsupported" });
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || !stat.size) throw Object.assign(new Error("Unreadable"), { code: "unreadable" });
+    const project = await readProject(id);
+    project.source = { mode: "linked", path: file, originalName: path.basename(file), size: stat.size, mtimeMs: stat.mtimeMs, format: ext.slice(1) };
+    project.durationSec = null;
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return withStatus(project);
+});
+
+const isTempStems = name => /^Stems\.[0-9a-f-]{36}\.tmp$/.test(name);
+const tempStemsName = jobId => `Stems.${jobId}.tmp`;
+
+/** Ayırma bitince geçici klasörü Stems yapar; varsa eski stem'lerin yerini alır. */
+const setStems = (id, tmpName, result, region = null) => serialize(id, async () => {
     if (!isTempStems(tmpName)) throw new Error("Invalid stems folder");
     const dir = projectDir(id);
     const project = await readProject(id);
     await fs.rm(path.join(dir, STEMS_DIR), { recursive: true, force: true });
     await fs.rename(path.join(dir, tmpName), path.join(dir, STEMS_DIR));
-    project.stems = { ...result, dir: STEMS_DIR, createdAt: new Date().toISOString() };
+    project.stems = { ...result, dir: STEMS_DIR, region: cleanRegion(region), createdAt: new Date().toISOString() };
     project.mix = null;   // eski mikser ayarları yeni stem düzenine uymayabilir
     project.updatedAt = project.stems.createdAt;
     await writeProject(project);
-    return project;
+    return withStatus(project);
 });
 
 /** Mikser ayarları: stem başına { gain (dB), pan, mute, solo }. Yalnızca var olan stem'ler kabul edilir. */
@@ -164,35 +323,38 @@ const updateMix = (id, mix) => serialize(id, async () => {
     project.mix = clean;
     project.updatedAt = new Date().toISOString();
     await writeProject(project);
-    return project;
+    return withStatus(project);
 });
 
-const MIDI_FILE = "midi.json";
-
-/** Notalar ayrı dosyada; project.json'da yalnızca özet tutulur (kitaplık listesi hafif kalsın). */
+/** Notalar ayrı dosyada; Project.relody'de yalnızca özet tutulur (kitaplık listesi hafif kalsın). */
 function midiSummary(data) {
     return {
-        file: MIDI_FILE, createdAt: data.createdAt, bpm: data.bpm, detectedBpm: data.detectedBpm,
+        file: `${MIDI_DIR}/${MIDI_FILE}`, createdAt: data.createdAt, bpm: data.bpm, detectedBpm: data.detectedBpm, region: data.region ?? null,
         tracks: data.tracks.map(t => ({ key: t.key, count: t.notes.length }))
     };
 }
 
-const setMidi = (id, data) => serialize(id, async () => {
-    const dir = projectDir(id);
-    const project = await readProject(id);
+async function writeMidiData(id, data) {
+    const dir = path.join(projectDir(id), MIDI_DIR);
+    await fs.mkdir(dir, { recursive: true });
     const tmp = path.join(dir, `${MIDI_FILE}.tmp`);
     await fs.writeFile(tmp, JSON.stringify(data), "utf8");
     await fs.rename(tmp, path.join(dir, MIDI_FILE));
+}
+
+const setMidi = (id, data) => serialize(id, async () => {
+    const project = await readProject(id);
+    await writeMidiData(id, data);
     project.midi = midiSummary(data);
     project.updatedAt = data.createdAt;
     await writeProject(project);
-    return project;
+    return withStatus(project);
 });
 
 async function readMidi(id) {
     const project = await readProject(assertId(id));
     if (!project.midi) throw Object.assign(new Error("Project has no MIDI"), { code: "NO_MIDI" });
-    return JSON.parse(await fs.readFile(path.join(projectDir(id), MIDI_FILE), "utf8"));
+    return JSON.parse(await fs.readFile(path.join(projectDir(id), MIDI_DIR, MIDI_FILE), "utf8"));
 }
 
 /** Kullanıcının düzelttiği tempo (40–240 BPM). */
@@ -200,36 +362,134 @@ const updateMidi = (id, patch) => serialize(id, async () => {
     const data = await readMidi(id);
     const bpm = Number(patch?.bpm);
     if (Number.isFinite(bpm)) data.bpm = Math.min(240, Math.max(40, Math.round(bpm * 100) / 100));
-    const dir = projectDir(id);
-    const tmp = path.join(dir, `${MIDI_FILE}.tmp`);
-    await fs.writeFile(tmp, JSON.stringify(data), "utf8");
-    await fs.rename(tmp, path.join(dir, MIDI_FILE));
+    await writeMidiData(id, data);
     const project = await readProject(id);
     project.midi = midiSummary(data);
     project.updatedAt = new Date().toISOString();
     await writeProject(project);
-    return project;
+    return withStatus(project);
 });
+
+/** Dışa aktarma pencerelerinin başlayacağı klasör (yoksa oluşturulur). */
+async function exportsDir(id) {
+    const dir = path.join(projectDir(id), EXPORTS_DIR);
+    await fs.mkdir(dir, { recursive: true });
+    return dir;
+}
 
 /** Yarım kalmış ayırmaların geçici klasörlerini temizler (uygulama ayırma sırasında kapanmışsa). */
 async function cleanupTemp() {
-    const entries = await fs.readdir(root, { withFileTypes: true });
-    for (const e of entries) {
-        if (!e.isDirectory() || !isValidId(e.name)) continue;
-        const inner = await fs.readdir(path.join(root, e.name)).catch(() => []);
-        for (const name of inner.filter(isTempStems)) {
-            await fs.rm(path.join(root, e.name, name), { recursive: true, force: true });
+    for (const folder of index.values()) {
+        const dir = path.join(projectsRoot(), folder);
+        const inner = await fs.readdir(dir).catch(() => []);
+        for (const name of inner.filter(n => isTempStems(n) || n.endsWith(".tmp"))) {
+            await fs.rm(path.join(dir, name), { recursive: true, force: true });
         }
     }
 }
 
-/** Klasörü Geri Dönüşüm Kutusu'na taşır; kalıcı silme yapmaz. */
+/** Proje klasörünü Geri Dönüşüm Kutusu'na taşır; bağlı orijinal dosyaya dokunmaz. */
 const remove = id => serialize(id, async () => {
     await trash(projectDir(id));
+    index.delete(id);
     return true;
 });
 
+/**
+ * Kitaplığı başka bir klasöre taşır. Hedefte zaten bir kitaplık varsa ona geçer (bu kitaplık yerinde kalır).
+ * Döner: { root, mode: "moved"|"opened", moved }
+ */
+async function relocate(target) {
+    const next = path.resolve(target);
+    if (samePath(next, root)) return { root, mode: "opened", moved: 0 };
+    if (next.toLowerCase().startsWith(root.toLowerCase() + path.sep)) throw Object.assign(new Error("Inside current library"), { code: "INSIDE" });
+    const nextProjects = path.join(next, PROJECTS);
+    const existing = await fs.readdir(nextProjects).catch(() => []);
+    if (existing.length) {
+        root = next;
+        await scan();
+        return { root, mode: "opened", moved: 0 };
+    }
+    await fs.mkdir(nextProjects, { recursive: true });
+    await scan();
+    let moved = 0;
+    for (const folder of index.values()) {
+        await move(path.join(projectsRoot(), folder), path.join(nextProjects, folder));
+        moved++;
+    }
+    await fs.rmdir(projectsRoot()).catch(() => {});
+    await fs.rmdir(root).catch(() => {});
+    root = next;
+    await scan();
+    return { root, mode: "moved", moved };
+}
+
+/**
+ * Eski düzeni (<veri>/library/<uuid>/project.json + source.ext + stems/ + midi.json) yeni düzene taşır.
+ * Eski kopya kaynaklar "kopyalanmış" kaynak olarak Source klasörüne gider. Başarıyla taşınan eski klasör silinir.
+ */
+async function migrateLegacy(oldDir) {
+    const entries = await fs.readdir(oldDir, { withFileTypes: true }).catch(() => []);
+    let migrated = 0;
+    for (const e of entries) {
+        if (!e.isDirectory() || !isValidId(e.name)) continue;
+        const from = path.join(oldDir, e.name);
+        let old;
+        try { old = JSON.parse(await fs.readFile(path.join(from, "project.json"), "utf8")); } catch { continue; }
+        if (index.has(old.id)) continue;
+        const folder = uniqueFolder(old.name || "Untitled");
+        const dir = path.join(projectsRoot(), folder);
+        await fs.mkdir(dir);
+        const moves = [];   // geri alma için [eski, yeni]
+        const mv = async (a, b) => { await move(a, b); moves.push([a, b]); };
+        try {
+            const srcName = old.source.originalName || old.source.file;
+            await fs.mkdir(path.join(dir, SOURCE_DIR));
+            await mv(path.join(from, old.source.file), path.join(dir, SOURCE_DIR, srcName));
+            const st = await fs.stat(path.join(dir, SOURCE_DIR, srcName));
+            const project = {
+                ...old, schema: SCHEMA_VERSION,
+                source: {
+                    mode: "copied", path: path.join(SOURCE_DIR, srcName), originalName: srcName,
+                    size: st.size, mtimeMs: st.mtimeMs, format: old.source.format
+                }
+            };
+            if (old.stems && fsSync.existsSync(path.join(from, old.stems.dir || "stems"))) {
+                // Önce dosya adlarını eski klasörde değiştir, sonra klasörü taşı: geri alma tek adım kalır.
+                const oldStems = path.join(from, old.stems.dir || "stems");
+                const parts = {};
+                for (const [key, part] of Object.entries(old.stems.parts)) {
+                    const file = stemFileName(key);
+                    if (part.file !== file && fsSync.existsSync(path.join(oldStems, part.file))) await fs.rename(path.join(oldStems, part.file), path.join(oldStems, file));
+                    parts[key] = { ...part, file };
+                }
+                await mv(oldStems, path.join(dir, STEMS_DIR));
+                project.stems = { ...old.stems, dir: STEMS_DIR, parts };
+            } else project.stems = null;
+            if (old.midi && fsSync.existsSync(path.join(from, "midi.json"))) {
+                await fs.mkdir(path.join(dir, MIDI_DIR));
+                await mv(path.join(from, "midi.json"), path.join(dir, MIDI_DIR, MIDI_FILE));
+                project.midi = { ...old.midi, file: `${MIDI_DIR}/${MIDI_FILE}` };
+            } else project.midi = null;
+            delete project.source.file;
+            await writeProject(project, dir);
+            index.set(project.id, folder);
+            await fs.rm(from, { recursive: true, force: true });
+            migrated++;
+        } catch (err) {
+            console.error(`Migration of ${e.name} failed:`, err);
+            // Taşınanları eski yerine geri koy; eski proje bir sonraki açılışta yeniden denenir.
+            for (const [a, b] of moves.reverse()) await move(b, a).catch(() => {});
+            await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
+    }
+    const left = await fs.readdir(oldDir).catch(() => null);
+    if (left && !left.some(n => isValidId(n))) await fs.rm(oldDir, { recursive: true, force: true });
+    return migrated;
+}
+
 module.exports = {
-    AUDIO_EXTENSIONS, init, isValidId, assertId, projectDir, list, get, importFiles, rename, updateMeta, remove,
-    setStems, updateMix, setMidi, readMidi, updateMidi, cleanupTemp, serialize
+    AUDIO_EXTENSIONS, PROJECT_FILE, init, getRoot, isValidId, assertId, projectDir, sourcePath, list, get, readProject,
+    cleanRegion, importFiles, rename, updateMeta, updateRegion, relink, remove, setStems, tempStemsName, updateMix, setMidi, readMidi, updateMidi,
+    exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
 };

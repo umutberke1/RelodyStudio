@@ -1,10 +1,13 @@
-import { t, setLanguage, resolveLanguage, formatDuration, formatClock, formatBytes, formatDate, fold } from "./i18n.js";
-import { computePeaks, drawWaveform } from "./waveform.js";
+import { t, setLanguage, resolveLanguage, formatDuration, formatBytes, formatDate, fold } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
 import * as midi from "./midi.js";
+import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
+import * as settingsDialog from "./settingsDialog.js";
+import * as history from "./history.js";
+import * as help from "./help.js";
 
 const api = window.studio;
 
@@ -21,11 +24,12 @@ const state = {
 const peaksCache = new Map();     // proje id → Float32Array
 let view = null;                  // açık projenin oynatıcı durumu
 
-const mediaUrl = p => `media://lib/${p.id}/${encodeURIComponent(p.source.file)}`;
+const mediaUrl = p => `media://lib/${p.id}/source?v=${encodeURIComponent(p.source.mtimeMs || 0)}`;
 const selected = () => state.projects.find(p => p.id === state.selectedId) || null;
 
 function reportError(err) {
     console.error(err);
+    api.log("error", err?.stack || err?.message || String(err));
     toast(t("toast.error", { message: err?.message || String(err) }), { error: true });
 }
 
@@ -50,6 +54,9 @@ function itemBadges(p) {
         const pct = Math.round((job.fraction || 0) * 100);
         const label = stems.jobFor(p.id) ? "stems.running" : "midi.running";
         return `<span class="item-progress" title="${escapeHtml(t(label))}">${pct}%</span>`;
+    }
+    if (p.source.available === false) {
+        return `<span class="item-missing" title="${escapeHtml(t("library.missing"))}">!</span>`;
     }
     return `<span class="item-badges">
         <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t(p.stems ? "library.stems" : "library.noStems"))}"></i>
@@ -132,8 +139,8 @@ function setupDragAndDrop() {
         e.preventDefault();
         depth = 0;
         overlay.hidden = true;
-        const files = e.dataTransfer?.files;
-        if (files?.length) handleImport(api.library.importFiles(files)).catch(reportError);
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.length) handleImport(api.library.importFiles(files)).catch(reportError);
     });
 }
 
@@ -180,27 +187,28 @@ function renderMain() {
                     <div class="project-meta">${meta.map(m => `<span>${escapeHtml(m)}</span>`).join("")}</div>
                 </div>
                 <div class="project-actions">
+                    <div class="history-actions" role="group" aria-label="${escapeHtml(t("history.group"))}">
+                        ${iconButton("undo", "history.undo", ICONS.undo)}
+                        ${iconButton("redo", "history.redo", ICONS.redo)}
+                    </div>
                     ${iconButton("rename", "project.rename", ICONS.rename)}
                     ${iconButton("reveal", "project.reveal", ICONS.folder)}
                     ${iconButton("delete", "project.delete", ICONS.trash)}
                 </div>
             </header>
 
-            <section class="player" aria-label="${escapeHtml(p.name)}">
-                <button class="play-btn" type="button" data-action="toggle-play" disabled
-                    aria-label="${escapeHtml(t("player.play"))}" title="${escapeHtml(t("player.play"))}">${ICONS.play}</button>
-                <div class="wave-wrap">
-                    <canvas class="wave" role="slider" tabindex="0" aria-label="${escapeHtml(t("player.seek"))}"
-                        aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
-                    <div class="wave-status">${escapeHtml(t("project.decoding"))}</div>
-                </div>
-                <div class="player-time"><span class="now">${formatClock(0)}</span><span class="total">${formatDuration(p.durationSec)}</span></div>
-            </section>
+            ${p.source.available === false ? `
+            <div class="missing-banner" role="alert">
+                <div><strong>${escapeHtml(t("missing.title"))}</strong><p>${escapeHtml(t("missing.body", { path: p.source.location }))}</p></div>
+                <button class="btn btn-primary" type="button" data-action="relink">${escapeHtml(t("missing.relink"))}</button>
+            </div>` : ""}
+            ${playerMarkup(p)}
 
             <div id="stem-mount"></div>
             <div id="midi-mount"></div>
         </div>`;
     setupView(p);
+    renderHistoryButtons();
     stems.mount($("#stem-mount"), p);
     midi.mount($("#midi-mount"), p);
 }
@@ -230,104 +238,55 @@ function iconButton(action, key, icon) {
 function waveColors() {
     const css = getComputedStyle(document.documentElement);
     const v = name => css.getPropertyValue(name).trim();
-    return { wave: v("--line-strong"), played: v("--accent"), head: v("--text-1"), axis: v("--line") };
+    return { wave: v("--line-strong"), played: v("--accent"), head: v("--text-1"), axis: v("--line"), grid: v("--grid-beat"), gridBar: v("--grid-bar") };
 }
 
 function setupView(project) {
-    const root = $("#main");
-    const audio = new Audio();
-    audio.preload = "metadata";
-    audio.src = mediaUrl(project);
-    const canvas = root.querySelector(".wave");
-    const playBtn = root.querySelector(".play-btn");
-    const status = root.querySelector(".wave-status");
-    const now = root.querySelector(".player-time .now");
-    const total = root.querySelector(".player-time .total");
-    const colors = waveColors();
-
-    view = { id: project.id, audio, canvas, raf: 0, resize: null, alive: true };
-
-    const progress = () => (audio.duration > 0 ? audio.currentTime / audio.duration : 0);
-    const draw = () => drawWaveform(canvas, peaksCache.get(project.id) || null, progress(), colors);
-    const updateTime = () => {
-        now.textContent = formatClock(audio.currentTime);
-        canvas.setAttribute("aria-valuenow", audio.currentTime.toFixed(1));
-        canvas.setAttribute("aria-valuetext", `${formatDuration(audio.currentTime)} / ${formatDuration(audio.duration)}`);
-        draw();
-    };
-    const tick = () => { updateTime(); if (!audio.paused) view.raf = requestAnimationFrame(tick); };
-    const setPlayingUi = playing => {
-        const key = playing ? "player.pause" : "player.play";
-        playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
-        playBtn.title = t(key);
-        playBtn.setAttribute("aria-label", t(key));
-    };
-
-    audio.addEventListener("loadedmetadata", () => {
-        if (!view?.alive) return;
-        playBtn.disabled = false;
-        total.textContent = formatDuration(Number.isFinite(audio.duration) ? audio.duration : project.durationSec);
-        canvas.setAttribute("aria-valuemax", audio.duration.toFixed(1));
-        if (project.durationSec == null && Number.isFinite(audio.duration)) saveMeta(project.id, { durationSec: audio.duration });
-        updateTime();
+    view = createSourcePlayer($("#main .player"), project, {
+        peaks: peaksCache,
+        mediaUrl,
+        colors: waveColors,
+        settings: () => state.settings,
+        saveSettings,
+        saveMeta,
+        replaceProject: updated => {
+            const i = state.projects.findIndex(p => p.id === updated.id);
+            if (i >= 0) state.projects[i] = updated;
+        },
+        reportError,
+        onPlay: () => { mixer.pause(); midi.pause(); },
+        commitRegion: (id, before, after) => {
+            saveRegion(id, after);
+            history.record({
+                projectId: id, label: t(after ? "history.region" : "history.regionClear"),
+                undo: () => applyRegion(id, before), redo: () => applyRegion(id, after)
+            });
+        }
     });
-    audio.addEventListener("play", () => { mixer.pause(); midi.pause(); setPlayingUi(true); cancelAnimationFrame(view.raf); tick(); });
-    audio.addEventListener("pause", () => { setPlayingUi(false); updateTime(); });
-    audio.addEventListener("ended", () => { audio.currentTime = 0; updateTime(); });
-
-    const seekTo = sec => {
-        if (!(audio.duration > 0)) return;
-        audio.currentTime = Math.min(audio.duration, Math.max(0, sec));
-        updateTime();
-    };
-    canvas.addEventListener("pointerdown", e => {
-        const seekFromEvent = ev => {
-            const r = canvas.getBoundingClientRect();
-            seekTo(((ev.clientX - r.left) / r.width) * audio.duration);
-        };
-        canvas.setPointerCapture(e.pointerId);
-        seekFromEvent(e);
-        canvas.onpointermove = seekFromEvent;
-        canvas.onpointerup = () => { canvas.onpointermove = null; canvas.onpointerup = null; };
-    });
-    canvas.addEventListener("keydown", e => {
-        const step = e.shiftKey ? 10 : 5;
-        if (e.key === "ArrowLeft") seekTo(audio.currentTime - step);
-        else if (e.key === "ArrowRight") seekTo(audio.currentTime + step);
-        else if (e.key === "Home") seekTo(0);
-        else if (e.key === "End") seekTo(audio.duration - 0.05);
-        else return;
-        e.preventDefault();
-    });
-
-    view.resize = new ResizeObserver(draw);
-    view.resize.observe(canvas);
-    draw();
-
-    if (peaksCache.has(project.id)) status.hidden = true;
-    else loadPeaks(project, status, draw);
 }
 
-async function loadPeaks(project, status, draw) {
-    try {
-        const res = await fetch(mediaUrl(project));
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.arrayBuffer();
-        // Örnekleme hızı yalnızca çözüm için; dalga formu ve süre ölçeğe duyarsız.
-        const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(data);
-        peaksCache.set(project.id, computePeaks(buffer));
-        const patch = { channels: buffer.numberOfChannels };
-        if (project.durationSec == null) patch.durationSec = buffer.duration;
-        if (project.channels !== buffer.numberOfChannels || patch.durationSec != null) saveMeta(project.id, patch);
-        if (view?.id !== project.id) return;
-        status.hidden = true;
-        draw();
-    } catch (err) {
-        console.error(err);
-        if (view?.id !== project.id) return;
-        status.textContent = t("project.decodeFailed");
-        status.classList.add("is-error");
+/** Geri al / yinele: bölgeyi açık görünüme ve diske uygular. */
+function applyRegion(id, region) {
+    if (view?.id === id) view.applyRegion(region);
+    saveRegion(id, region);
+}
+
+let regionTimer = 0;
+/** Bölgeyi kısa bir gecikmeyle kaydeder; açık formlar (ayırma, MIDI) yeni bölgeyi gösterir. */
+function saveRegion(id, region) {
+    const i = state.projects.findIndex(p => p.id === id);
+    if (i >= 0) {
+        state.projects[i] = { ...state.projects[i], region };
+        stems.refresh(state.projects[i]);
+        midi.refresh(state.projects[i]);
     }
+    clearTimeout(regionTimer);
+    regionTimer = setTimeout(() => {
+        api.library.updateRegion(id, region).then(updated => {
+            const j = state.projects.findIndex(p => p.id === id);
+            if (j >= 0) state.projects[j] = updated;
+        }).catch(reportError);
+    }, 250);
 }
 
 async function saveMeta(id, meta) {
@@ -359,13 +318,7 @@ function refreshProjectMeta(p) {
 function teardownView() {
     stems.unmount();
     midi.unmount();
-    if (!view) return;
-    view.alive = false;
-    cancelAnimationFrame(view.raf);
-    view.resize?.disconnect();
-    view.audio.pause();
-    view.audio.removeAttribute("src");
-    view.audio.load();
+    view?.destroy();
     view = null;
 }
 
@@ -377,13 +330,17 @@ function togglePlay(target) {
     toggleSourcePlay();
 }
 
-function toggleSourcePlay() {
-    if (!view || !(view.audio.duration > 0)) return;
-    if (view.audio.paused) view.audio.play().catch(reportError);
-    else view.audio.pause();
-}
+const toggleSourcePlay = () => view?.toggle();
 
 /* ---------------- Proje işlemleri ---------------- */
+
+async function applyName(id, name) {
+    const updated = await api.library.rename(id, name);
+    state.projects = state.projects.map(x => (x.id === id ? updated : x));
+    const title = $("#project-title");
+    if (state.selectedId === id && title) { title.textContent = updated.name; title.title = updated.name; }
+    renderLibrary();
+}
 
 function startRename() {
     const p = selected();
@@ -405,8 +362,12 @@ function startRename() {
         const name = input.value.trim();
         if (commit && name && name !== p.name) {
             try {
-                const updated = await api.library.rename(p.id, name);
-                state.projects = state.projects.map(x => (x.id === p.id ? updated : x));
+                await applyName(p.id, name);
+                const before = p.name;
+                history.record({
+                    projectId: p.id, label: t("history.rename"),
+                    undo: () => applyName(p.id, before), redo: () => applyName(p.id, name)
+                });
             } catch (err) { reportError(err); }
         }
         input.replaceWith(title);
@@ -449,6 +410,7 @@ async function removeSelected() {
         teardownView();
         await api.library.remove(p.id);
         peaksCache.delete(p.id);
+        history.forget(p.id);
         const items = visibleProjects();
         const idx = items.findIndex(x => x.id === p.id);
         const next = items[idx + 1] || items[idx - 1] || null;
@@ -462,13 +424,69 @@ async function removeSelected() {
     }
 }
 
+/** Geri al / yinele: adımın projesi açık değilse önce onu açar, sonra uygular. */
+async function runHistory(which) {
+    const entry = which === "undo" ? history.peekUndo() : history.peekRedo();
+    if (!entry || history.isApplying()) return;
+    if (entry.projectId !== state.selectedId && state.projects.some(p => p.id === entry.projectId)) select(entry.projectId);
+    try {
+        await history[which]();
+        toast(t(which === "undo" ? "history.undone" : "history.redone", { action: entry.label }));
+    } catch (err) { reportError(err); }
+}
+
+/** Başlıktaki düğmeler: etkinlik ve hangi adımın geri alınacağını gösteren ipucu. */
+function renderHistoryButtons() {
+    for (const [action, peek, key] of [["undo", history.peekUndo, "history.undo"], ["redo", history.peekRedo, "history.redo"]]) {
+        const btn = document.querySelector(`.project-actions [data-action="${action}"]`);
+        if (!btn) continue;
+        const entry = peek();
+        btn.disabled = !entry;
+        const label = entry ? t(`${key}.named`, { action: entry.label }) : t(key);
+        btn.title = label;
+        btn.setAttribute("aria-label", label);
+    }
+}
+
+async function relocateLibrary() {
+    try {
+        const res = await api.library.relocate();
+        if (!res) return;
+        $("#library-root").textContent = res.root;
+        $("#library-root").title = res.root;
+        state.selectedId = null;
+        peaksCache.clear();
+        await refreshLibrary();
+        renderMain();
+        toast(t(res.mode === "moved" ? "toast.libraryMoved" : "toast.libraryOpened", { n: res.moved }));
+    } catch (err) {
+        reportError(err?.message?.includes("BUSY") || err?.code === "BUSY" ? new Error(t("library.busy")) : err);
+    }
+}
+
+async function relinkSelected() {
+    try {
+        const project = await api.library.relink(state.selectedId);
+        if (!project) return;
+        peaksCache.delete(project.id);
+        await refreshLibrary();
+        renderMain();
+        toast(t("toast.relinked", { name: project.name }));
+    } catch (err) { reportError(err); }
+}
+
 /* ---------------- Ayarlar ---------------- */
 
 function openSettings() {
     const dlg = $("#settings-dialog");
     for (const r of dlg.querySelectorAll('input[name="language"]')) r.checked = r.value === (state.settings.language ?? "");
     for (const r of dlg.querySelectorAll('input[name="device"]')) r.checked = r.value === state.settings.device;
-    $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
+    for (const r of dlg.querySelectorAll('input[name="importMode"]')) r.checked = r.value === state.settings.importMode;
+    dlg.querySelector('input[name="autoUpdate"]').checked = state.settings.autoUpdate;
+    $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+    settingsDialog.showTab("general");
+    api.library.info().then(info => { $("#library-root").textContent = `‎${info.root}‎`; $("#library-root").title = info.root; }).catch(reportError);
+    $("#settings-about").textContent = t("settings.about");
     stems.renderModelList($("#model-list"));
     dlg.showModal();
     stems.refreshModelStatus().then(() => stems.renderModelList($("#model-list")));
@@ -485,7 +503,9 @@ async function changeLanguage(value) {
     try {
         state.settings = await api.settings.set({ language: value || null });
         applyLanguage();
-        $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
+        $("#settings-about").textContent = t("settings.about");
+        $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+        settingsDialog.refresh();
     } catch (err) { reportError(err); }
 }
 
@@ -501,7 +521,10 @@ function setupResizer() {
     const shell = $(".shell");
     const handle = $(".sidebar-resizer");
     const clamp = w => Math.min(480, Math.max(220, Math.round(w)));
-    const apply = w => shell.style.setProperty("--sidebar-w", `${clamp(w)}px`);
+    const apply = w => {
+        shell.style.setProperty("--sidebar-w", `${clamp(w)}px`);
+        handle.setAttribute("aria-valuenow", String(clamp(w)));
+    };
     const persist = () => api.settings.set({ sidebarWidth: clamp(parseFloat(shell.style.getPropertyValue("--sidebar-w"))) })
         .then(s => { state.settings = s; }).catch(reportError);
 
@@ -525,6 +548,8 @@ function setupResizer() {
         const cur = parseFloat(shell.style.getPropertyValue("--sidebar-w"));
         if (e.key === "ArrowLeft") apply(cur - 16);
         else if (e.key === "ArrowRight") apply(cur + 16);
+        else if (e.key === "Home") apply(220);
+        else if (e.key === "End") apply(480);
         else return;
         e.preventDefault();
         persist();
@@ -536,8 +561,25 @@ function setupResizer() {
 function bindEvents() {
     $("#add-btn").addEventListener("click", pickFiles);
     $("#settings-btn").addEventListener("click", openSettings);
+    $("#help-btn").addEventListener("click", help.openHelp);
+    help.init({
+        settings: () => state.settings,
+        saveSettings,
+        changeLanguage,
+        libraryRoot: () => api.library.info().then(info => info.root),
+        openDiagnostics: () => { openSettings(); settingsDialog.showTab("about"); }
+    });
+    settingsDialog.init({ reportError });
+    history.onChange(renderHistoryButtons);
+    window.addEventListener("error", e => api.log("error", e.error?.stack || e.message));
+    window.addEventListener("unhandledrejection", e => api.log("error", e.reason?.stack || String(e.reason)));
+    $("#library-open").addEventListener("click", () => api.library.openRoot().catch(reportError));
+    $("#library-move").addEventListener("click", relocateLibrary);
+    $("#licenses-btn").addEventListener("click", () => api.openLicenses().then(err => { if (err) reportError(new Error(err)); }));
     $("#settings-dialog").addEventListener("change", e => {
         if (e.target.name === "language") changeLanguage(e.target.value);
+        else if (e.target.name === "importMode") saveSettings({ importMode: e.target.value });
+        else if (e.target.name === "autoUpdate") saveSettings({ autoUpdate: e.target.checked });
         else if (e.target.name === "device") saveSettings({ device: e.target.value }).then(() => {
             const p = selected();
             if (p && !stems.isBusy()) stems.mount($("#stem-mount"), p);
@@ -590,18 +632,33 @@ function bindEvents() {
         else if (action === "rename") startRename();
         else if (action === "reveal") api.library.reveal(state.selectedId).catch(reportError);
         else if (action === "delete") removeSelected();
+        else if (action === "relink") relinkSelected();
+        else if (action === "undo") runHistory("undo");
+        else if (action === "redo") runHistory("redo");
     });
 
     document.addEventListener("keydown", e => {
+        if (e.key === "F1") { e.preventDefault(); help.openHelp(); return; }
         if (document.querySelector("dialog[open]")) return;
+        if (e.ctrlKey && e.key === ",") { e.preventDefault(); openSettings(); return; }
         const typing = e.target.closest?.("input, textarea, [contenteditable]");
         if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); pickFiles(); return; }
         if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); return; }
-        if (typing) return;
+        if (typing) return;   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
+        if (e.ctrlKey && !e.altKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
+            e.preventDefault();
+            runHistory(e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo");
+            return;
+        }
         if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(e.target); }
         else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
         else if (e.key === "F2") { e.preventDefault(); startRename(); }
+        else if (!e.ctrlKey && !e.altKey && view && ["i", "o"].includes(e.key.toLowerCase())) {
+            e.preventDefault();
+            view.setRegionEdge(e.key.toLowerCase() === "i" ? "start" : "end");
+        }
         else if (e.key === "Delete" && selected()) { e.preventDefault(); removeSelected(); }
+        else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
     });
 }
 
@@ -649,6 +706,7 @@ async function start() {
     setupDragAndDrop();
     await refreshLibrary();
     renderMain();
+    help.maybeOnboard();
 }
 
 start().catch(reportError);

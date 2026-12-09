@@ -10,11 +10,7 @@ const targets = new Map();   // jeton → { kind: "dir"|"file", path }
 const written = new Set();   // gösterilebilecek dosyalar
 let current = null;
 
-/** Windows dosya adı için güvenli hâle getirir. */
-function safeName(name) {
-    const s = String(name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "").trim().slice(0, 150);
-    return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s) || !s ? `_${s}` : s;
-}
+const { safeName } = require("./fsNames");
 
 function uniquePath(dir, base, ext) {
     let p = path.join(dir, `${base}.${ext}`);
@@ -22,7 +18,8 @@ function uniquePath(dir, base, ext) {
     return p;
 }
 
-async function pickTarget(win, { mode, suggestedName, format }) {
+/** defaultDir: pencerenin açılacağı klasör (projenin Exports klasörü). */
+async function pickTarget(win, { mode, suggestedName, format }, defaultDir = "") {
     const fmt = FORMATS[format];
     if (!fmt) throw new Error("Unknown format");
     let picked;
@@ -33,7 +30,7 @@ async function pickTarget(win, { mode, suggestedName, format }) {
             : { kind: "dir", path: testDir };
     } else if (mode === "mix") {
         const res = await dialog.showSaveDialog(win, {
-            defaultPath: `${safeName(suggestedName)}.${fmt.ext}`,
+            defaultPath: path.join(defaultDir, `${safeName(suggestedName)}.${fmt.ext}`),
             filters: [{ name: fmt.label, extensions: [fmt.ext] }]
         });
         if (res.canceled || !res.filePath) return null;
@@ -41,7 +38,7 @@ async function pickTarget(win, { mode, suggestedName, format }) {
         if (path.extname(file).toLowerCase() !== `.${fmt.ext}`) file += `.${fmt.ext}`;
         picked = { kind: "file", path: file };
     } else {
-        const res = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
+        const res = await dialog.showOpenDialog(win, { defaultPath: defaultDir || undefined, properties: ["openDirectory", "createDirectory"] });
         if (res.canceled || !res.filePaths[0]) return null;
         picked = { kind: "dir", path: res.filePaths[0] };
     }

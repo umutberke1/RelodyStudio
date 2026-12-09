@@ -6,7 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const library = require("./library");
 const { writeMidi } = require("./engine/midiFile");
-const { safeName } = require("./exporter");
+const { safeName } = require("./fsNames");
 
 const SR = 22050;
 const MAX_SAMPLES = 20 * 60 * SR;
@@ -89,6 +89,7 @@ async function start(projectId, payload, send) {
                     bpm: r.tempo?.bpm ?? null,
                     detectedBpm: r.tempo?.bpm ?? null,
                     firstBeat: r.tempo?.firstBeat ?? 0,
+                    region: library.cleanRegion(payload.region),   // not zamanları bu bölgenin başına göre
                     settings: {
                         sensitivity: Number(settings.sensitivity ?? 50), minNoteMs: Number(settings.minNoteMs ?? 80),
                         mono: settings.mono !== false, cleanHarmonics: settings.cleanHarmonics !== false
@@ -145,7 +146,7 @@ async function exportFile(win, projectId, options) {
     if (testDir) file = path.join(testDir, `${safeName(project.name)}.mid`);
     else {
         const res = await dialog.showSaveDialog(win, {
-            defaultPath: `${safeName(project.name)}.mid`,
+            defaultPath: path.join(await library.exportsDir(projectId), `${safeName(project.name)}.mid`),
             filters: [{ name: "MIDI", extensions: ["mid"] }]
         });
         if (res.canceled || !res.filePath) return null;

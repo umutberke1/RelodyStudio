@@ -4,6 +4,8 @@ import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
 import { createPreview } from "./midiPreview.js";
+import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
+import * as history from "./history.js";
 
 const api = window.studio;
 const RATE = 22050;
@@ -65,6 +67,11 @@ export function mount(container, project) {
     render(project);
 }
 
+export function refresh(project) {
+    const el = section();
+    if (el?.dataset.projectId === project.id && el.dataset.view === "form") el.innerHTML = formView(project);
+}
+
 export function unmount() {
     closeResult();
     clearInterval(timer);
@@ -95,7 +102,9 @@ function formView(project) {
     const picked = pickedSources(project);
     const err = lastError?.projectId === project.id ? lastError : null;
     const otherBusy = job && job.projectId !== project.id;
-    const tooLong = project.durationSec != null && project.durationSec > MAX_SECONDS;
+    const region = midiRegion(project, picked);
+    const seconds = processedSeconds(project, region);
+    const tooLong = seconds != null && seconds > MAX_SECONDS;
     let blocker = "";
     if (otherBusy) blocker = t("midi.blocked.other", { name: host.getProject(job.projectId)?.name ?? "" });
     else if (tooLong) blocker = t("midi.error.TOO_LONG");
@@ -141,6 +150,7 @@ function formView(project) {
             <label class="check"><input type="checkbox" name="midi-clean"${s.cleanHarmonics ? " checked" : ""}>
                 <span>${escapeHtml(t("midi.clean"))} <span class="field-hint">${escapeHtml(t("midi.clean.hint"))}</span></span></label>
         </fieldset>
+        <p class="region-note${region ? " is-set" : ""}">${escapeHtml(region ? t(region === regionOf(project) ? "region.process" : "region.stems", { range: regionText(region) }) : t("region.whole"))}</p>
         <div class="panel-foot">
             <p class="panel-note">${escapeHtml(t("midi.note"))}${project.midi ? " · " + escapeHtml(t("midi.replaces")) : ""}</p>
             ${blocker ? `<p class="panel-note is-warn">${escapeHtml(blocker)}</p>` : ""}
@@ -261,8 +271,17 @@ async function decodeMono(url) {
     }
 }
 
+/**
+ * MIDI'nin işleyeceği bölge. Stem'ler zaten ayrıldıkları bölgeyi içerir; bir stem seçiliyse tam şarkı da
+ * aynı bölgeye kırpılır ki izler hizalı kalsın. Yalnızca tam şarkı seçiliyse kullanıcının güncel bölgesi.
+ */
+function midiRegion(project, keys) {
+    if (project.stems && keys.some(k => k !== "mix")) return project.stems.region || null;
+    return regionOf(project);
+}
+
 const sourceUrl = (project, key) => key === "mix"
-    ? `media://lib/${project.id}/${encodeURIComponent(project.source.file)}`
+    ? `media://lib/${project.id}/source`
     : `media://lib/${project.id}/${project.stems.dir}/${encodeURIComponent(project.stems.parts[key].file)}`;
 
 async function start(project) {
@@ -275,8 +294,9 @@ async function start(project) {
     render(project);
     host.rerenderLibrary();
     try {
-        // Tempo her zaman tam şarkıdan ölçülür (davul ve bas dahil).
-        const mix = await decodeMono(sourceUrl(project, "mix"));
+        // Tempo her zaman tam şarkıdan (bölge içinde) ölçülür; davul ve bas dahil.
+        const region = midiRegion(project, keys);
+        const mix = sliceSamples(await decodeMono(sourceUrl(project, "mix")), RATE, region);
         if (mix.length / RATE > MAX_SECONDS) throw Object.assign(new Error("too long"), { code: "TOO_LONG" });
         const sources = [];
         for (const key of keys) {
@@ -286,7 +306,7 @@ async function start(project) {
         if (job?.cancelled) throw Object.assign(new Error("cancelled"), { code: "CANCELLED" });
         job.phase = "load";
         updateProgress();
-        const r = await api.midi.start(project.id, { sources, tempoSamples: mix, settings: host.settings().midi });
+        const r = await api.midi.start(project.id, { sources, tempoSamples: mix, settings: host.settings().midi, region });
         if (r.error) throw Object.assign(new Error(r.message), { code: r.error });
         if (job) {
             job.jobId = r.jobId;
@@ -323,7 +343,7 @@ function resultView(project, data) {
         <div class="panel-head">
             <div>
                 <h2 id="midi-heading" class="panel-title">${escapeHtml(t("midi.result.title"))}</h2>
-                <p class="panel-sub">${escapeHtml(t("midi.result.sub", { tracks: data.tracks.length, notes: total, sec: data.seconds.toFixed(1) }))}</p>
+                <p class="panel-sub">${escapeHtml(t("midi.result.sub", { tracks: data.tracks.length, notes: total, sec: data.seconds.toFixed(1) }))}${data.region ? " · " + escapeHtml(regionText(data.region)) : ""}</p>
             </div>
             <div class="panel-actions">
                 <button class="btn" type="button" data-midi-action="redo">${ICONS.redo}<span>${escapeHtml(t("midi.redo"))}</span></button>
@@ -369,7 +389,8 @@ async function mountResult(el, project) {
         return;
     }
     if (section() !== el || el.dataset.view !== "result") return;
-    const duration = Math.max(project.durationSec || 0, ...data.tracks.flatMap(tr => tr.notes.length ? [tr.notes[tr.notes.length - 1][2]] : [0]), 1);
+    const region = data.region || null;
+    const duration = Math.max(region ? region.end - region.start : project.durationSec || 0, ...data.tracks.flatMap(tr => tr.notes.length ? [tr.notes[tr.notes.length - 1][2]] : [0]), 1);
     data.duration = duration;
     el.innerHTML = resultView(project, data);
 
@@ -462,7 +483,7 @@ async function loadOriginal(project) {
     const r = res;
     try {
         const resp = await fetch(sourceUrl(project, "mix"));
-        const buffer = await r.preview.decode(await resp.arrayBuffer());
+        const buffer = sliceBuffer(await r.preview.decode(await resp.arrayBuffer()), r.data.region || null);
         if (res !== r) return;
         r.original = buffer;
         if (r.originalWanted && r.preview.playing) startPreview();
@@ -589,17 +610,34 @@ export async function handleChange(e) {
         const bpm = Number(e.target.value);
         if (!(bpm >= 40 && bpm <= 240)) { e.target.value = res.data.bpm ?? ""; toast(t("midi.tempo.range"), { error: true }); return true; }
         try {
-            const updated = await api.midi.update(project.id, { bpm });
-            res.data.bpm = Math.round(bpm * 100) / 100;
-            res.createdAt = updated.midi.createdAt;
-            res.roll.setTempo(res.data.bpm);
-            host.onProjectUpdated(updated);
+            const before = res.data.bpm;
+            await applyBpm(project.id, bpm);
+            if (before !== res.data.bpm) {
+                const after = res.data.bpm;
+                history.record({
+                    projectId: project.id, label: t("history.tempo"),
+                    undo: () => applyBpm(project.id, before ?? res?.data.detectedBpm ?? 120), redo: () => applyBpm(project.id, after)
+                });
+            }
         } catch (err) {
             console.error(err);
             toast(t("midi.error.SAVE_FAILED"), { error: true });
         }
     } else return false;
     return true;
+}
+
+/** Tempoyu kaydeder; sonuç görünümü bu projede açıksa piyano rulosunu ve alanı da günceller. */
+async function applyBpm(projectId, bpm) {
+    const updated = await api.midi.update(projectId, { bpm });
+    if (res?.projectId === projectId) {
+        res.data.bpm = Math.round(bpm * 100) / 100;
+        res.createdAt = updated.midi.createdAt;
+        res.roll.setTempo(res.data.bpm);
+        const input = res.el.querySelector('input[name="midi-bpm"]');
+        if (input) input.value = String(res.data.bpm);
+    }
+    host.onProjectUpdated(updated);
 }
 
 /** Kaydırıcı sürüklenirken değeri canlı göster (kaydetme "change" olayında). */

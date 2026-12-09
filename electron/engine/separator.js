@@ -1,11 +1,12 @@
 // Stem ayırma motoru: ONNX Runtime (Node) üzerinde Spleeter ve HTDemucs.
 // Donanım: "auto" önce DirectML (her marka GPU) dener, olmazsa CPU. Elektron'dan bağımsızdır; düz Node'da da çalışır.
 const os = require("os");
+const { stemFileName } = require("../fsNames");
+const { WorkerPool } = require("./workerPool");
 const path = require("path");
 const ort = require("onnxruntime-node");
 const dsp = require("./dsp");
 const models = require("./models");
-const { writeFlac } = require("./flac");
 
 const MAX_SECONDS = 20 * 60;
 const tick = () => new Promise(r => setImmediate(r));
@@ -18,6 +19,9 @@ function sessionOptions(provider, engine) {
     const base = provider === "dml"
         ? { executionProviders: ["dml"], enableMemPattern: false, executionMode: "sequential" }
         : { executionProviders: ["cpu"], intraOpNumThreads: Math.max(1, os.availableParallelism() - 1) };
+    // DirectML'in kendi düğüm birleştirmesi (ORT 1.24.3) HTDemucs'ta GLU bloklarını bozuyor: çıktı ~10^5 kat
+    // büyüyor (NVIDIA ve AMD'de aynı). Birleştirme kapalıyken CPU ile fark 1e-4 ve hız ~12 kat (RTX 4060).
+    if (provider === "dml" && engine === "htdemucs") base.extra = { "ep.dml.disable_graph_fusion": "1" };
     // HTDemucs'un FP16 ağırlıklı grafiği tam optimizasyonda bazı çalışma zamanlarında bozuluyor.
     base.graphOptimizationLevel = engine === "htdemucs" ? (provider === "dml" ? "basic" : "disabled") : "all";
     if (engine === "htdemucs" && provider === "cpu") base.enableCpuMemArena = false;
@@ -163,60 +167,85 @@ async function separateSpleeter(ctx, left, right, twoStem) {
     return outputs;
 }
 
-async function separateHTDemucs(ctx, left, right) {
+/**
+ * HTDemucs, ~7,8 sn'lik örtüşen segmentlerle. Boru hattı: GPU segment k'yi hesaplarken ana iş parçacığı
+ * k+1'in spektrumunu hazırlar; k'nin ters STFT'leri (stem başına bir görev) iş parçacığı havuzunda çalışır.
+ */
+async function separateHTDemucs(ctx, left, right, pool) {
     const model = models.getModel("htdemucs");
     const S = dsp.HTDEMUCS_SEGMENT, F = dsp.HTDEMUCS_FRAMES, N = dsp.FFT_SIZE;
     ctx.progress("load", 0.14);
-    // DirectML bu modelde (ORT 1.24.3) her optimizasyon seviyesinde CPU'dan çok farklı, yanlış çıktı veriyor
-    // (tepe değerleri 10^5 düzeyinde). CPU yeterince hızlı: 30 sn ses ≈ 15 sn. GPU yolu doğrulanana kadar CPU.
-    const runner = new ModelRunner(ctx, model, { primary: "htdemucs_htd_core_L343980_f16w.onnx" }, { cpuOnly: true });
+    // GPU çıktısı yine de denetlenir (check); geçersizse iş CPU'da sürer.
+    const runner = new ModelRunner(ctx, model, { primary: "htdemucs_htd_core_L343980_f16w.onnx" });
     await runner.init();
     ctx.setDevice(runner.provider);
 
     const names = ["drums", "bass", "other", "vocals"];
     const outputs = Object.fromEntries(names.map(n => [n, [new Float32Array(left.length), new Float32Array(left.length)]]));
     const overlap = S / 4, stride = S - overlap;
-    const mix = new Float32Array(2 * S);
-    const spectrum = new Float32Array(4 * (N / 2) * F);
+    const plane = (N / 2) * F;
     const window = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
     const real = new Float64Array(N), imag = new Float64Array(N);
+    // Çalışan oturum girdisine dokunmamak için iki girdi tamponu dönüşümlü kullanılır.
+    const buffers = [0, 1].map(() => ({ mix: new Float32Array(2 * S), spectrum: new Float32Array(4 * plane) }));
     // Zaman alanı çıktısı girdi seviyesinde olmalı; çok büyük değerler bozuk çalışma zamanı demektir.
-    const check = o => o.xt?.data.length === 8 * S && o.xs?.data.length === 4 * spectrum.length
+    const check = o => o.xt?.data.length === 8 * S && o.xs?.data.length === 16 * plane
         && allFinite(o.xt.data) && allFinite(o.xs.data) && maxAbs(o.xt.data) < 32;
+
+    const offsets = [];
+    for (let offset = 0; ; offset += stride) { offsets.push(offset); if (offset + S >= left.length) break; }
+    const prepare = (k, buf) => {
+        const offset = offsets[k], end = Math.min(offset + S, left.length);
+        buf.mix.fill(0);
+        buf.mix.set(left.subarray(offset, end));
+        buf.mix.set(right.subarray(offset, end), S);
+        dsp.htdemucsSpectrogram(buf.mix, window, real, imag, buf.spectrum);
+    };
+    /** Bir stem'in segment çıktısını tamamlayıcı rampalarla (segment sınırında sabit seviye) toplar. */
+    const accumulate = (k, src, waves) => {
+        const offset = offsets[k], hasNext = k < offsets.length - 1;
+        for (let ch = 0; ch < 2; ch++) {
+            const output = outputs[names[src]][ch], wave = waves[ch];
+            for (let i = 0; i < wave.length; i++) {
+                const w = offset > 0 && i < overlap ? (i + 1) / (overlap + 1)
+                    : hasNext && i >= stride ? (S - i) / (overlap + 1) : 1;
+                output[offset + i] += wave[i] * w;
+            }
+        }
+    };
+
+    const inflight = [];
+    let done = 0;
     try {
-        for (let offset = 0; offset < left.length; offset += stride) {
+        prepare(0, buffers[0]);
+        for (let k = 0; k < offsets.length; k++) {
             ctx.checkCancel();
-            const end = Math.min(offset + S, left.length);
-            const length = end - offset;
-            const hasNext = end < left.length;
-            mix.fill(0);
-            mix.set(left.subarray(offset, end));
-            mix.set(right.subarray(offset, end), S);
-            dsp.htdemucsSpectrogram(mix, window, real, imag, spectrum);
-            const out = await runner.run({
-                mix: new ort.Tensor("float32", mix, [1, 2, S]),
-                mag: new ort.Tensor("float32", spectrum, [1, 4, N / 2, F])
+            const buf = buffers[k % 2];
+            const running = runner.run({
+                mix: new ort.Tensor("float32", buf.mix, [1, 2, S]),
+                mag: new ort.Tensor("float32", buf.spectrum, [1, 4, N / 2, F])
             }, check);
+            if (k + 1 < offsets.length) prepare(k + 1, buffers[(k + 1) % 2]);
+            const out = await running;
+            const length = Math.min(S, left.length - offsets[k]);
             const xt = out.xt.data, xs = out.xs.data;
             for (let src = 0; src < names.length; src++) {
-                for (let ch = 0; ch < 2; ch++) {
-                    const output = outputs[names[src]][ch];
-                    const base = (src * 2 + ch) * S;
-                    const wave = Float32Array.from(xt.subarray(base, base + length));
-                    dsp.addHTDemucsSpectrum(xs, src * 2 + ch, wave, window, real, imag);
-                    for (let i = 0; i < length; i++) {
-                        // Tamamlayıcı rampalar segment sınırında seviyeyi sabit tutar.
-                        const w = offset > 0 && i < overlap ? (i + 1) / (overlap + 1)
-                            : hasNext && i >= stride ? (S - i) / (overlap + 1) : 1;
-                        output[offset + i] += wave[i] * w;
-                    }
-                }
+                const t = xt.slice(src * 2 * S, (src + 1) * 2 * S);
+                const x = xs.slice(src * 4 * plane, (src + 1) * 4 * plane);
+                inflight.push(pool.run("istft", { xt: t, xs: x, length }, [t.buffer, x.buffer]).then(waves => {
+                    accumulate(k, src, waves);
+                    done++;
+                    ctx.progress("separate", 0.2 + 0.68 * (done / (offsets.length * names.length)));
+                }));
             }
-            ctx.progress("separate", 0.2 + 0.68 * ((hasNext ? offset + stride : end) / left.length));
-            if (!hasNext) break;
+            // Bellek sınırı: en fazla iki segmentin işi bekleyebilir.
+            while (inflight.length > 2 * names.length) await inflight.shift();
             await tick();
         }
+        await Promise.all(inflight);
     } finally {
+        // İptal ya da hata: bekleyen görevlerin reddi işlenmemiş kalmasın.
+        for (const p of inflight) p.catch(() => {});
         await runner.release();
     }
     return outputs;
@@ -257,21 +286,33 @@ async function separate(job, hooks = {}) {
 
     const left = channels[0];
     const right = channels[1] || channels[0];
-    let raw = model.engine === "htdemucs"
-        ? await separateHTDemucs(ctx, left, right)
-        : await separateSpleeter(ctx, left, right, modelId === "spleeter-2");
-
-    ctx.checkCancel();
-    const stems = dsp.arrangeStems(raw, mode);
-    raw = null;
+    const pool = new WorkerPool();
+    if (pool.inlineReason) ctx.log(`Worker threads unavailable (${pool.inlineReason}); running inline`);
     const parts = {};
-    const keys = Object.keys(stems);
-    for (const [i, key] of keys.entries()) {
-        ctx.progress("write", 0.9 + (0.1 * i) / keys.length, { stem: key });
-        const file = `${key}.flac`;
-        parts[key] = { file, ...(await writeFlac(path.join(job.outDir, file), stems[key], dsp.MODEL_RATE)) };
-        stems[key] = null;
+    let keys;
+    try {
+        let raw = model.engine === "htdemucs"
+            ? await separateHTDemucs(ctx, left, right, pool)
+            : await separateSpleeter(ctx, left, right, modelId === "spleeter-2");
+
         ctx.checkCancel();
+        const stems = dsp.arrangeStems(raw, mode);
+        raw = null;
+        keys = Object.keys(stems);
+        // Stem'ler paralel kodlanır (her iş parçacığında ayrı FLAC kodlayıcı).
+        let written = 0;
+        ctx.progress("write", 0.9);
+        await Promise.all(keys.map(key => {
+            const file = stemFileName(key);
+            return pool.run("flac", { file: path.join(job.outDir, file), channels: stems[key], sampleRate: dsp.MODEL_RATE })
+                .then(info => {
+                    parts[key] = { file, ...info };
+                    ctx.progress("write", 0.9 + (0.1 * ++written) / keys.length, { stem: key });
+                });
+        }));
+        ctx.checkCancel();
+    } finally {
+        pool.close();
     }
     return {
         model: modelId, mode, device, sampleRate: dsp.MODEL_RATE, format: "flac24",

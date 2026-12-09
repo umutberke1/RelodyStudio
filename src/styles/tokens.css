@@ -9,10 +9,12 @@
     --surface-3: oklch(0.280 0.009 265);
     --line: oklch(0.315 0.009 265);
     --line-strong: oklch(0.400 0.010 265);
+    --grid-beat: oklch(0.260 0.008 265);
+    --grid-bar: oklch(0.340 0.010 265);
 
     --text-1: oklch(0.955 0.004 265);
     --text-2: oklch(0.780 0.010 265);
-    --text-3: oklch(0.640 0.012 265);   /* koyu yüzeyde 4.5:1 üstü */
+    --text-3: oklch(0.670 0.012 265);   /* koyu yüzeyde 4.5:1 üstü */
 
     /* Tek vurgu rengi: etkileşim ve oynatma */
     --accent: oklch(0.800 0.120 200);

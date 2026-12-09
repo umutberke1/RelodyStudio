@@ -2,7 +2,8 @@ const fs = require("fs/promises");
 const path = require("path");
 
 const DEFAULTS = { language: null, sidebarWidth: 288, device: "auto", stemModel: "htdemucs", stemMode: "4", customStems: ["vocals", "drums"],
-    midi: { sensitivity: 50, minNoteMs: 80, mono: true, cleanHarmonics: true } };
+    midi: { sensitivity: 50, minNoteMs: 80, mono: true, cleanHarmonics: true },
+    importMode: "link", libraryRoot: null, autoUpdate: true, onboarded: false, snapToBeat: true };
 const LANGUAGES = ["tr", "en"];
 const DEVICES = ["auto", "cpu"];
 const STEM_MODELS = ["spleeter-2", "spleeter-4", "htdemucs"];
@@ -31,7 +32,12 @@ function sanitize(s) {
         stemModel: pick(s.stemModel, STEM_MODELS, DEFAULTS.stemModel),
         stemMode: pick(s.stemMode, STEM_MODES, DEFAULTS.stemMode),
         customStems: custom.length >= 2 && custom.length <= 3 ? custom : DEFAULTS.customStems,
-        midi: sanitizeMidi(s.midi)
+        midi: sanitizeMidi(s.midi),
+        importMode: pick(s.importMode, ["link", "copy"], DEFAULTS.importMode),
+        libraryRoot: typeof s.libraryRoot === "string" && path.isAbsolute(s.libraryRoot) ? s.libraryRoot : null,
+        autoUpdate: typeof s.autoUpdate === "boolean" ? s.autoUpdate : DEFAULTS.autoUpdate,
+        onboarded: s.onboarded === true,
+        snapToBeat: typeof s.snapToBeat === "boolean" ? s.snapToBeat : DEFAULTS.snapToBeat
     };
 }
 

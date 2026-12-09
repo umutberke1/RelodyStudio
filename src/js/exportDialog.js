@@ -147,7 +147,7 @@ async function go() {
     const f = state.form;
     const p = state.project;
     persistForm();
-    const target = await api.exporter.pick({ mode: f.mode, suggestedName: p.name, format: f.format });
+    const target = await api.exporter.pick({ projectId: p.id, mode: f.mode, suggestedName: p.name, format: f.format });
     if (!target) return;
     state.phase = "working";
     state.cancelled = false;

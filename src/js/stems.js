@@ -2,6 +2,7 @@
 import { t, formatDuration, formatBytes } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import * as mixer from "./mixer.js";
+import { regionOf, processedSeconds, sliceSamples, regionText } from "./region.js";
 
 const api = window.studio;
 const MODEL_RATE = 44100;
@@ -62,6 +63,12 @@ export function mount(container, project) {
     render(project);
 }
 
+/** Bölge değişince yalnızca form açıksa yeniden çizer (mikser ve süren iş etkilenmez). */
+export function refresh(project) {
+    const el = section();
+    if (el?.dataset.projectId === project.id && el.dataset.view === "form") el.innerHTML = formView(project);
+}
+
 export function unmount() {
     mixer.unmount();
     clearInterval(timer);
@@ -88,7 +95,9 @@ function formView(project) {
     const model = s.stemModel;
     const mode = model === "spleeter-2" ? "2" : s.stemMode;
     const otherBusy = job && job.projectId !== project.id;
-    const tooLong = project.durationSec != null && project.durationSec > MAX_SECONDS;
+    const region = regionOf(project);
+    const seconds = processedSeconds(project, region);
+    const tooLong = seconds != null && seconds > MAX_SECONDS;
     const err = lastError?.projectId === project.id ? lastError : null;
     const status = modelStatus[model];
 
@@ -142,6 +151,7 @@ function formView(project) {
             ${custom}
             <div class="result-row"><span class="result-label">${escapeHtml(t("stems.result"))}</span>${result.map(chip).join("")}</div>
         </fieldset>
+        <p class="region-note${region ? " is-set" : ""}">${escapeHtml(region ? t("region.process", { range: regionText(region) }) : t("region.whole"))}</p>
         <div class="panel-foot">
             <p class="panel-note">${escapeHtml(t(s.device === "cpu" ? "stems.device.cpu" : "stems.device.auto"))}${status && !status.downloaded ? " · " + escapeHtml(t("stems.firstRun", { size: formatBytes(status.bytes) })) : ""}${project.stems ? " · " + escapeHtml(t("stems.replaces")) : ""}</p>
             ${blocker ? `<p class="panel-note is-warn">${escapeHtml(blocker)}</p>` : ""}
@@ -250,8 +260,8 @@ function rerender(projectId) {
 
 /* ---------------- Başlatma ---------------- */
 
-async function decodeForModel(project) {
-    const res = await fetch(`media://lib/${project.id}/${encodeURIComponent(project.source.file)}`);
+async function decodeForModel(project, region) {
+    const res = await fetch(`media://lib/${project.id}/source`);
     if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { code: "DECODE_FAILED" });
     let buffer;
     try {
@@ -260,10 +270,11 @@ async function decodeForModel(project) {
     } catch (err) {
         throw Object.assign(err, { code: "DECODE_FAILED" });
     }
-    if (buffer.duration > MAX_SECONDS) throw Object.assign(new Error("too long"), { code: "TOO_LONG" });
     const channels = [buffer.getChannelData(0)];
     if (buffer.numberOfChannels > 1) channels.push(buffer.getChannelData(1));
-    return channels;
+    const out = channels.map(c => sliceSamples(c, MODEL_RATE, region));
+    if (out[0].length / MODEL_RATE > MAX_SECONDS) throw Object.assign(new Error("too long"), { code: "TOO_LONG" });
+    return out;
 }
 
 async function start(project) {
@@ -271,14 +282,15 @@ async function start(project) {
     const s = host.settings();
     const modelId = s.stemModel;
     const mode = modelId === "spleeter-2" ? "2" : s.stemMode === "custom" ? { type: "custom", stems: s.customStems } : s.stemMode;
-    const options = { modelId, mode, device: s.device };
+    const region = regionOf(project);
+    const options = { modelId, mode, device: s.device, region };
     lastError = null;
     mixer.unmount();
     job = { projectId: project.id, jobId: null, phase: "decode", fraction: 0, device: null, startedAt: Date.now(), options, cancelled: false };
     render(project);
     host.rerenderLibrary();
     try {
-        const channels = await decodeForModel(project);
+        const channels = await decodeForModel(project, region);
         if (job?.cancelled) throw Object.assign(new Error("cancelled"), { code: "CANCELLED" });
         job.phase = "start";
         updateProgress();
