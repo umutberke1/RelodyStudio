@@ -8,6 +8,7 @@ import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
 import * as settingsDialog from "./settingsDialog.js";
 import * as history from "./history.js";
 import * as help from "./help.js";
+import * as shortcuts from "./shortcuts.js";
 import { computePeaks } from "./waveform.js";
 
 const api = window.studio;
@@ -894,6 +895,7 @@ function openSettings() {
     for (const r of dlg.querySelectorAll('input[name="theme"]')) r.checked = r.value === state.settings.theme;
     dlg.querySelector('input[name="autoUpdate"]').checked = state.settings.autoUpdate;
     $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+    shortcuts.render();
     settingsDialog.showTab("general");
     api.library.info().then(info => { $("#library-root").textContent = `‎${info.root}‎`; $("#library-root").title = info.root; }).catch(reportError);
     $("#settings-about").textContent = t("settings.about");
@@ -994,6 +996,7 @@ function bindEvents() {
         openDiagnostics: () => { openSettings(); settingsDialog.showTab("about"); }
     });
     settingsDialog.init({ reportError });
+    shortcuts.init({ settings: () => state.settings, saveSettings });
     history.onChange(renderHistoryButtons);
     window.addEventListener("error", e => api.log("error", e.error?.stack || e.message));
     window.addEventListener("unhandledrejection", e => api.log("error", e.reason?.stack || String(e.reason)));
@@ -1074,26 +1077,28 @@ function bindEvents() {
     });
 
     document.addEventListener("keydown", e => {
-        if (e.key === "F1") { e.preventDefault(); help.openHelp(); return; }
+        const custom = state.settings.shortcuts;
+        const act = shortcuts.actionFor(e, custom);
+        if (act === "help") { e.preventDefault(); help.openHelp(); return; }
         if (document.querySelector("dialog[open]")) return;
-        if (e.ctrlKey && e.key === ",") { e.preventDefault(); openSettings(); return; }
-        const typing = e.target.closest?.("input, textarea, [contenteditable]");
-        if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); pickFiles(); return; }
-        if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); return; }
-        if (typing) return;   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
-        if (e.ctrlKey && !e.altKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
-            e.preventDefault();
-            runHistory(e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo");
-            return;
-        }
-        if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(e.target); }
-        else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
-        else if (e.key === "F2") { e.preventDefault(); startRename(); }
-        else if (!e.ctrlKey && !e.altKey && view && ["i", "o"].includes(e.key.toLowerCase())) {
-            e.preventDefault();
-            view.setRegionEdge(e.key.toLowerCase() === "i" ? "start" : "end");
-        }
-        else if (e.key === "Delete" && (selected() || state.multi.size)) { e.preventDefault(); removeSelected(); }
+        const typing = e.target.closest?.("input, textarea, [contenteditable]");   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
+        if (act && typing && !shortcuts.worksWhileTyping(act, custom)) return;
+        // Eylem işlendiyse true döner; false ise tuş olduğu gibi (düğme, mikser vb.) kalır.
+        const handled = {
+            settings: () => { openSettings(); return true; },
+            add: () => { pickFiles(); return true; },
+            search: () => { $("#search").focus(); return true; },
+            undo: () => { runHistory("undo"); return true; },
+            redo: () => { runHistory("redo"); return true; },
+            play: () => !e.target.closest("button, [role=listbox]") && (togglePlay(e.target), true),
+            rename: () => { startRename(); return true; },
+            remove: () => (selected() || state.multi.size) && (removeSelected(), true),
+            regionStart: () => !!view && (view.setRegionEdge("start"), true),
+            regionEnd: () => !!view && (view.setRegionEdge("end"), true)
+        }[act]?.();
+        if (handled) { e.preventDefault(); return; }
+        if (typing) return;
+        if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
         else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
     });
 }

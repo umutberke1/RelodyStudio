@@ -764,3 +764,10 @@ kbd {
     .dialog, .dialog::backdrop, .btn { transition: none; }
 }
 .midi-instrument select { max-width: 11rem; }
+
+/* Ayarlar: klavye kısayolları */
+.shortcut-list { list-style: none; margin: var(--sp-2) 0; padding: 0; display: grid; gap: 2px; }
+.shortcut-row { display: grid; grid-template-columns: 1fr auto 4.5rem; align-items: center; gap: var(--sp-2); padding: 4px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.shortcut-name { color: var(--text-2); font-size: var(--fs-sm); }
+.shortcut-key { min-width: 7.5rem; justify-content: center; }
+.shortcut-key.is-capturing { outline: 2px solid var(--accent, Highlight); color: var(--text-2); }
