@@ -41,20 +41,27 @@
 
     /* Stüdyo göstergeleri: LCD zemin, dalga formu şeridi, LED parlaması */
     --lcd-bg: #19171e;
-    --lcd-text: #c9bcff;
-    --lcd-dim: #6f6878;
-    --glow: 0 0 12px rgb(116 85 255 / 0.45);
-    --bevel: inset 0 1px 0 rgb(255 255 255 / 0.055);
+    --lcd-text: #e2d7ec;
+    --lcd-dim: #99959d;
+    --glow: none;
+    --bevel: none;
     --inset: inset 0 1px 3px oklch(0.05 0.02 292 / 0.55);
 
     --scrim: rgb(8 6 14 / 0.6);
     --overlay-bg: rgb(29 27 33 / 0.86);
     --shadow-pop: 0 14px 32px rgb(8 6 14 / 0.42), 0 0 0 1px var(--line);
-    --shadow-card: 0 14px 32px rgb(8 6 14 / 0.28);
+    --shadow-card: none;
+    --shadow-float: 0 14px 32px rgb(8 6 14 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.055);
+    --card: rgb(242 240 242 / 0.07);
+    --card-line: rgb(242 240 242 / 0.14);
+    --edge: rgb(246 243 250 / 0.19);
+    --value: #9b78ff;
+    --label: #c3bdcf;
 
-    --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-    --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+    /* Relody Player ile aynı sistem yazı yığını; ayrı başlık ya da mono yazı yok, rakamlar tabular-nums ile hizalanır */
+    --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-display: var(--font-ui);
+    --font-mono: var(--font-ui);
 
     --fs-xs: 11px;
     --fs-sm: 12px;
@@ -73,7 +80,7 @@
 
     --radius-sm: 6px;
     --radius-md: 10px;
-    --radius-lg: 14px;
+    --radius-lg: 12px;
 
     --titlebar-h: 40px;
     --control-h: 32px;
@@ -126,13 +133,19 @@
         --lcd-text: #4a2fc0;
         --lcd-dim: #7d78a0;
         --glow: none;
-        --bevel: inset 0 1px 0 oklch(1 0 0 / 0.7);
+        --bevel: none;
         --inset: inset 0 1px 2px oklch(0.25 0.04 292 / 0.12);
 
         --scrim: rgb(60 48 90 / 0.3);
         --overlay-bg: rgb(236 232 248 / 0.88);
         --shadow-pop: 0 14px 32px rgb(60 48 90 / 0.18), 0 0 0 1px var(--line);
-        --shadow-card: 0 10px 28px rgb(60 48 90 / 0.10);
+        --shadow-card: none;
+        --shadow-float: 0 14px 32px rgb(60 48 90 / 0.18);
+        --card: rgb(23 18 58 / 0.04);
+        --card-line: rgb(23 18 58 / 0.12);
+        --edge: rgb(23 18 58 / 0.18);
+        --value: #5236c9;
+        --label: #3a3560;
     }
 }
 

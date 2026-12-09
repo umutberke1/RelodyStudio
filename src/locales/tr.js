@@ -443,6 +443,7 @@ export default {
     "midi.zoom.out": "Uzaklaştır (−)",
     "midi.zoom.fit": "Tüm şarkıyı sığdır (0)",
     "midi.instrument.for": "{track} izinin enstrümanı",
+    "midi.instrument.all": "Tüm izlere uygula",
     "midi.mix.midi": "MIDI",
     "midi.mix.original": "Orijinal",
     "midi.mix.channels": "Orijinalde çalınacak kanallar",

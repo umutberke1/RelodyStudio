@@ -443,6 +443,7 @@ export default {
     "midi.zoom.out": "Zoom out (−)",
     "midi.zoom.fit": "Fit whole song (0)",
     "midi.instrument.for": "Instrument for {track}",
+    "midi.instrument.all": "Apply to all tracks",
     "midi.mix.midi": "MIDI",
     "midi.mix.original": "Original",
     "midi.mix.channels": "Channels to play from the original",

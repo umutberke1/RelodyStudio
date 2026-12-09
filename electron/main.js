@@ -325,7 +325,7 @@ function createSplash() {
 }
 
 function createWindow() {
-    nativeTheme.themeSource = "dark";
+    // Tema, açılışta settings.theme'den zaten uygulanır; burada sabit koyu yapılmaz.
     const win = new BrowserWindow({
         width: 1280, height: 820, minWidth: 900, minHeight: 600,
         title: "Relody Studio", backgroundColor: themeColors().background, show: false, icon: APP_ICON,
