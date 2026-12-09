@@ -16,6 +16,8 @@ const state = {
     projects: [],
     selectedId: null,
     activeIndex: -1,      // klavye odağındaki liste öğesi
+    multi: new Set(),     // kitaplıkta çoklu seçim
+    anchorId: null,       // Shift ile aralık seçiminin başlangıcı
     query: "",
     settings: null,
     appInfo: null,
@@ -35,10 +37,72 @@ function reportError(err) {
 }
 
 /* ---------------- Kitaplık listesi ---------------- */
+// Şarkılar orijinal klasörlerine göre bir ağaçta gruplanır (tek çocuklu ara klasörler tek satırda birleşir).
+// Fareyle basılı tutup sürükleyerek, Ctrl ile tek tek, Shift ile aralık olarak çoklu seçim yapılır.
 
-function visibleProjects() {
+const UNKNOWN_FOLDER = "\u0000library";
+const lsSet = key => { try { return new Set(JSON.parse(localStorage.getItem(key) || "[]")); } catch { return new Set(); } };
+const collapsed = lsSet("library.collapsed");
+const saveCollapsed = () => localStorage.setItem("library.collapsed", JSON.stringify([...collapsed]));
+
+function matchingProjects() {
     const q = fold(state.query.trim());
-    return q ? state.projects.filter(p => fold(p.name).includes(q)) : state.projects;
+    return q ? state.projects.filter(p => fold(p.name).includes(q) || fold(p.source.folder || "").includes(q)) : state.projects;
+}
+
+/** Klasör ağacı: { label, path, children: [], items: [] } */
+function buildTree(projects) {
+    const root = { label: "", path: "", children: new Map(), items: [] };
+    const unknown = [];
+    for (const p of projects) {
+        const dir = p.source.folder;
+        if (!dir) { unknown.push(p); continue; }
+        let node = root;
+        let acc = "";
+        for (const seg of dir.split(/[\\/]+/).filter(Boolean)) {
+            acc = acc ? `${acc}\\${seg}` : seg;
+            const key = seg.toLowerCase();
+            if (!node.children.has(key)) node.children.set(key, { label: seg, path: acc, children: new Map(), items: [] });
+            node = node.children.get(key);
+        }
+        node.items.push(p);
+    }
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    const finish = node => {
+        let kids = [...node.children.values()];
+        // Boş ve tek çocuklu ara klasörleri birleştir: "C:\Users\Umut\Music" tek satır olur.
+        kids = kids.map(k => {
+            while (!k.items.length && k.children.size === 1) {
+                const only = [...k.children.values()][0];
+                k = { ...only, label: `${k.label}\\${only.label}` };
+            }
+            return k;
+        });
+        return {
+            label: node.label, path: node.path, items: node.items.sort(byName),
+            children: kids.map(finish).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
+        };
+    };
+    const tree = finish(root);
+    if (unknown.length) tree.children.push({ label: t("library.folder.copied"), path: UNKNOWN_FOLDER, children: [], items: unknown.sort(byName), unknown: true });
+    return tree;
+}
+
+const grouped = () => localStorage.getItem("library.view") !== "flat";
+const folderOpen = path => Boolean(state.query.trim()) || !collapsed.has(path);
+const countIn = node => node.items.length + node.children.reduce((s, c) => s + countIn(c), 0);
+
+/** Klavye ve aralık seçimi için görünen sıra (kapalı klasörlerin içi hariç). */
+function visibleProjects() {
+    const projects = matchingProjects();
+    if (!grouped()) return projects;
+    const out = [];
+    const walk = node => {
+        for (const c of node.children) if (folderOpen(c.path)) walk(c);
+        out.push(...node.items);
+    };
+    walk(buildTree(projects));
+    return out;
 }
 
 function projectMeta(p) {
@@ -66,33 +130,116 @@ function itemBadges(p) {
     </span>`;
 }
 
-function renderLibrary() {
-    const list = $("#library-list");
-    const items = visibleProjects();
-    $("#library-count").textContent = state.projects.length ? t("library.count", { n: state.projects.length }) : "";
-
-    const empty = $("#library-empty");
-    empty.hidden = items.length > 0;
-    empty.textContent = state.projects.length ? t("library.noMatch", { query: state.query.trim() }) : t("library.empty");
-
-    if (state.activeIndex >= items.length) state.activeIndex = items.length - 1;
-    list.innerHTML = items.map((p, i) => `
-        <li class="library-item${i === state.activeIndex ? " is-active" : ""}" role="option" id="item-${p.id}" data-id="${p.id}"
-            aria-selected="${p.id === state.selectedId}">
+function itemHtml(p, depth, active) {
+    const multi = state.multi.has(p.id);
+    return `
+        <li class="library-item${active ? " is-active" : ""}${multi ? " is-multi" : ""}" role="option" id="item-${p.id}" data-id="${p.id}"
+            aria-selected="${p.id === state.selectedId || multi}" data-depth="${depth}">
             <span class="item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             <span class="item-meta">${escapeHtml(projectMeta(p))}</span>
             ${itemBadges(p)}
-        </li>`).join("");
+        </li>`;
+}
+
+function folderHtml(node, depth, activeId) {
+    const open = folderOpen(node.path);
+    const full = node.unknown ? t("library.folder.copiedHint") : node.path;
+    return `
+        <li class="lib-folder${open ? " is-open" : ""}" role="group" aria-label="${escapeHtml(node.label)}" data-depth="${depth}">
+            <div class="lib-folder-head" data-folder="${escapeHtml(node.path)}" title="${escapeHtml(full)}" aria-expanded="${open}">
+                <span class="lib-chevron">${ICONS.chevron}</span>
+                <span class="lib-folder-icon">${ICONS.folder}</span>
+                <span class="lib-folder-name">${escapeHtml(node.label)}</span>
+                <span class="lib-folder-count">${countIn(node)}</span>
+            </div>
+            ${open ? `<ul class="lib-folder-body" role="presentation">
+                ${node.children.map(c => folderHtml(c, depth + 1, activeId)).join("")}
+                ${node.items.map(p => itemHtml(p, depth + 1, p.id === activeId)).join("")}
+            </ul>` : ""}
+        </li>`;
+}
+
+function renderLibrary() {
+    const list = $("#library-list");
+    const items = visibleProjects();
+    const matching = matchingProjects();
+    $("#library-count").textContent = state.projects.length ? t("library.count", { n: state.projects.length }) : "";
+    for (const id of state.multi) if (!state.projects.some(p => p.id === id)) state.multi.delete(id);
+
+    const empty = $("#library-empty");
+    empty.hidden = matching.length > 0;
+    empty.textContent = state.projects.length ? t("library.noMatch", { query: state.query.trim() }) : t("library.empty");
+
+    if (state.activeIndex >= items.length) state.activeIndex = items.length - 1;
+    const activeId = items[state.activeIndex]?.id;
+    list.setAttribute("aria-multiselectable", "true");
+    list.classList.toggle("is-grouped", grouped());
+    if (grouped()) {
+        const tree = buildTree(matching);
+        list.innerHTML = tree.children.map(c => folderHtml(c, 0, activeId)).join("")
+            + tree.items.map(p => itemHtml(p, 0, p.id === activeId)).join("");
+    } else {
+        list.innerHTML = items.map((p, i) => itemHtml(p, 0, i === state.activeIndex)).join("");
+    }
+    // CSP satır içi style niteliğine izin vermez; girinti CSSOM ile verilir.
+    for (const el of list.querySelectorAll("[data-depth]")) el.style.setProperty("--depth", el.dataset.depth);
     list.tabIndex = items.length ? 0 : -1;
-    const active = items[state.activeIndex];
-    if (active) list.setAttribute("aria-activedescendant", `item-${active.id}`);
+    if (activeId) list.setAttribute("aria-activedescendant", `item-${activeId}`);
     else list.removeAttribute("aria-activedescendant");
+    renderSelectionBar();
+}
+
+function renderSelectionBar() {
+    const bar = $("#library-selbar");
+    if (!bar) return;
+    const n = state.multi.size;
+    bar.hidden = !state.projects.length;
+    bar.classList.toggle("has-selection", n > 0);
+    $("#library-selcount").textContent = n ? t("library.selected", { n }) : "";
+    $("#library-delete-sel").hidden = !n;
+    $("#library-clear-sel").hidden = !n;
+    const viewBtn = $("#library-view");
+    viewBtn.setAttribute("aria-pressed", String(grouped()));
+    viewBtn.title = t(grouped() ? "library.view.flat" : "library.view.folders");
+}
+
+/** Çoklu seçim değişince listeyi yeniden çizmeden sınıfları güncelle (fare basılıyken öğe kaybolmasın). */
+function paintMulti() {
+    for (const li of document.querySelectorAll("#library-list .library-item")) {
+        const on = state.multi.has(li.dataset.id);
+        li.classList.toggle("is-multi", on);
+        li.setAttribute("aria-selected", String(on || li.dataset.id === state.selectedId));
+    }
+    renderSelectionBar();
+}
+
+function rangeIds(fromId, toId) {
+    const ids = visibleProjects().map(p => p.id);
+    let a = ids.indexOf(fromId), b = ids.indexOf(toId);
+    if (a < 0) a = b;
+    if (a > b) [a, b] = [b, a];
+    return ids.slice(a, b + 1);
+}
+
+function toggleFolder(path) {
+    if (collapsed.has(path)) collapsed.delete(path); else collapsed.add(path);
+    saveCollapsed();
+    renderLibrary();
 }
 
 function select(id) {
     if (state.selectedId === id) return;
     state.selectedId = id;
     state.activeIndex = visibleProjects().findIndex(p => p.id === id);
+    if (state.activeIndex < 0 && grouped()) {
+        // Kapalı bir klasördeyse aç.
+        const p = state.projects.find(x => x.id === id);
+        const dir = p?.source.folder;
+        if (dir) for (const path of [...collapsed]) if (dir.toLowerCase().startsWith(path.toLowerCase())) collapsed.delete(path);
+        if (p && !dir) collapsed.delete(UNKNOWN_FOLDER);
+        saveCollapsed();
+        state.activeIndex = visibleProjects().findIndex(x => x.id === id);
+    }
     renderLibrary();
     renderMain();
     document.getElementById(`item-${id}`)?.scrollIntoView({ block: "nearest" });
@@ -102,6 +249,190 @@ async function refreshLibrary() {
     state.projects = await api.library.list();
     if (state.selectedId && !selected()) state.selectedId = null;
     renderLibrary();
+}
+
+/* ---------------- Sağ tık menüsü ---------------- */
+
+function closeContextMenu() {
+    const menu = $("#ctx-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    menu.innerHTML = "";
+}
+
+function openContextMenu(p, x, y) {
+    const menu = $("#ctx-menu");
+    const many = state.multi.size > 1 && state.multi.has(p.id);
+    const missing = p.source.available === false;
+    const item = (action, label, { icon = "", disabled = false, danger = false } = {}) =>
+        `<button type="button" role="menuitem" class="ctx-item${danger ? " is-danger" : ""}" data-ctx="${action}"${disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(label)}</span></button>`;
+    menu.innerHTML = many
+        ? `<div class="ctx-label">${escapeHtml(t("library.selected", { n: state.multi.size }))}</div>
+           ${item("delete-many", t("ctx.deleteMany", { n: state.multi.size }), { icon: ICONS.trash, danger: true })}`
+        : `<div class="ctx-label" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
+           ${item("stems", t(p.stems ? "ctx.stems.redo" : "ctx.stems"), { icon: ICONS.split, disabled: missing || stems.isBusy() })}
+           ${item("midi", t(p.midi ? "ctx.midi.redo" : "ctx.midi"), { icon: ICONS.midi, disabled: missing || Boolean(midi.jobFor(p.id)) || midi.isBusy() })}
+           <hr>
+           ${item("reveal-source", t("ctx.revealSource"), { icon: ICONS.reveal, disabled: missing })}
+           ${item("reveal", t("ctx.revealProject"), { icon: ICONS.folder })}
+           ${item("rename", t("ctx.rename"), { icon: ICONS.rename })}
+           <hr>
+           ${item("delete", t("ctx.delete"), { icon: ICONS.trash, danger: true })}`;
+    menu.dataset.id = p.id;
+    menu.hidden = false;
+    const r = menu.getBoundingClientRect();
+    menu.style.left = `${Math.min(x, innerWidth - r.width - 8)}px`;
+    menu.style.top = `${Math.min(y, innerHeight - r.height - 8)}px`;
+    menu.querySelector(".ctx-item:not(:disabled)")?.focus();
+}
+
+async function runContextAction(action, id) {
+    closeContextMenu();
+    const p = state.projects.find(x => x.id === id);
+    if (!p) return;
+    if (action === "delete-many") return removeMany([...state.multi]);
+    if (action === "delete") return removeMany([id]);
+    if (action === "reveal-source") return api.library.revealSource(id).catch(reportError);
+    if (action === "reveal") return api.library.reveal(id).catch(reportError);
+    state.multi.clear();
+    select(id);
+    if (action === "rename") { requestAnimationFrame(startRename); return; }
+    if (action === "stems" || action === "midi") {
+        if (p.stems && action === "stems" || p.midi && action === "midi") {
+            const ok = await confirmDialog({
+                title: t(`ctx.${action}.replaceTitle`), body: t(`ctx.${action}.replaceBody`), ok: t(`ctx.${action}.replaceOk`)
+            });
+            if (!ok) return;
+        }
+        const current = selected();
+        if (!current || current.id !== id) return;
+        if (action === "stems") stems.startFor(current); else midi.startFor(current);
+        requestAnimationFrame(() => goToSection(action));
+    }
+}
+
+function setupLibraryInteractions() {
+    const list = $("#library-list");
+    let press = null;   // { id, x, y, dragging, base }
+    list.addEventListener("pointerdown", e => {
+        if (e.button !== 0) return;
+        const head = e.target.closest(".lib-folder-head");
+        if (head) { toggleFolder(head.dataset.folder); return; }
+        const li = e.target.closest(".library-item");
+        if (!li) return;
+        press = { id: li.dataset.id, x: e.clientX, y: e.clientY, dragging: false, base: e.ctrlKey ? new Set(state.multi) : new Set() };
+        try { list.setPointerCapture(e.pointerId); } catch { /* sentetik olay */ }
+    });
+    list.addEventListener("pointermove", e => {
+        if (!press) return;
+        if (!press.dragging && Math.abs(e.clientY - press.y) < 6) return;
+        const over = document.elementFromPoint(Math.min(Math.max(e.clientX, list.getBoundingClientRect().left + 4), list.getBoundingClientRect().right - 4), e.clientY)?.closest(".library-item");
+        press.dragging = true;
+        // Kenara yaklaşınca listeyi kaydır.
+        const r = list.getBoundingClientRect();
+        if (e.clientY < r.top + 24) list.scrollTop -= 12; else if (e.clientY > r.bottom - 24) list.scrollTop += 12;
+        if (!over) return;
+        state.multi = new Set([...press.base, ...rangeIds(press.id, over.dataset.id)]);
+        paintMulti();
+    });
+    const release = e => {
+        const pr = press;
+        press = null;
+        if (!pr) return;
+        if (pr.dragging) { state.anchorId = pr.id; return; }
+        if (e.type === "pointercancel") return;
+        const id = pr.id;
+        if (e.ctrlKey) {
+            if (!state.multi.size && state.selectedId && state.selectedId !== id) state.multi.add(state.selectedId);
+            if (state.multi.has(id)) state.multi.delete(id); else state.multi.add(id);
+            state.anchorId = id;
+            paintMulti();
+        } else if (e.shiftKey) {
+            state.multi = new Set(rangeIds(state.anchorId || state.selectedId || id, id));
+            paintMulti();
+        } else {
+            state.anchorId = id;
+            if (state.multi.size) { state.multi.clear(); paintMulti(); }
+            select(id);
+        }
+    };
+    list.addEventListener("pointerup", release);
+    list.addEventListener("pointercancel", release);
+    list.addEventListener("contextmenu", e => {
+        const li = e.target.closest(".library-item");
+        if (!li) return;
+        e.preventDefault();
+        const p = state.projects.find(x => x.id === li.dataset.id);
+        if (!p) return;
+        if (!state.multi.has(p.id) && state.multi.size) { state.multi.clear(); paintMulti(); }
+        openContextMenu(p, e.clientX, e.clientY);
+    });
+
+    const menu = $("#ctx-menu");
+    menu.addEventListener("click", e => {
+        const btn = e.target.closest("[data-ctx]");
+        if (btn && !btn.disabled) runContextAction(btn.dataset.ctx, menu.dataset.id);
+    });
+    menu.addEventListener("keydown", e => {
+        const items = [...menu.querySelectorAll(".ctx-item:not(:disabled)")];
+        const i = items.indexOf(document.activeElement);
+        if (e.key === "ArrowDown") items[(i + 1) % items.length]?.focus();
+        else if (e.key === "ArrowUp") items[(i - 1 + items.length) % items.length]?.focus();
+        else if (e.key === "Escape" || e.key === "Tab") { closeContextMenu(); list.focus(); }
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+    });
+    document.addEventListener("pointerdown", e => { if (!e.target.closest("#ctx-menu")) closeContextMenu(); }, true);
+    window.addEventListener("blur", closeContextMenu);
+    window.addEventListener("resize", closeContextMenu);
+    $(".sidebar .library-list").addEventListener("scroll", closeContextMenu, { passive: true });
+
+    $("#library-select-all").addEventListener("click", () => { state.multi = new Set(visibleProjects().map(p => p.id)); paintMulti(); });
+    $("#library-clear-sel").addEventListener("click", () => { state.multi.clear(); paintMulti(); });
+    $("#library-delete-sel").addEventListener("click", () => removeMany([...state.multi]));
+    $("#library-view").addEventListener("click", () => {
+        localStorage.setItem("library.view", grouped() ? "flat" : "folders");
+        state.activeIndex = visibleProjects().findIndex(p => p.id === state.selectedId);
+        renderLibrary();
+    });
+}
+
+/** Birden çok şarkıyı kaldırır (çalışan işi olanlar atlanır). */
+async function removeMany(ids) {
+    ids = ids.filter(id => state.projects.some(p => p.id === id));
+    if (!ids.length) return;
+    const busy = ids.filter(id => stems.jobFor(id) || midi.jobFor(id));
+    const targets = ids.filter(id => !busy.includes(id));
+    if (busy.length) toast(t("library.busySkipped", { n: busy.length }), { error: true });
+    if (!targets.length) return;
+    const one = targets.length === 1 ? state.projects.find(p => p.id === targets[0]) : null;
+    const ok = await confirmDialog({
+        title: one ? t("confirm.delete.title", { name: one.name }) : t("confirm.deleteMany.title", { n: targets.length }),
+        body: t("confirm.delete.body"),
+        ok: t("confirm.delete.ok")
+    });
+    if (!ok) return;
+    const order = visibleProjects();
+    const idx = order.findIndex(x => x.id === state.selectedId);
+    const next = order.slice(idx + 1).concat(order.slice(0, Math.max(0, idx)).reverse()).find(x => !targets.includes(x.id)) || null;
+    const removedSelected = targets.includes(state.selectedId);
+    if (removedSelected) teardownView();
+    let failed = 0;
+    for (const id of targets) {
+        try {
+            await api.library.remove(id);
+            peaksCache.delete(id);
+            history.forget(id);
+            state.multi.delete(id);
+        } catch (err) { failed++; console.error(err); }
+    }
+    if (removedSelected) state.selectedId = null;
+    await refreshLibrary();
+    const removed = targets.length - failed;
+    if (removed) toast(one ? one.name : t("toast.removedMany", { n: removed }), { title: t("toast.removed.title"), kind: "info" });
+    if (failed) toast(t("library.removeFailed", { n: failed }), { error: true });
+    if (removedSelected) { if (next) select(next.id); else renderMain(); }
 }
 
 /* ---------------- İçe aktarma ---------------- */
@@ -467,6 +798,7 @@ function confirmDialog({ title, body, ok }) {
 }
 
 async function removeSelected() {
+    if (state.multi.size > 1) return removeMany([...state.multi]);
     const p = selected();
     if (!p) return;
     if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "stems" }, goLabel: t("toast.go.progress") }); return; }
@@ -694,10 +1026,7 @@ function bindEvents() {
     });
 
     const list = $("#library-list");
-    list.addEventListener("click", e => {
-        const li = e.target.closest(".library-item");
-        if (li) select(li.dataset.id);
-    });
+    setupLibraryInteractions();
     list.addEventListener("keydown", e => {
         const n = visibleProjects().length;
         if (!n) return;
@@ -706,6 +1035,13 @@ function bindEvents() {
         else if (e.key === "Home") moveActive(0);
         else if (e.key === "End") moveActive(n - 1);
         else if (e.key === "Enter" || e.key === " ") { const p = visibleProjects()[state.activeIndex]; if (p) select(p.id); }
+        else if (e.ctrlKey && e.key.toLowerCase() === "a") { state.multi = new Set(visibleProjects().map(p => p.id)); paintMulti(); }
+        else if (e.key === "Escape" && state.multi.size) { state.multi.clear(); paintMulti(); }
+        else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+            const p = visibleProjects()[state.activeIndex];
+            const li = p && document.getElementById(`item-${p.id}`);
+            if (li) { const r = li.getBoundingClientRect(); openContextMenu(p, r.left + 24, r.bottom); }
+        }
         else return;
         e.preventDefault();
     });
@@ -714,7 +1050,7 @@ function bindEvents() {
         const items = visibleProjects();
         if (state.activeIndex < 0 && items.length) {
             state.activeIndex = 0;
-            list.children[0]?.classList.add("is-active");
+            list.querySelector(".library-item")?.classList.add("is-active");
             list.setAttribute("aria-activedescendant", `item-${items[0].id}`);
         }
     });
@@ -757,7 +1093,7 @@ function bindEvents() {
             e.preventDefault();
             view.setRegionEdge(e.key.toLowerCase() === "i" ? "start" : "end");
         }
-        else if (e.key === "Delete" && selected()) { e.preventDefault(); removeSelected(); }
+        else if (e.key === "Delete" && (selected() || state.multi.size)) { e.preventDefault(); removeSelected(); }
         else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
     });
 }

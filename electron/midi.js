@@ -13,9 +13,14 @@ const MAX_SAMPLES = 20 * 60 * SR;
 const SOURCE_KEYS = ["mix", "vocals", "drums", "bass", "other", "accompaniment", "instruments", "remaining"];
 // General MIDI program (0 tabanlı): vokal → Voice Oohs, bas → Fingered Bass, diğerleri → piyano.
 const PROGRAMS = { vocals: 53, bass: 33 };
-const MONO_KEYS = new Set(["vocals", "bass"]);
+// Önizlemede seçilen enstrüman → General MIDI programı (dışa aktarmada).
+const INSTRUMENT_PROGRAMS = { piano: 0, epiano: 4, organ: 16, guitar: 25, bass: 33, strings: 48, flute: 73, lead: 80, bell: 14 };
+const MONO_KEYS =new Set(["vocals", "bass"]);
 // Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
-const RANGES = { vocals: [70, 1400], bass: [30, 600] };
+const RANGES = { vocals: [75, 1100], bass: [30, 600] };
+// Ayrılmış stem'deki sızıntıyı ayıklayan enerji kapısı ve kaynak başına eşik sıkılaştırması.
+const GATES = { vocals: { db: -28, minAmp: 0.32 }, bass: { db: -34, minAmp: 0.25 } };
+const STRICTER = { vocals: 0.08 };
 const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8];   // kapalı, 1/8, 1/16, 1/32 (vuruş cinsinden)
 
 let current = null;
@@ -30,9 +35,11 @@ function sourceOptions(key, settings) {
     const minNoteMs = Math.min(500, Math.max(30, Number(settings?.minNoteMs ?? 80)));
     const [minFreq, maxFreq] = RANGES[key] || [null, null];
     return {
-        onsetThresh: 0.7 - 0.4 * s,      // %50 → 0,5 (başvuru varsayılanı)
-        frameThresh: 0.4 - 0.2 * s,      // %50 → 0,3
-        minNoteMs, minFreq, maxFreq,
+        onsetThresh: 0.7 - 0.4 * s + (STRICTER[key] || 0),       // %50 → 0,5 (başvuru varsayılanı)
+        frameThresh: 0.4 - 0.2 * s + (STRICTER[key] || 0) / 2,   // %50 → 0,3
+        minNoteMs: key === "vocals" ? Math.max(minNoteMs, 60) : minNoteMs, minFreq, maxFreq,
+        // Tam şarkıda kapı yok: orada her ses kasıtlı.
+        gate: GATES[key] || null,
         mono: settings?.mono !== false && MONO_KEYS.has(key),
         cleanHarmonics: settings?.cleanHarmonics !== false
     };
@@ -155,7 +162,7 @@ async function exportFile(win, projectId, options) {
     }
     const bytes = writeMidi({
         name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize,
-        tracks: tracks.map(t => ({ name: label(t.key), program: t.program, notes: t.notes }))
+        tracks: tracks.map(t => ({ name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, notes: t.notes }))
     });
     await fs.writeFile(file, bytes);
     written.add(file);

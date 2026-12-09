@@ -25,6 +25,8 @@ export function init(h) {
 
 export const jobFor = projectId => (job && job.projectId === projectId ? job : null);
 export const isBusy = () => Boolean(job);
+/** Kitaplık menüsünden hızlı başlatma: geçerli ayarlarla ayırır. */
+export const startFor = project => start(project);
 
 export async function refreshModelStatus() {
     try { modelStatus = await api.models.status(); } catch (err) { console.error(err); }

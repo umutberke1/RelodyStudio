@@ -25,12 +25,23 @@
     "wasm-media-encoders": "0.7.0"
   },
   "productName": "Relody Studio",
-  "author": "Relody Studio",
+  "author": "umutberke1",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/umutberke1/RelodyStudio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/umutberke1/RelodyStudio/issues"
+  },
+  "homepage": "https://github.com/umutberke1/RelodyStudio#readme",
+  "overrides": {
+    "adm-zip": "^0.6.1"
+  },
   "build": {
     "appId": "studio.relody.app",
     "productName": "Relody Studio",
-    "copyright": "Relody Studio",
+    "copyright": "Copyright © 2026 umutberke1 and Relody Studio contributors",
     "directories": {
       "output": "dist",
       "buildResources": "resources"
@@ -59,6 +70,14 @@
       "node_modules/onnxruntime-node/bin/**",
       "node_modules/wasm-media-encoders/wasm/mp3.wasm"
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "extraResources": [
       {
         "from": "resources/licenses",

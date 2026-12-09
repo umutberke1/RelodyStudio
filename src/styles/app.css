@@ -411,7 +411,7 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chip-count { font: var(--fs-xs) var(--font-mono); color: var(--text-3); margin-left: 2px; font-variant-numeric: tabular-nums; }
 .midi-transport { flex-wrap: wrap; row-gap: var(--sp-2); }
 .midi-orig { font-size: var(--fs-sm); color: var(--text-2); }
-.midi-readout { margin-right: auto; min-width: 0; font: var(--fs-sm) var(--font-mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.midi-readout { flex: 1 1 0; min-width: 0; font: var(--fs-sm) var(--font-mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .bpm-field { display: flex; align-items: center; gap: var(--sp-2); }
 .bpm-field input {
     width: 76px; height: var(--control-h); padding: 0 var(--sp-2); border-radius: var(--radius-md);

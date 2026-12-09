@@ -55,7 +55,7 @@ export function createPreview({ onEnded } = {}) {
     }
 
     function voice(tr, n, t0, t1) {
-        const inst = run.instrument;
+        const inst = tr.inst;
         if (!inst) return voiceBasic(tr, n, t0, t1);
         const amp = inst.level * (0.25 + 0.75 * (n[3] / 127) ** 1.4);
         const g = ctx.createGain();
@@ -121,10 +121,11 @@ export function createPreview({ onEnded } = {}) {
     }
 
     /**
-     * tracks: [{ key, notes (başlangıca göre sıralı), enabled }], offset: sn, instrument: "auto" | INSTRUMENTS anahtarı,
-     * original: AudioBuffer | null, duration: sn
+     * tracks: [{ key, notes (başlangıca göre sıralı), enabled, instrument: "auto" | INSTRUMENTS anahtarı }], offset: sn,
+     * originals: [{ key, buffer: AudioBuffer, at: MIDI zaman çizelgesinde başladığı sn, enabled }],
+     * originalLevel / midiLevel: 0–1, duration: sn
      */
-    function play({ tracks, offset, original, originalLevel = 0.55, duration, instrument = "auto" }) {
+    function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration }) {
         stop();
         ensure();
         if (ctx.state === "suspended") ctx.resume();
@@ -134,34 +135,45 @@ export function createPreview({ onEnded } = {}) {
         comp.threshold.value = -14;
         comp.ratio.value = 4;
         bus.connect(comp).connect(ctx.destination);
+        const midiBus = ctx.createGain();
+        midiBus.gain.value = midiLevel;
+        midiBus.connect(bus);
+        const origBus = ctx.createGain();
+        origBus.gain.value = originalLevel;
+        origBus.connect(bus);
         const startAt = ctx.currentTime + 0.06;
         const runTracks = tracks.map(t => {
             const gain = ctx.createGain();
             gain.gain.value = t.enabled ? 1 : 0;
             let input = gain;
+            const inst = INSTRUMENTS[t.instrument] || null;
             const timbre = TIMBRE[t.key] || TIMBRE.default;
-            if (timbre.cutoff && instrument === "auto") {
+            if (timbre.cutoff && !inst) {
                 const f = ctx.createBiquadFilter();
                 f.type = "lowpass";
                 f.frequency.value = timbre.cutoff;
                 f.connect(gain);
                 input = f;
             }
-            gain.connect(bus);
+            gain.connect(midiBus);
             // İlk çalınacak nota: başlangıcı oynatma konumundan sonra olan.
             let i = 0;
             while (i < t.notes.length && t.notes[i][1] < offset) i++;
-            return { key: t.key, notes: t.notes, i, gain, input };
+            return { key: t.key, notes: t.notes, i, gain, input, inst };
         });
-        let origin = null;
-        if (original) {
-            origin = { src: ctx.createBufferSource(), gain: ctx.createGain() };
-            origin.src.buffer = original;
-            origin.gain.gain.value = originalLevel;
-            origin.src.connect(origin.gain).connect(bus);
-            origin.src.start(startAt, Math.min(offset, original.duration));
+        const origins = [];
+        for (const o of originals) {
+            const from = offset - o.at;
+            if (!o.buffer || from >= o.buffer.duration) continue;
+            const src = ctx.createBufferSource();
+            const gain = ctx.createGain();
+            src.buffer = o.buffer;
+            gain.gain.value = o.enabled ? 1 : 0;
+            src.connect(gain).connect(origBus);
+            src.start(startAt + Math.max(0, -from), Math.max(0, from));
+            origins.push({ key: o.key, src, gain });
         }
-        run = { instrument: INSTRUMENTS[instrument] || null, bus, comp, startAt, offset, tracks: runTracks, origin, duration, timer: 0 };
+        run = { bus, comp, midiBus, origBus, startAt, offset, tracks: runTracks, origins, duration, timer: 0 };
         schedule();
         run.timer = setInterval(schedule, TICK_MS);
     }
@@ -171,7 +183,7 @@ export function createPreview({ onEnded } = {}) {
         const r = run;
         run = null;
         clearInterval(r.timer);
-        try { r.origin?.src.stop(); } catch { /* başlamamış olabilir */ }
+        for (const o of r.origins) { try { o.src.stop(); } catch { /* başlamamış olabilir */ } }
         // Zamanlanmış sesler kesik bitmesin diye veri yolunu hızla kıs, sonra ayır.
         r.bus.gain.setTargetAtTime(0, ctx.currentTime, 0.015);
         setTimeout(() => { r.bus.disconnect(); r.comp.disconnect(); }, 120);
@@ -186,7 +198,14 @@ export function createPreview({ onEnded } = {}) {
             if (tr) tr.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.01);
         },
         setOriginalLevel(level) {
-            if (run?.origin) run.origin.gain.gain.setTargetAtTime(level, ctx.currentTime, 0.02);
+            run?.origBus.gain.setTargetAtTime(level, ctx.currentTime, 0.02);
+        },
+        setMidiLevel(level) {
+            run?.midiBus.gain.setTargetAtTime(level, ctx.currentTime, 0.02);
+        },
+        setOriginalEnabled(key, on) {
+            const o = run?.origins.find(x => x.key === key);
+            if (o) o.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.01);
         },
         /** Orijinal sesi bu bağlamın hızında çözer (önizlemede üst üste çalmak için). */
         async decode(arrayBuffer) { return ensure().decodeAudioData(arrayBuffer); },

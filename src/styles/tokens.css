@@ -1,28 +1,28 @@
-/* Relody Studio tasarım belirteçleri. Koyu (varsayılan) ve açık tema; renkler OKLCH.
-   Nötrler simgedeki mor-siyah zeminden gelir (ton 292), tek vurgu rengi simgenin lavantası. */
+/* Relody Studio tasarım belirteçleri. Koyu (varsayılan) ve açık tema.
+   Relody Player'ın dilinden: mor-gri yüzeyler (#29272d / #363042), tek vurgu #7455ff, yumuşak köşeler. */
 :root {
     color-scheme: dark;
 
     /* Yüzeyler: pencere < panel < yükseltilmiş < üzerine gelme */
-    --surface-0: oklch(0.180 0.020 292);   /* #12101a, başlık çubuğuyla aynı (main.js) */
-    --surface-1: oklch(0.212 0.022 292);
-    --surface-2: oklch(0.250 0.024 292);
-    --surface-3: oklch(0.292 0.026 292);
-    --line: oklch(0.318 0.024 292);
-    --line-strong: oklch(0.410 0.026 292);
-    --grid-beat: oklch(0.270 0.022 292);
-    --grid-bar: oklch(0.350 0.026 292);
+    --surface-0: #1d1b21;   /* başlık çubuğuyla aynı (main.js) */
+    --surface-1: #29272d;
+    --surface-2: #302d36;
+    --surface-3: #3a3543;
+    --line: #3d3846;
+    --line-strong: #4a4359;
+    --grid-beat: #34303b;
+    --grid-bar: #463f53;
 
-    --text-1: oklch(0.960 0.008 292);
-    --text-2: oklch(0.790 0.016 292);
-    --text-3: oklch(0.685 0.020 292);   /* yüzeylerde 4.5:1 üstü */
+    --text-1: #f2f0f2;
+    --text-2: #d1cdd4;
+    --text-3: #aba7af;   /* yüzeylerde 4.5:1 üstü */
 
     /* Tek vurgu rengi: etkileşim, seçim ve oynatma */
-    --accent: oklch(0.780 0.125 300);
-    --accent-strong: oklch(0.840 0.105 300);
-    --accent-ink: oklch(0.205 0.045 300);
-    --accent-wash: oklch(0.780 0.125 300 / 0.15);
-    --accent-text: var(--accent);        /* vurgu renginde metin */
+    --accent: #7455ff;
+    --accent-strong: #8b72ff;
+    --accent-ink: #ffffff;
+    --accent-wash: rgb(116 85 255 / 0.18);
+    --accent-text: #a996ff;        /* vurgu renginde metin */
 
     --danger: oklch(0.700 0.170 25);
     --danger-strong: oklch(0.750 0.170 25);
@@ -40,17 +40,17 @@
     --stem-other: oklch(0.780 0.130 150);
 
     /* Stüdyo göstergeleri: LCD zemin, dalga formu şeridi, LED parlaması */
-    --lcd-bg: oklch(0.145 0.022 292);
-    --lcd-text: oklch(0.880 0.075 300);
-    --lcd-dim: oklch(0.560 0.030 292);
-    --glow: 0 0 10px oklch(0.780 0.125 300 / 0.45);
-    --bevel: inset 0 1px 0 oklch(1 0 0 / 0.045);
+    --lcd-bg: #19171e;
+    --lcd-text: #c9bcff;
+    --lcd-dim: #6f6878;
+    --glow: 0 0 12px rgb(116 85 255 / 0.45);
+    --bevel: inset 0 1px 0 rgb(255 255 255 / 0.055);
     --inset: inset 0 1px 3px oklch(0.05 0.02 292 / 0.55);
 
-    --scrim: oklch(0.10 0.02 292 / 0.6);
-    --overlay-bg: oklch(0.180 0.020 292 / 0.85);
-    --shadow-pop: 0 12px 32px oklch(0.05 0.02 292 / 0.5), 0 0 0 1px var(--line);
-    --shadow-card: none;
+    --scrim: rgb(8 6 14 / 0.6);
+    --overlay-bg: rgb(29 27 33 / 0.86);
+    --shadow-pop: 0 14px 32px rgb(8 6 14 / 0.42), 0 0 0 1px var(--line);
+    --shadow-card: 0 14px 32px rgb(8 6 14 / 0.28);
 
     --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -71,14 +71,14 @@
     --sp-6: 32px;
     --sp-7: 48px;
 
-    --radius-sm: 3px;
-    --radius-md: 5px;
-    --radius-lg: 8px;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
 
     --titlebar-h: 40px;
-    --control-h: 30px;
+    --control-h: 32px;
 
-    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-out: cubic-bezier(0.22, 0.8, 0.2, 1);
     --dur-fast: 120ms;
     --dur-med: 200ms;
 
@@ -89,24 +89,24 @@
     :root {
         color-scheme: light;
 
-        --surface-0: oklch(0.968 0.006 292);   /* #f4f4f8, başlık çubuğuyla aynı */
-        --surface-1: oklch(0.995 0.002 292);
-        --surface-2: oklch(0.950 0.008 292);
-        --surface-3: oklch(0.918 0.014 292);
-        --line: oklch(0.892 0.012 292);
-        --line-strong: oklch(0.800 0.016 292);
-        --grid-beat: oklch(0.925 0.010 292);
-        --grid-bar: oklch(0.855 0.016 292);
+        --surface-0: #ece8f8;   /* başlık çubuğuyla aynı */
+        --surface-1: #f7f5fe;
+        --surface-2: #efebfb;
+        --surface-3: #e2dcf4;
+        --line: #d9d2ef;
+        --line-strong: #c9c0e8;
+        --grid-beat: #e4def5;
+        --grid-bar: #cfc6ea;
 
-        --text-1: oklch(0.235 0.022 292);
-        --text-2: oklch(0.420 0.022 292);
-        --text-3: oklch(0.515 0.022 292);
+        --text-1: #17123a;
+        --text-2: #3a3560;
+        --text-3: #5b5680;
 
-        --accent: oklch(0.545 0.170 295);
-        --accent-strong: oklch(0.480 0.175 295);
-        --accent-ink: oklch(0.990 0.005 295);
-        --accent-wash: oklch(0.545 0.170 295 / 0.10);
-        --accent-text: oklch(0.500 0.170 295);
+        --accent: #6a4cf0;
+        --accent-strong: #5a3fd6;
+        --accent-ink: #ffffff;
+        --accent-wash: rgb(106 76 240 / 0.12);
+        --accent-text: #5236c9;
 
         --danger: oklch(0.565 0.190 25);
         --danger-strong: oklch(0.510 0.190 25);
@@ -122,17 +122,17 @@
         --stem-bass: oklch(0.560 0.150 245);
         --stem-other: oklch(0.600 0.140 150);
 
-        --lcd-bg: oklch(0.935 0.012 292);
-        --lcd-text: oklch(0.400 0.150 295);
-        --lcd-dim: oklch(0.560 0.022 292);
+        --lcd-bg: #e7e2f7;
+        --lcd-text: #4a2fc0;
+        --lcd-dim: #7d78a0;
         --glow: none;
         --bevel: inset 0 1px 0 oklch(1 0 0 / 0.7);
         --inset: inset 0 1px 2px oklch(0.25 0.04 292 / 0.12);
 
-        --scrim: oklch(0.25 0.03 292 / 0.35);
-        --overlay-bg: oklch(0.968 0.006 292 / 0.88);
-        --shadow-pop: 0 12px 32px oklch(0.25 0.04 292 / 0.18), 0 0 0 1px var(--line);
-        --shadow-card: 0 1px 2px oklch(0.25 0.04 292 / 0.06);
+        --scrim: rgb(60 48 90 / 0.3);
+        --overlay-bg: rgb(236 232 248 / 0.88);
+        --shadow-pop: 0 14px 32px rgb(60 48 90 / 0.18), 0 0 0 1px var(--line);
+        --shadow-card: 0 10px 28px rgb(60 48 90 / 0.10);
     }
 }
 

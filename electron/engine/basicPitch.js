@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Portions Copyright 2022 Spotify AB (https://github.com/spotify/basic-pitch), licensed under the
+// Apache License, Version 2.0 (resources/licenses/Apache-2.0.txt). Modified by the Relody Studio
+// contributors: ported to JavaScript and restructured (see the notes below). Unlike the rest of
+// this repository (MIT), this file is distributed under the Apache License 2.0.
+//
 // Basic Pitch (Spotify, Apache 2.0) ile ses → nota. Pencereleme ve nota çözümü başvuru
 // uygulamasına (basic_pitch/inference.py, note_creation.py, @spotify/basic-pitch toMidi.ts)
 // sadık kalır; matrisler düz Float32Array olarak tutulur ve "melodia" adımı tek sıralı
@@ -269,6 +275,36 @@ function removeGhostHarmonics(notes, { startTol = 4, ratio = 0.7 } = {}) {
     return notes.filter(n => !ghost.has(n));
 }
 
+/**
+ * Ayrılmış stem'deki sızıntı (davul, enstrüman artığı, nefes, yankı kuyruğu) için enerji kapısı:
+ * stem'in kendi yüksek bölümlerine göre çok sessiz kalan ya da modelin pek emin olmadığı notaları atar.
+ * gate: { db (referansa göre eşik, negatif), minAmp (ortalama nota olasılığı alt sınırı) }
+ */
+function gateNotes(notes, audio, { db = -30, minAmp = 0.3 } = {}) {
+    const BLOCK = Math.round(SR * 0.05);
+    const nb = Math.floor(audio.length / BLOCK);
+    if (nb < 4) return notes;
+    const rms = new Float32Array(nb);
+    for (let b = 0; b < nb; b++) {
+        let s = 0;
+        for (let i = b * BLOCK, e = i + BLOCK; i < e; i++) s += audio[i] * audio[i];
+        rms[b] = Math.sqrt(s / BLOCK);
+    }
+    // Referans: yüksek bloklar (95. yüzdelik); tek bir patlama ölçüyü bozmasın.
+    const sorted = Float32Array.from(rms).sort();
+    const ref = sorted[Math.floor(sorted.length * 0.95)];
+    if (!(ref > 0)) return notes;
+    const floor = ref * 10 ** (db / 20);
+    return notes.filter(nt => {
+        if (nt.amp < minAmp) return false;
+        const b0 = Math.max(0, Math.floor(frameTime(nt.start) * SR / BLOCK));
+        const b1 = Math.min(nb, Math.max(b0 + 1, Math.ceil(frameTime(nt.end) * SR / BLOCK)));
+        let peak = 0;
+        for (let b = b0; b < b1; b++) if (rms[b] > peak) peak = rms[b];
+        return peak >= floor;
+    });
+}
+
 /** Tepeyi 0,85'e getirir; neredeyse sessizse null döner. */
 function normalize(audio) {
     let peak = 0;
@@ -298,6 +334,7 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
     });
     notes = joinHeldNotes(notes, frames, onsets, { frameThresh });
     if (opts.cleanHarmonics !== false) notes = removeGhostHarmonics(notes);
+    if (opts.gate) notes = gateNotes(notes, input, opts.gate);
     if (opts.mono) notes = monophonic(notes, minNoteLen);
     return notes
         .filter(nt => nt.end - nt.start > minNoteLen)
@@ -308,5 +345,5 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
 
 module.exports = {
     SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, monophonic,
-    removeGhostHarmonics, normalize, transcribe
+    removeGhostHarmonics, gateNotes, normalize, transcribe
 };

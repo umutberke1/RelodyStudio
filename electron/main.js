@@ -13,6 +13,12 @@ const models = require("./engine/models");
 const logger = require("./logger");
 const updater = require("./updater");
 
+// Geliştirme/test kancaları (ekran yakalama, yerel güncelleme sunucusu, dışa aktarma klasörü) dağıtılan
+// sürümde ortam değişkeniyle açılamasın: güncelleme kaynağı değiştirilemez, sayfaya kod çalıştırılamaz.
+if (app.isPackaged) {
+    for (const key of ["RELODY_CAPTURE", "RELODY_CAPTURE_STEPS", "RELODY_UPDATE_FEED", "RELODY_EXPORT_DIR"]) delete process.env[key];
+}
+
 // Veri konumları (Windows kuralları):
 //   %APPDATA%\Relody Studio\settings.json        dolaşan kullanıcı ayarları (küçük)
 //   %LOCALAPPDATA%\Relody Studio\Models          indirilen ayırma modelleri (büyük, makineye özel)
@@ -141,7 +147,13 @@ function registerIpc(getWindow, onRendererReady) {
     handle("library:update-meta", (id, meta) => library.updateMeta(id, meta));
     handle("library:remove", id => library.remove(id));
     handle("library:reveal", id => { shell.openPath(library.projectDir(library.assertId(id))); });
-    handle("library:reveal-source", async id => { shell.showItemInFolder(library.sourcePath(await library.readProject(id))); });
+    handle("library:reveal-source", async id => {
+        // Kopyalanmış projede önce orijinal dosyayı (hâlâ yerindeyse), yoksa kitaplıktaki kopyayı göster.
+        const project = await library.readProject(id);
+        const origin = project.source.originDir && path.join(project.source.originDir, project.source.originalName || "");
+        const exists = origin && await require("fs/promises").stat(origin).then(st => st.isFile(), () => false);
+        shell.showItemInFolder(exists ? origin : library.sourcePath(project));
+    });
     handle("library:relink", async id => {
         const project = await library.readProject(id);
         const res = await dialog.showOpenDialog(getWindow(), {
@@ -295,8 +307,8 @@ const SPLASH_MAX_MS = 15000;    // arayüz hazır sinyali gelmese de pencere aç
 /** Başlık çubuğu ve pencere zemini; tokens.css'teki --surface-0 ve --text-2 ile aynı. */
 function themeColors() {
     return nativeTheme.shouldUseDarkColors
-        ? { background: "#12101a", overlay: { color: "#12101a", symbolColor: "#bab9c4" } }
-        : { background: "#f4f4f8", overlay: { color: "#f4f4f8", symbolColor: "#4d4b58" } };
+        ? { background: "#1d1b21", overlay: { color: "#1d1b21", symbolColor: "#d1cdd4" } }
+        : { background: "#ece8f8", overlay: { color: "#ece8f8", symbolColor: "#5b5680" } };
 }
 
 /** Ayarlar ve kütüphane yüklenirken gösterilen çerçevesiz açılış ekranı. */
@@ -327,7 +339,8 @@ function createWindow() {
     });
     win.setMenu(null);
     win.webContents.setWindowOpenHandler(({ url }) => {
-        if (/^https:/.test(url)) shell.openExternal(url);
+        // Yalnızca geçerli https adresleri tarayıcıda açılır; file:, javascript: vb. reddedilir.
+        try { if (new URL(url).protocol === "https:") shell.openExternal(url); } catch { /* geçersiz adres */ }
         return { action: "deny" };
     });
     // Sürüklenen bir dosya pencereyi o dosyaya götürmesin; sürükle-bırak arayüzde ele alınır.
@@ -335,7 +348,7 @@ function createWindow() {
         if (!url.startsWith(APP_ORIGIN)) event.preventDefault();
     });
     win.loadURL(APP_ORIGIN + "index.html");
-    if (process.argv.includes("--devtools")) win.webContents.openDevTools({ mode: "detach" });
+    if (!app.isPackaged && process.argv.includes("--devtools")) win.webContents.openDevTools({ mode: "detach" });
     return win;
 }
 
