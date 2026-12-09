@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Etiket ile package.json sürümü eşleşiyor mu?
+        shell: bash
+        run: |
+          PKG="v$(node -p "require('./package.json').version")"
+          if [ "$PKG" != "$GITHUB_REF_NAME" ]; then
+            echo "Etiket ($GITHUB_REF_NAME) package.json sürümüyle ($PKG) uyuşmuyor"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+
+      - name: Derle ve GitHub Release'e yükle
+        run: npm run notices && npx electron-builder --win nsis --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
