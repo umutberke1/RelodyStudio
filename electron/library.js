@@ -4,6 +4,7 @@
 //                       \Source\<dosya>     yalnızca "kopyala" modunda; "bağla" modunda orijinal yerinde kalır
 //                       \Stems\Vocals.flac  ayrılan stem'ler (24 bit FLAC)
 //                       \MIDI\notes.json    çıkarılan notalar
+//                       \.notes-backup.json notaların yedeği (MIDI klasörü silinirse geri yüklemek için)
 //                       \Exports\           dışa aktarma pencerelerinin varsayılan klasörü
 //
 // Klasör adları okunabilir; uygulama projeleri Project.relody içindeki kimlikle tanır, klasör adı
@@ -24,6 +25,7 @@ const SOURCE_DIR = "Source";
 const STEMS_DIR = "Stems";
 const MIDI_DIR = "MIDI";
 const MIDI_FILE = "notes.json";
+const MIDI_BACKUP = ".notes-backup.json";
 const EXPORTS_DIR = "Exports";
 const MAX_IMPORT = 500;
 
@@ -104,7 +106,15 @@ async function withStatus(project) {
     try { available = (await fs.stat(location)).isFile(); } catch { /* bulunamadı */ }
     // folder: kitaplıkta gruplama için orijinal klasör (kopyalanmış eski projelerde bilinmiyorsa null).
     const folder = project.source.mode === "copied" ? project.source.originDir || null : path.dirname(location);
-    return { ...project, source: { ...project.source, location, available, folder } };
+    const out = { ...project, source: { ...project.source, location, available, folder } };
+    // Notalar dosyası elle silinmiş/taşınmış olabilir: arayüz kurtarma seçeneklerini göstersin.
+    if (project.midi && index.has(project.id)) {
+        const dir = projectDir(project.id);
+        const exists = f => fs.stat(f).then(st => st.isFile(), () => false);
+        const [fileOk, backup] = await Promise.all([exists(path.join(dir, MIDI_DIR, MIDI_FILE)), exists(path.join(dir, MIDI_BACKUP))]);
+        out.midi = { ...project.midi, available: fileOk, backup };
+    }
+    return out;
 }
 
 async function list() {
@@ -343,6 +353,9 @@ async function writeMidiData(id, data) {
     const tmp = path.join(dir, `${MIDI_FILE}.tmp`);
     await fs.writeFile(tmp, JSON.stringify(data), "utf8");
     await fs.rename(tmp, path.join(dir, MIDI_FILE));
+    // Yedek: kullanıcı MIDI klasörünü yanlışlıkla silerse notalar buradan geri yüklenebilir.
+    await fs.copyFile(path.join(dir, MIDI_FILE), path.join(projectDir(id), MIDI_BACKUP))
+        .catch(err => console.warn("MIDI backup skipped:", err.code || err.message));
 }
 
 const setMidi = (id, data) => serialize(id, async () => {
@@ -357,8 +370,39 @@ const setMidi = (id, data) => serialize(id, async () => {
 async function readMidi(id) {
     const project = await readProject(assertId(id));
     if (!project.midi) throw Object.assign(new Error("Project has no MIDI"), { code: "NO_MIDI" });
-    return JSON.parse(await fs.readFile(path.join(projectDir(id), MIDI_DIR, MIDI_FILE), "utf8"));
+    let text;
+    try { text = await fs.readFile(path.join(projectDir(id), MIDI_DIR, MIDI_FILE), "utf8"); }
+    catch (err) { throw Object.assign(new Error("MIDI notes file is missing"), { code: err.code === "ENOENT" ? "MIDI_MISSING" : err.code }); }
+    try { return JSON.parse(text); }
+    catch { throw Object.assign(new Error("MIDI notes file is damaged"), { code: "MIDI_DAMAGED" }); }
 }
+
+const isNotes = d => d && Array.isArray(d.tracks) && d.tracks.every(t => t && typeof t.key === "string" && Array.isArray(t.notes));
+
+/** Silinen ya da bozulan notalar dosyasını proje klasöründeki yedekten geri yükler. */
+const restoreMidi = id => serialize(id, async () => {
+    const project = await readProject(id);
+    if (!project.midi) throw Object.assign(new Error("Project has no MIDI"), { code: "NO_MIDI" });
+    let data;
+    try { data = JSON.parse(await fs.readFile(path.join(projectDir(id), MIDI_BACKUP), "utf8")); }
+    catch { data = null; }
+    if (!isNotes(data)) throw Object.assign(new Error("No usable MIDI backup"), { code: "NO_BACKUP" });
+    await writeMidiData(id, data);
+    project.midi = midiSummary(data);
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return withStatus(project);
+});
+
+/** Kayıp notaların kaydını projeden kaldırır (stem'ler ve diğer her şey yerinde kalır). */
+const forgetMidi = id => serialize(id, async () => {
+    const project = await readProject(id);
+    project.midi = null;
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    await fs.rm(path.join(projectDir(id), MIDI_BACKUP), { force: true });
+    return withStatus(project);
+});
 
 /** Arayüzden gelen notaları doğrular: perde 0–127, süre > 0, hız 1–127; başlangıca göre sıralı. */
 function cleanNotes(list) {
@@ -513,6 +557,6 @@ async function migrateLegacy(oldDir) {
 
 module.exports = {
     AUDIO_EXTENSIONS, PROJECT_FILE, init, getRoot, isValidId, assertId, projectDir, sourcePath, list, get, readProject,
-    cleanRegion, importFiles, rename, updateMeta, updateRegion, relink, remove, setStems, tempStemsName, updateMix, setMidi, readMidi, updateMidi,
+    cleanRegion, importFiles, rename, updateMeta, updateRegion, relink, remove, setStems, tempStemsName, updateMix, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
     exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
 };

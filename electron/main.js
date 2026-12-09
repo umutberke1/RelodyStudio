@@ -229,6 +229,14 @@ function registerIpc(getWindow, onRendererReady) {
     handle("midi:active", () => midi.active());
     handle("midi:get", id => library.readMidi(id));
     handle("midi:update", (id, patch) => library.updateMidi(id, patch));
+    // Notalar dosyası silinmişse: yedekten geri yükle ya da MIDI kaydını kaldır.
+    const recover = fn => async id => {
+        if (midi.active()?.projectId === id) return { error: "MIDI_BUSY" };
+        try { return { project: await fn(id) }; }
+        catch (err) { return { error: err.code || "MIDI_FAILED", message: err.message }; }
+    };
+    handle("midi:restore", recover(library.restoreMidi));
+    handle("midi:forget", recover(library.forgetMidi));
     handle("midi:export", async (id, options) => {
         try { return await midi.exportFile(getWindow(), id, options); }
         catch (err) { return { error: err.code || "MIDI_EXPORT_FAILED", message: err.message }; }

@@ -85,10 +85,13 @@ function render(project) {
     const el = section();
     if (!el || el.dataset.projectId !== project.id) return;
     const running = jobFor(project.id);
-    const showResult = !running && project.midi && formOpenFor !== project.id;
+    const idle = !running && project.midi && formOpenFor !== project.id;
+    const lost = idle && project.midi.available === false;   // notes.json elle silinmiş/taşınmış
+    const showResult = idle && !lost;
     if (el.dataset.view === "result" && !showResult) closeResult();
-    el.dataset.view = showResult ? "result" : running ? "progress" : "form";
+    el.dataset.view = showResult ? "result" : lost ? "missing" : running ? "progress" : "form";
     if (showResult) mountResult(el, project);
+    else if (lost) el.innerHTML = missingView(project);
     else if (running) { el.innerHTML = progressView(); updateProgress(); startTimer(); }
     else el.innerHTML = formView(project);
 }
@@ -96,6 +99,53 @@ function render(project) {
 function rerender(projectId) {
     const p = host.getProject(projectId);
     if (p) render(p);
+}
+
+/* ---------------- Kayıp notalar ---------------- */
+
+/** notes.json silinmiş ya da bozulmuşsa: ne olduğunu ve kullanıcının seçeneklerini adım adım gösterir. */
+function missingView(project, damaged = false) {
+    const backup = project.midi?.backup === true;
+    const step = (text, buttons) => `<li><p>${escapeHtml(text)}</p><div class="midi-recover-actions">${buttons}</div></li>`;
+    const btn = (action, label, primary = false) =>
+        `<button class="btn${primary ? " btn-primary" : ""}" type="button" data-midi-action="${action}">${escapeHtml(t(label))}</button>`;
+    const steps = [
+        backup && step(t("midi.missing.step.backup"), btn("restore", "midi.missing.restore", true)),
+        step(t("midi.missing.step.recycle"), btn("reveal-project", "midi.missing.openFolder") + btn("retry", "midi.missing.retry")),
+        step(t("midi.missing.step.redo"), btn("redo", "midi.redo", !backup)),
+        step(t("midi.missing.step.forget"), btn("forget", "midi.missing.forget"))
+    ].filter(Boolean).join("");
+    return `
+        <div class="panel-head"><div>
+            <h2 id="midi-heading" class="panel-title">${escapeHtml(t(damaged ? "midi.missing.damagedTitle" : "midi.missing.title"))}</h2>
+            <p class="panel-sub">${escapeHtml(t("midi.missing.body", { file: "MIDI\\notes.json" }))}</p>
+        </div></div>
+        <div class="alert midi-recover-alert" role="alert">${escapeHtml(t(backup ? "midi.missing.hasBackup" : "midi.missing.noBackup"))}</div>
+        <ol class="midi-recover">${steps}</ol>`;
+}
+
+function showMissing(el, project, damaged) {
+    if (section() !== el) return;
+    el.dataset.view = "missing";
+    el.innerHTML = missingView(project, damaged);
+}
+
+async function recover(project, action) {
+    if (action === "retry") {
+        const fresh = await api.library.get(project.id);
+        if (fresh.midi?.available === false) toast(t("midi.missing.still"), { error: true });
+        host.onProjectUpdated(fresh);
+        return;
+    }
+    if (action === "forget") {
+        const ok = await host.confirm({ title: t("midi.missing.forgetTitle"), body: t("midi.missing.forgetBody"), ok: t("midi.missing.forget") });
+        if (!ok) return;
+    }
+    const r = await (action === "restore" ? api.midi.restore(project.id) : api.midi.forget(project.id));
+    if (r.error) { toast(t(`midi.error.${r.error}`) === `midi.error.${r.error}` ? t("midi.error.MIDI_FAILED") : t(`midi.error.${r.error}`), { error: true }); return; }
+    if (action === "restore") toast(project.name, { title: t("midi.missing.restored"), kind: "info" });
+    host.onProjectUpdated(r.project);
+    host.rerenderLibrary();
 }
 
 /* ---------------- Form ---------------- */
@@ -461,7 +511,9 @@ async function mountResult(el, project) {
         data = await api.midi.get(project.id);
     } catch (err) {
         console.error(err);
-        if (section() === el) el.querySelector(".panel-sub").textContent = t("midi.loadFailed");
+        // Dosya uygulama açıkken silinmiş ya da bozulmuş olabilir: kurtarma seçeneklerini göster.
+        const fresh = await api.library.get(project.id).catch(() => project);
+        showMissing(el, fresh, /damaged/i.test(err.message));
         return;
     }
     if (section() !== el || el.dataset.view !== "result") return;
@@ -800,6 +852,12 @@ export function handleClick(e) {
     else if (action === "cancel") cancel();
     else if (action === "redo") { formOpenFor = project.id; render(project); }
     else if (action === "close-form") { formOpenFor = null; lastError = null; render(project); }
+    else if (action === "restore" || action === "retry" || action === "forget") {
+        btn.disabled = true;
+        recover(project, action).catch(err => { console.error(err); toast(t("midi.error.MIDI_FAILED"), { error: true }); })
+            .finally(() => { btn.disabled = false; });
+    }
+    else if (action === "reveal-project") api.library.reveal(project.id);
     else if (action === "toggle-play") togglePreview();
     else if (action === "export") openExport(project);
     else if (action === "zoom-in") res?.roll.zoom(1.6);
