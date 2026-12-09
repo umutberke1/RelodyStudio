@@ -41,6 +41,7 @@ export function playerMarkup(p) {
                 <div class="view-tools" role="toolbar" aria-label="${escapeHtml(t("zoom.toolbar"))}">
                     <span class="tempo-chip" hidden></span>
                     ${toolButton('data-tool="snap"', "snap.label", ICON_MAGNET, ' aria-pressed="false"')}
+                    ${toolButton('data-tool="follow"', "wave.follow", ICONS.follow, ` aria-pressed="${localStorage.getItem("wave.follow") === "1"}"`)}
                     <span class="tool-sep" aria-hidden="true"></span>
                     ${toolButton('data-tool="zoom-out"', "zoom.out", ICONS.minus)}
                     ${toolButton('data-tool="zoom-in"', "zoom.in", ICONS.plus)}
@@ -74,6 +75,7 @@ export function createSourcePlayer(root, project, host) {
         region: regionOf(project), committedRegion: regionOf(project),
         tempo: project.tempo?.bpm ? project.tempo : null,
         view: { from: 0, to: 1 },     // görünen pencere (kaydın 0–1 kesri)
+        follow: localStorage.getItem("wave.follow") === "1",   // yakınken oynatma çizgisini takip et (varsayılan kapalı)
         stopAt: null
     };
 
@@ -125,11 +127,12 @@ export function createSourcePlayer(root, project, host) {
         followPlayhead();
         draw();
     };
-    // Yakınlaştırılmışken oynatma kafası görünür alandan çıkarsa sayfayı çevir.
+    // Takip açıkken ve yakınlaştırılmışken oynatma kafası görünür alandan çıkarsa sayfayı çevir.
+    // Görünüm değişince bölge katmanı ve kaydırma çubuğu da yeniden konumlanır (kırpma alanı kaymasın).
     const followPlayhead = () => {
-        if (span() >= 1) return;
+        if (!player.follow || span() >= 1) return;
         const p = progress();
-        if (p < player.view.from || p > player.view.to) setView(p - span() * 0.1, span(), false);
+        if (p < player.view.from || p > player.view.to) setView(p - span() * 0.1, span());
     };
     const tick = () => {
         if (player.stopAt != null && audio.currentTime >= player.stopAt) {
@@ -411,6 +414,12 @@ export function createSourcePlayer(root, project, host) {
         else if (tool === "zoom-out") player.zoomOut();
         else if (tool === "zoom-fit") player.zoomFit();
         else if (tool === "zoom-region") player.zoomRegion();
+        else if (tool === "follow") {
+            player.follow = !player.follow;
+            localStorage.setItem("wave.follow", player.follow ? "1" : "0");
+            $('[data-tool="follow"]').setAttribute("aria-pressed", String(player.follow));
+            followPlayhead();
+        }
         else if (tool === "snap") host.saveSettings({ snapToBeat: !host.settings().snapToBeat }).then(() => { renderTempo(); draw(); });
     });
 

@@ -121,3 +121,18 @@ test("tempo analysis is stored and validated", async () => {
     assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: null } })).tempo, { bpm: null, firstBeat: 0 });
     assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: 999, firstBeat: 1 } })).tempo, { bpm: null, firstBeat: 0 });
 });
+
+test("MIDI note edits and track instruments are validated and stored", async () => {
+    const [p] = await library.list();
+    await library.setMidi(p.id, {
+        version: 1, createdAt: new Date().toISOString(), bpm: 120, detectedBpm: 120, firstBeat: 0, region: null,
+        settings: {}, seconds: 1, tracks: [{ key: "mix", program: 0, notes: [[60, 0, 1, 90]] }]
+    });
+    const updated = await library.updateMidi(p.id, {
+        tracks: { mix: { notes: [[72, 1, 1.5, 200], [64, 0.25, 0.5, 80], [999, 0, 1, 80], [60, 2, 1, 80]], instrument: "strings" } }
+    });
+    assert.equal(updated.midi.tracks[0].count, 2);
+    const data = await library.readMidi(p.id);
+    assert.deepEqual(data.tracks[0].notes, [[64, 0.25, 0.5, 80], [72, 1, 1.5, 127]]);
+    assert.equal(data.tracks[0].instrument, "strings");
+});

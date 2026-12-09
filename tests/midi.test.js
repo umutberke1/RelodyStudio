@@ -150,3 +150,17 @@ test("detectTempo: 100 BPM tıklama izini bulur", () => {
     assert.ok(Math.abs(r.firstBeat - 0.25) < 0.03, `ilk vuruş ${r.firstBeat}`);
     assert.equal(detectTempo(new Float32Array(SR * 20), SR), null);
 });
+
+test("gateNotes: stem'in sessiz bölümündeki sızıntı ve zayıf notalar atılır", () => {
+    const SR = bp.SR;
+    const audio = new Float32Array(SR * 4);
+    // 0–2 sn yüksek vokal, 2–4 sn çok kısık sızıntı (-50 dB)
+    for (let i = 0; i < audio.length; i++) audio[i] = Math.sin(i * 0.05) * (i < SR * 2 ? 0.8 : 0.0025);
+    const frame = sec => Math.round(sec * SR / 256);
+    const notes = [
+        { pitch: 60, start: frame(0.5), end: frame(1.0), amp: 0.7 },   // kalır
+        { pitch: 62, start: frame(1.2), end: frame(1.5), amp: 0.1 },   // model emin değil: atılır
+        { pitch: 64, start: frame(2.6), end: frame(3.2), amp: 0.7 }    // sessiz bölümde: atılır
+    ];
+    assert.deepEqual(bp.gateNotes(notes, audio, { db: -30, minAmp: 0.3 }).map(n => n.pitch), [60]);
+});

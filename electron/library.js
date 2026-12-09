@@ -102,7 +102,9 @@ async function withStatus(project) {
     const location = sourcePath(project);
     let available = false;
     try { available = (await fs.stat(location)).isFile(); } catch { /* bulunamadı */ }
-    return { ...project, source: { ...project.source, location, available } };
+    // folder: kitaplıkta gruplama için orijinal klasör (kopyalanmış eski projelerde bilinmiyorsa null).
+    const folder = project.source.mode === "copied" ? project.source.originDir || null : path.dirname(location);
+    return { ...project, source: { ...project.source, location, available, folder } };
 }
 
 async function list() {
@@ -172,6 +174,7 @@ async function importOne(src, mode) {
             schema: SCHEMA_VERSION, id, name,
             source: {
                 mode: mode === "copy" ? "copied" : "linked", path: rel, originalName: path.basename(src),
+                originDir: path.dirname(path.resolve(src)),
                 size: stat.size, mtimeMs: stat.mtimeMs, format: ext.slice(1)
             },
             durationSec: null, sampleRate: null, channels: null,
@@ -357,11 +360,31 @@ async function readMidi(id) {
     return JSON.parse(await fs.readFile(path.join(projectDir(id), MIDI_DIR, MIDI_FILE), "utf8"));
 }
 
-/** Kullanıcının düzelttiği tempo (40–240 BPM). */
+/** Arayüzden gelen notaları doğrular: perde 0–127, süre > 0, hız 1–127; başlangıca göre sıralı. */
+function cleanNotes(list) {
+    const out = [];
+    for (const n of list.slice(0, 200000)) {
+        if (!Array.isArray(n)) continue;
+        const p = Math.round(Number(n[0])), s = Number(n[1]), e = Number(n[2]), v = Math.round(Number(n[3]));
+        if (!(p >= 0 && p <= 127) || !(s >= 0) || !(e > s) || !Number.isFinite(e)) continue;
+        out.push([p, +s.toFixed(4), +e.toFixed(4), Math.min(127, Math.max(1, v || 80))]);
+    }
+    return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+}
+
+/** Kullanıcının düzelttiği tempo (40–240 BPM), nota düzenlemeleri ve iz enstrümanları. */
 const updateMidi = (id, patch) => serialize(id, async () => {
     const data = await readMidi(id);
     const bpm = Number(patch?.bpm);
     if (Number.isFinite(bpm)) data.bpm = Math.min(240, Math.max(40, Math.round(bpm * 100) / 100));
+    // İz düzenlemeleri: { key: { notes?: [[pitch, start, end, vel]], instrument?: string } }
+    const edits = patch?.tracks && typeof patch.tracks === "object" ? patch.tracks : {};
+    for (const tr of data.tracks) {
+        const ed = edits[tr.key];
+        if (!ed) continue;
+        if (Array.isArray(ed.notes)) tr.notes = cleanNotes(ed.notes);
+        if (typeof ed.instrument === "string" && /^[a-z]{1,16}$/.test(ed.instrument)) tr.instrument = ed.instrument;
+    }
     await writeMidiData(id, data);
     const project = await readProject(id);
     project.midi = midiSummary(data);
