@@ -1,18 +1,30 @@
 # Relody Studio
 
+**English** | [Türkçe](README.tr.md)
+
 On-device stem separation and audio-to-MIDI conversion for Windows.
-Cihaz üstünde stem ayırma ve sesten MIDI'ye dönüştürme.
 
 Relody Studio splits a song into stems (vocals, drums, bass, other) and turns audio into
 editable MIDI. All processing happens on your computer; your audio is never uploaded.
 
 ## Features
 
-- Stem separation with Spleeter and HTDemucs (ONNX Runtime, CPU or DirectML GPU)
-- Audio → MIDI with Spotify's Basic Pitch model, piano roll editing and MIDI export
-- Mixer, region selection, tempo detection
+- Stem separation with Spleeter (2 or 4 stems) and HTDemucs, running on ONNX Runtime
+  (CPU or DirectML GPU)
+- Audio → MIDI with Spotify's Basic Pitch model
+- Piano roll editor: edit notes, adjust note and channel velocity, optionally derive
+  velocity from loudness, follow playback, export standard MIDI files
+- Mixer with per-stem volume, mute and solo, region selection and tempo detection
 - Export to WAV, FLAC and MP3
 - English and Turkish interface
+
+## Installation
+
+Download the latest `RelodyStudio-Setup-x.y.z.exe` from the
+[Releases](https://github.com/umutberke1/RelodyStudio/releases) page and run it.
+The app checks for updates automatically.
+
+Separation models are downloaded the first time you use them; Basic Pitch ships with the app.
 
 ## Building from source
 
@@ -48,16 +60,3 @@ Relody Studio is released under the [MIT License](LICENSE), with these exception
   Copyright 2022 Spotify AB.
 - The MP3 encoder (LAME, via `wasm-media-encoders`) is licensed under the LGPL 2.0 or later.
 - Separation models downloaded at run time keep their own licenses.
-
-Full third-party notices: [resources/licenses/THIRD_PARTY_NOTICES.txt](resources/licenses/THIRD_PARTY_NOTICES.txt).
-
-## Disclaimer
-
-Relody Studio is provided "as is", without warranty of any kind (see [LICENSE](LICENSE)).
-You are responsible for making sure you have the right to process, separate, convert and
-share the audio you use with it. Separating or transcribing a recording does not give you
-any rights to that recording or to the underlying composition.
-
-"Spotify", "Basic Pitch", "Deezer", "Spleeter", "Meta" and other names are trademarks of
-their respective owners. Relody Studio is an independent project and is not affiliated with
-or endorsed by them.
