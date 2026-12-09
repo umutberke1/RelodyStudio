@@ -47,11 +47,37 @@ test("htdemucs spectrogram and inverse reconstruct the segment", () => {
     const spectrum = new Float32Array(4 * (N / 2) * dsp.HTDEMUCS_FRAMES);
     dsp.htdemucsSpectrogram(mix, window, re, im, spectrum);
     // Model girdisi 4 kanal (sol/sağ × gerçek/sanal); çıktı aynı düzende kaynak × kanal.
-    const wave = new Float32Array(S);
-    dsp.addHTDemucsSpectrum(spectrum, 0, wave, window, re, im);
+    const waveL = new Float32Array(S), waveR = new Float32Array(S);
+    dsp.addHTDemucsSpectrumPair(spectrum, 0, 1, waveL, waveR, window, re, im);
     let err = 0;
-    for (let i = N; i < S - N; i++) err = Math.max(err, Math.abs(wave[i] - mix[i]));
+    for (let i = N; i < S - N; i++) err = Math.max(err, Math.abs(waveL[i] - mix[i]), Math.abs(waveR[i] - mix[S + i]));
     assert.ok(err < 1e-3, `max error ${err}`);
+
+    // Birlikte (paketli) dönüşüm, her kanalın ayrı FFT'siyle aynı olmalı.
+    const F = dsp.HTDEMUCS_FRAMES, plane = (N / 2) * F, frame = 100;
+    for (const [ch, src] of [[0, mix.subarray(0, S)], [1, mix.subarray(S)]]) {
+        const r = new Float64Array(N), q = new Float64Array(N);
+        for (let i = 0; i < N; i++) r[i] = src[frame * dsp.HOP - 1536 + i] * window[i];
+        dsp.fft(r, q);
+        for (const bin of [0, 1, 20, 31, 500, 2047]) {
+            assert.ok(Math.abs(spectrum[ch * 2 * plane + frame + bin * F] - r[bin] / 64) < 1e-4);
+            assert.ok(Math.abs(spectrum[ch * 2 * plane + plane + frame + bin * F] - q[bin] / 64) < 1e-4);
+        }
+    }
+});
+
+test("worker pool runs tasks in threads and inline", async () => {
+    const { WorkerPool } = require("../electron/engine/workerPool");
+    const S = dsp.HTDEMUCS_SEGMENT, plane = (dsp.FFT_SIZE / 2) * dsp.HTDEMUCS_FRAMES;
+    const job = () => ({ xt: new Float32Array(2 * S).fill(0.25), xs: new Float32Array(4 * plane), length: 1000 });
+    for (const pool of [new WorkerPool(2), new WorkerPool(0)]) {
+        const results = await Promise.all([pool.run("istft", job()), pool.run("istft", job())]);
+        pool.close();
+        for (const [a, b] of results) {
+            assert.equal(a.length, 1000);
+            assert.equal(b[999], 0.25);
+        }
+    }
 });
 
 test("arrangeStems builds 2/3/4 and custom layouts", () => {
