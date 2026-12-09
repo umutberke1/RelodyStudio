@@ -1,5 +1,5 @@
 // Salt okunur piyano rulosu: notalar iz rengiyle, vuruş/ölçü ızgarası, oynatma çizgisi.
-// Zaman yatay; perde aralığı notalara göre sığdırılır (dikey kaydırma yok).
+// Zaman yatay; perde aralığı notalara göre sığdırılır. Izgarada sürükleyerek pencereye yakınlaştırılır, Alt + sürükleme kaydırır, çift tıklama sığdırır.
 
 const KEYS_W = 44;
 const RULER_H = 22;
@@ -19,12 +19,15 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     const ctx = canvas.getContext("2d");
     const spacer = scroller.firstElementChild;
     const colors = {
+        accent: cssVar("--accent"),
         bg: cssVar("--surface-0"), black: cssVar("--surface-1"), line: cssVar("--line"),
         strong: cssVar("--line-strong"), text: cssVar("--text-3"), text1: cssVar("--text-1"),
         keyW: cssVar("--surface-3"), keyB: cssVar("--surface-1")
     };
     let data = { tracks: [], duration: 1, bpm: null, firstBeat: 0 };
     let lo = 48, hi = 84;          // gösterilen perde aralığı (dahil)
+    let fullLo = 48, fullHi = 84;  // tüm notaları saran aralık
+    let sel = null;                // sürükleyerek seçilen yakınlaştırma penceresi (piksel)
     let pps = 50;                  // saniye başına piksel
     let scroll = 0;                // sol kenardaki saniye
     let playhead = 0;
@@ -49,7 +52,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         min -= 2; max += 2;
         // En az iki oktav göster; aralığı ortadan genişlet.
         if (max - min < 24) { const c = (min + max) / 2; min = Math.round(c - 12); max = min + 24; }
-        lo = Math.max(0, min); hi = Math.min(127, max);
+        fullLo = lo = Math.max(0, min); fullHi = hi = Math.min(127, max);
     }
 
     function syncScroller() {
@@ -158,6 +161,18 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         ctx.fillStyle = colors.line;
         ctx.fillRect(KEYS_W - 1, 0, 1, H);
 
+        if (sel) {
+            const x0 = Math.min(sel.x0, sel.x1), y0 = Math.min(sel.y0, sel.y1);
+            const w = Math.abs(sel.x1 - sel.x0), h = Math.abs(sel.y1 - sel.y0);
+            ctx.fillStyle = colors.accent;
+            ctx.globalAlpha = 0.18;
+            ctx.fillRect(x0, y0, w, h);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = colors.accent;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x0 + 0.5, y0 + 0.5, w, h);
+        }
+
         // Oynatma çizgisi
         const px = xOf(playhead);
         if (px >= KEYS_W && px <= W) {
@@ -192,6 +207,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     function fit() {
         pps = laneW() / Math.max(1, data.duration);
         scroll = 0;
+        lo = fullLo; hi = fullHi;
         fitted = true;
         syncScroller();
         request();
@@ -204,6 +220,25 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         pps = Math.min(800, Math.max(minPps, pps * factor));
         scroll = Math.min(maxScroll(), Math.max(0, anchorSec - anchorX / pps));
         fitted = pps <= minPps + 1e-6;
+        syncScroller();
+        request();
+    }
+
+    /** Seçilen zaman ve perde penceresine yakınlaştırır. */
+    function zoomTo(x0, y0, x1, y1) {
+        const t0 = scroll + (Math.min(x0, x1) - KEYS_W) / pps;
+        const t1 = scroll + (Math.max(x0, x1) - KEYS_W) / pps;
+        const rh = rowH();
+        const pitchAt = y => hi - Math.floor((Math.min(Math.max(y, RULER_H), height() - 1) - RULER_H) / rh);
+        const pa = pitchAt(y0), pb = pitchAt(y1);
+        const minPps = laneW() / Math.max(1, data.duration);
+        const span = Math.max(0.05, t1 - Math.max(0, t0));
+        pps = Math.min(800, Math.max(minPps, laneW() / span));
+        scroll = Math.min(maxScroll(), Math.max(0, t0));
+        let nLo = Math.min(pa, pb), nHi = Math.max(pa, pb);
+        if (nHi - nLo < 4) { const c = (nHi + nLo) / 2; nLo = Math.round(c - 2); nHi = nLo + 4; }
+        lo = Math.max(fullLo, nLo); hi = Math.min(fullHi, Math.max(nHi, lo + 4));
+        fitted = pps <= minPps + 1e-6 && lo === fullLo && hi === fullHi;
         syncScroller();
         request();
     }
@@ -232,12 +267,58 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         return Math.min(data.duration, Math.max(0, scroll + (clientX - r.left - KEYS_W) / pps));
     };
 
+    const DRAG_MIN = 5;
     canvas.addEventListener("pointerdown", e => {
         if (e.button !== 0) return;
         canvas.setPointerCapture(e.pointerId);
-        hooks.onSeek?.(secAt(e.clientX));
-        canvas.onpointermove = ev => hooks.onSeek?.(secAt(ev.clientX));
-        canvas.onpointerup = () => { canvas.onpointermove = null; canvas.onpointerup = null; };
+        const r = canvas.getBoundingClientRect();
+        const x0 = e.clientX - r.left, y0 = e.clientY - r.top;
+        // Alt + sürükleme: görünümü tutup kaydırır (zaman ve perde).
+        if (e.altKey) {
+            e.preventDefault();
+            const sx = e.clientX, sy = e.clientY, scroll0 = scroll, hi0 = hi, span = hi - lo, rh0 = rowH();
+            canvas.style.cursor = "grabbing";
+            const done = () => { canvas.style.cursor = ""; canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; };
+            canvas.onpointermove = ev => {
+                scroll = Math.min(maxScroll(), Math.max(0, scroll0 - (ev.clientX - sx) / pps));
+                const nHi = Math.min(fullHi, Math.max(fullLo + span, hi0 + Math.round((ev.clientY - sy) / rh0)));
+                hi = nHi; lo = nHi - span;
+                fitted = false;
+                syncScroller();
+                request();
+            };
+            canvas.onpointerup = canvas.onpointercancel = done;
+            return;
+        }
+        // Cetvelde ve klavye şeridinde sürükleme konumu kaydırır; ızgarada pencere seçer.
+        if (y0 < RULER_H || x0 < KEYS_W) {
+            hooks.onSeek?.(secAt(e.clientX));
+            canvas.onpointermove = ev => hooks.onSeek?.(secAt(ev.clientX));
+            canvas.onpointerup = () => { canvas.onpointermove = null; canvas.onpointerup = null; };
+            return;
+        }
+        const clampX = x => Math.min(width(), Math.max(KEYS_W, x));
+        const clampY = y => Math.min(height(), Math.max(RULER_H, y));
+        const end = () => { sel = null; canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; canvas.removeEventListener("keydown", esc, true); request(); };
+        const esc = ev => { if (ev.key === "Escape") { ev.stopPropagation(); end(); } };
+        canvas.addEventListener("keydown", esc, true);
+        canvas.onpointermove = ev => {
+            const x = ev.clientX - r.left, y = ev.clientY - r.top;
+            if (!sel && Math.hypot(x - x0, y - y0) < DRAG_MIN) return;
+            sel = { x0, y0, x1: clampX(x), y1: clampY(y) };
+            request();
+        };
+        canvas.onpointercancel = end;
+        canvas.onpointerup = ev => {
+            const s = sel;
+            end();
+            if (s && Math.abs(s.x1 - s.x0) >= DRAG_MIN && Math.abs(s.y1 - s.y0) >= DRAG_MIN) zoomTo(s.x0, s.y0, s.x1, s.y1);
+            else if (!s) hooks.onSeek?.(secAt(ev.clientX));
+        };
+    });
+    canvas.addEventListener("dblclick", e => {
+        const r = canvas.getBoundingClientRect();
+        if (e.clientY - r.top >= RULER_H && e.clientX - r.left >= KEYS_W) fit();
     });
     canvas.addEventListener("pointermove", e => {
         if (canvas.onpointermove) return;
@@ -298,7 +379,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             }
             request();
         },
-        zoom, fit, scrollBy,
+        zoom, zoomTo, fit, scrollBy,
         destroy() { resize.disconnect(); cancelAnimationFrame(raf); }
     };
 }

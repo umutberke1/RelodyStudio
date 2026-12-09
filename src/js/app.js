@@ -8,6 +8,7 @@ import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
 import * as settingsDialog from "./settingsDialog.js";
 import * as history from "./history.js";
 import * as help from "./help.js";
+import { computePeaks } from "./waveform.js";
 
 const api = window.studio;
 
@@ -709,7 +710,13 @@ function bindEvents() {
         e.preventDefault();
     });
     list.addEventListener("focus", () => {
-        if (state.activeIndex < 0 && visibleProjects().length) { state.activeIndex = 0; renderLibrary(); }
+        // Öğeleri yeniden çizme: fare basışı ile bırakışı arasında <li> değişirse ilk tıklama kaybolur.
+        const items = visibleProjects();
+        if (state.activeIndex < 0 && items.length) {
+            state.activeIndex = 0;
+            list.children[0]?.classList.add("is-active");
+            list.setAttribute("aria-activedescendant", `item-${items[0].id}`);
+        }
     });
 
     $("#main").addEventListener("change", e => {
@@ -801,6 +808,43 @@ async function start() {
     renderMain();
     help.maybeOnboard();
     api.ready();
+    setTimeout(warmUp, 300);
+}
+
+/**
+ * İlk şarkı açılışı soğuk başlangıç maliyeti öderdi (ses aygıtı, ses çözücü, media:// yolu).
+ * Açılıştan hemen sonra, kullanıcı bir şey seçmeden bu yolları küçük bir işle bir kez çalıştırır.
+ */
+async function warmUp() {
+    mixer.warmUp();
+    try {
+        // 1 sn'lik sessiz WAV'ı çözmek Chromium'un ses çözme hattını başlatır.
+        const rate = 8000, n = rate, bytes = new DataView(new ArrayBuffer(44 + n * 2));
+        const tag = (o, s) => [...s].forEach((c, i) => bytes.setUint8(o + i, c.charCodeAt(0)));
+        tag(0, "RIFF"); bytes.setUint32(4, 36 + n * 2, true); tag(8, "WAVEfmt ");
+        bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+        bytes.setUint32(24, rate, true); bytes.setUint32(28, rate * 2, true); bytes.setUint16(32, 2, true);
+        bytes.setUint16(34, 16, true); tag(36, "data"); bytes.setUint32(40, n * 2, true);
+        const wav = bytes.buffer.slice(0);
+        const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(bytes.buffer);
+        computePeaks(buffer, 64);
+        // <audio> öğesinin ilk oluşturulması da medya hattını başlatır; oynatıcı bunu ilk şarkıda öderdi.
+        const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+        const el = new Audio();
+        el.preload = "metadata";
+        await new Promise(done => {
+            el.addEventListener("loadedmetadata", done, { once: true });
+            el.addEventListener("error", done, { once: true });
+            setTimeout(done, 2000);
+            el.src = url;
+        });
+        el.removeAttribute("src");
+        el.load();
+        URL.revokeObjectURL(url);
+        // media:// işleyicisi, proje okuma ve dosya erişimi: ilk projenin başından 1 bayt.
+        const first = state.projects.find(p => p.source.available !== false);
+        if (first) await fetch(mediaUrl(first), { headers: { Range: "bytes=0-0" } }).then(r => r.arrayBuffer());
+    } catch { /* yalnızca ısınma; sonucu önemsiz */ }
 }
 
 start().catch(err => { reportError(err); api.ready(); });

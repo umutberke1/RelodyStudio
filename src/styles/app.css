@@ -242,7 +242,7 @@ mark { background: var(--accent-wash); color: var(--accent-strong); border-radiu
 .panel-note.is-warn { color: var(--stem-drums); }
 .alert {
     padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-md);
-    background: var(--danger-wash); color: var(--danger-text); border-left: 3px solid var(--danger);
+    background: var(--danger-wash); color: var(--danger-text);
     user-select: text;
 }
 
@@ -423,7 +423,7 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .zoom-group svg { width: 16px; height: 16px; }
 .midi-tracks .midi-tempo-hint { margin-left: auto; }
 .roll-wrap { position: relative; display: grid; border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--surface-0); }
-.roll { display: block; width: 100%; height: clamp(260px, 42vh, 460px); cursor: text; outline: none; }
+.roll { display: block; width: 100%; height: clamp(260px, 42vh, 460px); cursor: crosshair; outline: none; }
 .roll:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
 .roll-empty { position: absolute; inset: 0 0 12px; display: grid; place-items: center; color: var(--text-3); font-size: var(--fs-sm); pointer-events: none; }
 .roll-scroll { overflow-x: auto; overflow-y: hidden; height: 12px; border-top: 1px solid var(--line); }
@@ -602,7 +602,7 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 .settings-tab svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .settings-tab:hover { background: var(--surface-2); color: var(--text-1); }
-.settings-tab[aria-selected="true"] { background: var(--surface-2); color: var(--text-1); box-shadow: inset 2px 0 0 var(--accent); }
+.settings-tab[aria-selected="true"] { background: var(--surface-2); color: var(--text-1); }
 .settings-body { position: relative; overflow-y: auto; padding: var(--sp-5) var(--sp-6) var(--sp-6); }
 .settings-close { position: absolute; top: var(--sp-3); right: var(--sp-3); }
 .settings-close svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
@@ -619,7 +619,7 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .update-row .btn { flex: none; }
 
 .about-head { display: flex; align-items: center; gap: var(--sp-3); }
-.about-mark { width: 36px; height: 36px; fill: var(--accent); flex: none; }
+.about-mark { width: 48px; height: 48px; flex: none; }
 .about-name { margin: 0; font: 600 var(--fs-lg) var(--font-display); }
 .about-version { margin: 0; font: var(--fs-sm) var(--font-mono); color: var(--text-3); }
 
@@ -763,3 +763,4 @@ kbd {
     .main.enter *, .section-done, .drop-overlay, .drop-overlay-card { animation: none !important; }
     .dialog, .dialog::backdrop, .btn { transition: none; }
 }
+.midi-instrument select { max-width: 11rem; }

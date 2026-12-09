@@ -3,7 +3,7 @@ import { t, formatDuration, formatClock } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
-import { createPreview } from "./midiPreview.js";
+import { createPreview, INSTRUMENT_KEYS } from "./midiPreview.js";
 import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
 import * as history from "./history.js";
 
@@ -357,6 +357,12 @@ function resultView(project, data) {
             <div class="transport-time"><span class="now" data-midi="now">${formatClock(0)}</span><span>/</span><span>${formatDuration(data.duration)}</span></div>
             <label class="check midi-orig"><input type="checkbox" name="midi-original">
                 <span>${escapeHtml(t("midi.preview.original"))}</span></label>
+            <label class="bpm-field midi-instrument">
+                <span class="field-label">${escapeHtml(t("midi.instrument"))}</span>
+                <select name="midi-instrument">
+                    ${INSTRUMENT_KEYS.map(k => `<option value="${k}"${k === instrumentPref() ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("")}
+                </select>
+            </label>
             <span class="midi-readout" data-midi="readout" aria-live="off"></span>
             <label class="bpm-field" title="${escapeHtml(tempoHint)}">
                 <span class="field-label">BPM</span>
@@ -425,6 +431,11 @@ async function mountResult(el, project) {
     r.seek = seek;
 }
 
+function instrumentPref() {
+    const v = localStorage.getItem("midi.instrument");
+    return INSTRUMENT_KEYS.includes(v) ? v : "auto";
+}
+
 function setPlayingUi(playing) {
     const btn = res?.el.querySelector('[data-midi-action="toggle-play"]');
     if (!btn) return;
@@ -442,7 +453,8 @@ function startPreview() {
         tracks: r.data.tracks.map(tr => ({ key: tr.key, notes: tr.notes, enabled: r.enabled.has(tr.key) })),
         offset: r.position,
         original: r.originalWanted ? r.original : null,
-        duration: r.data.duration
+        duration: r.data.duration,
+        instrument: instrumentPref()
     });
     setPlayingUi(true);
     cancelAnimationFrame(r.raf);
@@ -592,6 +604,9 @@ export async function handleChange(e) {
         if (e.target.checked) res.enabled.add(key); else res.enabled.delete(key);
         res.roll.setVisible(key, e.target.checked);
         res.preview.setTrackEnabled(key, e.target.checked);
+    } else if (name === "midi-instrument" && res) {
+        localStorage.setItem("midi.instrument", e.target.value);
+        if (res.preview.playing) startPreview();
     } else if (name === "midi-original" && res) {
         res.originalWanted = e.target.checked;
         if (e.target.checked && !res.original) loadOriginal(project);

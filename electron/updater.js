@@ -70,6 +70,9 @@ function init({ onState, enabled }) {
     notify = onState;
     if (!app.isPackaged && !process.env.RELODY_UPDATE_FEED) { state.status = "disabled"; return; }
     const auto = () => { if (enabled()) check(); };
+    // Modülün yüklenmesi ana süreci yüzlerce ms kilitler (media:// istekleri de burada sunulur). Bunu
+    // kullanıcı bir şarkı açarken (15 sn sonra) değil, açılış ekranı görünürken yap.
+    setImmediate(() => { if (enabled()) try { load(); } catch { /* denetim sırasında yeniden denenir */ } });
     setTimeout(auto, CHECK_DELAY_MS).unref?.();
     timer = setInterval(auto, CHECK_INTERVAL_MS);
     timer.unref?.();

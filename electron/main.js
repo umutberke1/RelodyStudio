@@ -178,7 +178,12 @@ function registerIpc(getWindow, onRendererReady) {
     // Kaynağın temposu: 22 050 Hz tek kanal örnekler (arayüz çözer). Sonuç projeye kaydedilir.
     handle("analysis:tempo", async (id, samples) => {
         if (!(samples instanceof Float32Array) || samples.length > 22050 * 3600) throw new Error("Invalid audio");
-        const tempo = require("./engine/tempo").detectTempo(samples, 22050);
+        const tempo = await new Promise((resolve, reject) => {
+            const { Worker } = require("worker_threads");
+            const w = new Worker(path.join(__dirname, "engine", "tempoWorker.js"), { workerData: { samples, sampleRate: 22050 } });
+            w.once("message", resolve);
+            w.once("error", reject);
+        });
         return library.updateMeta(id, { tempo: tempo || { bpm: null } });
     });
 

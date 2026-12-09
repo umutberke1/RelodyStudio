@@ -137,6 +137,11 @@ function view(project) {
 
 const audioCtx = () => (ctx ??= new AudioContext({ latencyHint: "playback" }));
 
+/** Açılışta boşta bir kez çağrılır: ses aygıtı başlatma maliyeti ilk şarkının açılışına binmesin. */
+export function warmUp() {
+    try { audioCtx(); } catch { /* ses aygıtı yoksa mikser açılırken zaten hata verir */ }
+}
+
 async function load(project) {
     const ac = audioCtx();
     const st = project.stems;
