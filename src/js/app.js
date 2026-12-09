@@ -82,7 +82,6 @@ function buildTree(projects) {
     const byName = sortCmp();
     const finish = node => {
         let kids = [...node.children.values()];
-        // Boş ve tek çocuklu ara klasörleri birleştir: "C:\Users\Ad\Music" tek satır olur.
         kids = kids.map(k => {
             while (!k.items.length && k.children.size === 1) {
                 const only = [...k.children.values()][0];
