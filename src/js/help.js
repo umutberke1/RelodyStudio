@@ -1,12 +1,12 @@
 // Kısayollar ve yardım penceresi; ilk açılışta bir kez gösterilen "başlamadan önce" penceresi.
 import { t } from "./i18n.js";
 import { escapeHtml } from "./ui.js";
-import { combos } from "./shortcuts.js";
+import { combos, pretty } from "./shortcuts.js";
 
 let host = null;
 
 const keys = combo => combo.split(" / ").map(alt =>
-    alt.split(/(?<=.)\+/).map(k => `<kbd>${escapeHtml(k)}</kbd>`).join('<span class="kbd-plus">+</span>')
+    alt.split(/(?<=.)\+/).map(k => `<kbd>${escapeHtml(pretty(k))}</kbd>`).join('<span class="kbd-plus">+</span>')
 ).join('<span class="kbd-or"> / </span>');
 
 // Tuş adları iki dilde aynı; yalnızca açıklamalar çevrilir.
@@ -24,17 +24,17 @@ const label = combo => {
 const GROUPS = [
     ["help.group.general", [
         ["@add", "help.add"], ["@search", "help.search"], ["@undo", "help.undo"], ["@redo", "help.redo"],
-        ["@rename", "help.rename"], ["@remove", "help.remove"], ["@settings", "help.settings"], ["@help", "help.help"]
+        ["@rename", "help.rename"], ["@remove", "help.remove"], ["@settings", "help.settings"], ["@help", "help.help"], ["@reveal", "shortcuts.reveal"]
     ]],
-    ["help.group.library", [["↑ / ↓", "help.libraryMove"], ["Enter", "help.libraryOpen"], ["Ctrl+F ↓", "help.libraryFromSearch"]]],
+    ["help.group.library", [["↑ / ↓", "help.libraryMove"], ["Enter", "help.libraryOpen"], ["Ctrl+F ↓", "help.libraryFromSearch"], ["@prevProject / @nextProject", "shortcuts.nextProject"], ["@goSource / @goStems / @goMidi", "shortcuts.goStems"]]],
     ["help.group.playback", [
-        ["@play", "help.play"], ["← / →", "help.seek"], ["Shift+← / Shift+→", "help.seekFar"], ["Home / End", "help.startEnd"]
+        ["@play", "help.play"], ["@playRegion", "shortcuts.playRegion"], ["← / →", "help.seek"], ["@seekBack / @seekForward", "help.seek"], ["@seekStart", "shortcuts.seekStart"], ["Shift+← / Shift+→", "help.seekFar"], ["Home / End", "help.startEnd"]
     ]],
     ["help.group.region", [
         ["@regionStart / @regionEnd", "help.regionEdges"], ["Esc", "help.regionClear"], ["Alt", "help.snapBypass"],
         ["↑ / ↓", "help.fieldNudge"], ["Shift+↑ / Shift+↓", "help.fieldBeat"], ["Alt+↑ / Alt+↓", "help.fieldFine"]
     ]],
-    ["help.group.view", [["Ctrl+Wheel", "help.zoomWheel"], ["Shift+Wheel", "help.scrollWheel"], ["+ / −", "help.zoomKeys"], ["0", "help.zoomFit"]]],
+    ["help.group.view", [["Ctrl+Wheel", "help.zoomWheel"], ["Shift+Wheel", "help.scrollWheel"], ["@zoomIn / @zoomOut", "help.zoomKeys"], ["@zoomFit", "help.zoomFit"]]],
     ["help.group.mixer", [["Alt+Click", "help.soloOnly"], ["Double-click", "help.faderReset"]]]
 ];
 

@@ -19,6 +19,13 @@ const toolButton = (attr, key, icon, extra = "") => {
     return `<button class="btn btn-ghost btn-icon btn-tool" type="button" ${attr} title="${label}" aria-label="${label}"${extra}>${icon}</button>`;
 };
 
+const VOLUME_KEY = "player.volume";   // 0–100 arası tam sayı, oturumlar arası hatırlanır
+const readVolume = () => {
+    const raw = localStorage.getItem(VOLUME_KEY);
+    const v = raw === null ? 100 : Number(raw);
+    return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 100;
+};
+
 /** Oynatıcının HTML'i; createSourcePlayer bu yapıya bağlanır. */
 export function playerMarkup(p) {
     return `
@@ -38,6 +45,10 @@ export function playerMarkup(p) {
             <div class="player-time"><span class="now">${formatClock(0)}</span><span class="total">${formatDuration(p.durationSec)}</span></div>
             <div class="player-tools">
                 <div class="region-bar"></div>
+                <label class="player-volume" title="${escapeHtml(t("player.volume"))}">
+                    <span class="visually-hidden">${escapeHtml(t("player.volume"))}</span>${ICONS.volume}
+                    <input type="range" min="0" max="100" step="1" value="${readVolume()}" aria-valuetext="${readVolume()}%">
+                </label>
                 <div class="view-tools" role="toolbar" aria-label="${escapeHtml(t("zoom.toolbar"))}">
                     <span class="tempo-chip" hidden></span>
                     ${toolButton('data-tool="snap"', "snap.label", ICON_MAGNET, ' aria-pressed="false"')}
@@ -69,6 +80,15 @@ export function createSourcePlayer(root, project, host) {
     const scroll = $(".wave-scroll"), thumb = $(".wave-thumb");
     const tempoChip = $(".tempo-chip"), snapBtn = $('[data-tool="snap"]');
     const colors = host.colors();
+
+    const volumeInput = $(".player-volume input");
+    audio.volume = readVolume() / 100;
+    volumeInput.addEventListener("input", () => {
+        const v = Number(volumeInput.value);
+        audio.volume = v / 100;
+        volumeInput.setAttribute("aria-valuetext", `${v}%`);
+        localStorage.setItem(VOLUME_KEY, String(v));
+    });
 
     const player = {
         id: project.id, audio, alive: true, raf: 0,
@@ -194,6 +214,7 @@ export function createSourcePlayer(root, project, host) {
         const p = progress();
         return p >= player.view.from && p <= player.view.to ? p : (player.view.from + player.view.to) / 2;
     };
+    player.seekBy = sec => seekTo(audio.currentTime + sec);
     player.zoomIn = () => zoomAround(ZOOM_STEP, anchor());
     player.zoomOut = () => zoomAround(1 / ZOOM_STEP, anchor());
     player.zoomFit = () => setView(0, 1);

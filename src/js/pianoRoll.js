@@ -123,6 +123,19 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     }
 
     /** Zamanda yakınlaştırır; odak saniyesi yerinde kalır. Uzaklaşırken perde aralığı da açılır. */
+    /** Seçilen pencere kadar uzaklaşır: şu anki görünüm dikdörtgenin içine sığar. */
+    function zoomOutTo(x0, y0, x1, y1) {
+        const rx = Math.min(x0, x1), rw = Math.abs(x1 - x0);
+        const ry = Math.min(y0, y1), rh = Math.abs(y1 - y0);
+        const laneH = height() - RULER_H;
+        const prevPps = pps, span = hi - lo, hi0 = hi;
+        pps = clamp(prevPps * rw / laneW(), minPps(), MAX_PPS);
+        scroll = clamp(scroll - (rx - KEYS_W) / pps, 0, maxScroll());
+        const nextSpan = span * laneH / Math.max(1, rh);
+        const nHi = hi0 + (ry - RULER_H) * nextSpan / laneH;
+        setPitch(nHi - nextSpan, nextSpan);
+        changed();
+    }
     function zoom(factor, anchorSec = scroll + visibleSec() / 2, anchorPitch = (lo + hi) / 2) {
         const prev = pps;
         const anchorX = (anchorSec - scroll) * pps;
@@ -288,7 +301,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             ctx.globalAlpha = 1;
             ctx.strokeStyle = c;
             ctx.lineWidth = 1;
-            ctx.setLineDash(rect.kind === "zoom" ? [] : [4, 3]);
+            ctx.setLineDash(rect.kind === "zoom" && !rect.out ? [] : [4, 3]);
             ctx.strokeRect(x0 + 0.5, y0 + 0.5, w, h);
             ctx.setLineDash([]);
         }
@@ -491,13 +504,13 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         });
     }
 
-    function startRect(e, kind, x0, y0) {
+    function startRect(e, kind, x0, y0, rightBtn = false) {
         const additive = e.shiftKey || e.ctrlKey;
         drag(e, {
             move: ev => {
                 const [x, y] = local(ev);
                 if (!rect && Math.hypot(x - x0, y - y0) < DRAG_MIN) return;
-                rect = { kind, x0, y0, x1: clamp(x, KEYS_W, width()), y1: clamp(y, RULER_H, height()) };
+                rect = { kind, out: kind === "zoom" && ev.shiftKey, x0, y0, x1: clamp(x, KEYS_W, width()), y1: clamp(y, RULER_H, height()) };
                 request();
             },
             cancel: () => { rect = null; },
@@ -505,13 +518,14 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 const r = rect;
                 rect = null;
                 if (!r) {
+                    if (rightBtn) { request(); return; }
                     if (kind === "select" && !additive) clearSelection();
                     hooks.onSeek?.(secAt(local(ev)[0]));
                     request();
                     return;
                 }
                 if (kind === "zoom") {
-                    if (Math.abs(r.x1 - r.x0) >= DRAG_MIN && Math.abs(r.y1 - r.y0) >= DRAG_MIN) zoomTo(r.x0, r.y0, r.x1, r.y1);
+                    if (Math.abs(r.x1 - r.x0) >= DRAG_MIN && Math.abs(r.y1 - r.y0) >= DRAG_MIN) (ev.shiftKey ? zoomOutTo : zoomTo)(r.x0, r.y0, r.x1, r.y1);
                     else request();
                     return;
                 }
@@ -577,9 +591,14 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     canvas.addEventListener("contextmenu", e => e.preventDefault());
     canvas.addEventListener("pointerdown", e => {
         canvas.focus({ preventScroll: true });
-        if (e.button === 2 || e.button === 1) { startPan(e); return; }
-        if (e.button !== 0) return;
+        if (e.button === 1) { startPan(e); return; }
+        if (e.button !== 0 && e.button !== 2) return;
         const [x0, y0] = local(e);
+        // Sağ tuş: sürükleyerek yakınlaştırma penceresi (Shift basılıysa uzaklaştırma).
+        if (e.button === 2) {
+            if (y0 >= RULER_H && x0 >= KEYS_W) startRect(e, "zoom", x0, y0, true);
+            return;
+        }
         // Cetvelde ve klavye şeridinde sürükleme konumu ayarlar.
         if (y0 < RULER_H || x0 < KEYS_W) {
             hooks.onSeek?.(secAt(x0));

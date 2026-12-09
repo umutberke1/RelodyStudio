@@ -20,6 +20,8 @@ const MONO_KEYS =new Set(["vocals", "bass"]);
 const RANGES = { vocals: [75, 1100], bass: [30, 600] };
 // Ayrılmış stem'deki sızıntıyı ayıklayan enerji kapısı ve kaynak başına eşik sıkılaştırması.
 const GATES = { vocals: { db: -22, minAmp: 0.4 }, bass: { db: -30, minAmp: 0.28 } };
+// Diğer stem'ler için yalnızca sessiz bölüm kapısı: duyulmayan sızıntı nota üretmesin, kısık çalınan parça kalsın.
+const QUIET_GATE = { db: -45, minAmp: 0 };
 const STRICTER = { vocals: 0.08 };
 const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8];   // kapalı, 1/8, 1/16, 1/32 (vuruş cinsinden)
 
@@ -39,7 +41,7 @@ function sourceOptions(key, settings) {
         frameThresh: 0.4 - 0.2 * s + (STRICTER[key] || 0) / 2,   // %50 → 0,3
         minNoteMs: key === "vocals" ? Math.max(minNoteMs, 60) : minNoteMs, minFreq, maxFreq,
         // Tam şarkıda kapı yok: orada her ses kasıtlı.
-        gate: GATES[key] || null,
+        gate: key === "mix" ? null : GATES[key] || QUIET_GATE,
         mono: settings?.mono !== false && MONO_KEYS.has(key),
         cleanHarmonics: settings?.cleanHarmonics !== false
     };

@@ -26,7 +26,8 @@ export const ICONS = {
     grid: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3v10M6.5 3v10M10.5 3v10M14 3v10"/><rect x="3.5" y="5" width="3" height="2" rx=".5"/><rect x="7.5" y="9" width="3" height="2" rx=".5"/></svg>',
     follow: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M3 5l-1.5 3L3 11M13 5l1.5 3L13 11"/></svg>',
     reveal: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.5h4.9A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.5 8.5 8 7l1.5 1.5"/></svg>',
-    chevron: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>'
+    chevron: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>',
+    volume: '<svg viewBox="0 0 16 16" aria-hidden="true" class="volume-icon"><path d="M2.5 6h2.5L8 3.5v9L5 10H2.5z"/><path d="M10.5 6a3 3 0 0 1 0 4M12.3 4.2a5.5 5.5 0 0 1 0 7.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
 };
 
 /* ---------------- Bildirimler ---------------- */

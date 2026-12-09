@@ -14,8 +14,25 @@ export const ACTIONS = [
     { id: "help", combo: "F1", label: "help.help", typing: true },
     { id: "play", combo: "Space", label: "shortcuts.play" },
     { id: "regionStart", combo: "I", label: "shortcuts.regionStart" },
-    { id: "regionEnd", combo: "O", label: "shortcuts.regionEnd" }
+    { id: "regionEnd", combo: "O", label: "shortcuts.regionEnd" },
+    { id: "playRegion", combo: "Shift+Space", label: "shortcuts.playRegion" },
+    { id: "seekBack", combo: "J", label: "shortcuts.seekBack" },
+    { id: "seekForward", combo: "L", label: "shortcuts.seekForward" },
+    { id: "seekStart", combo: "Ctrl+Home", label: "shortcuts.seekStart" },
+    { id: "zoomIn", combo: "+", label: "shortcuts.zoomIn" },
+    { id: "zoomOut", combo: "-", label: "shortcuts.zoomOut" },
+    { id: "zoomFit", combo: "0", label: "shortcuts.zoomFit" },
+    { id: "prevProject", combo: "Alt+ArrowUp", label: "shortcuts.prevProject" },
+    { id: "nextProject", combo: "Alt+ArrowDown", label: "shortcuts.nextProject" },
+    { id: "goSource", combo: "Alt+1", label: "shortcuts.goSource" },
+    { id: "goStems", combo: "Alt+2", label: "shortcuts.goStems" },
+    { id: "goMidi", combo: "Alt+3", label: "shortcuts.goMidi" },
+    { id: "reveal", combo: "Ctrl+E", label: "shortcuts.reveal" }
 ];
+
+const PRETTY = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" };
+/** Tuş adını ekranda gösterilecek biçime çevirir (ok tuşları simge olur). */
+export const pretty = k => PRETTY[k] ?? k;
 export const ACTION_IDS = ACTIONS.map(a => a.id);
 
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph"]);
@@ -57,7 +74,7 @@ export const label = (id, custom) => combos(custom)[id];
 
 /* ---------------- Ayarlar bölümü ---------------- */
 
-const kbd = combo => combo.split(/(?<=.)\+/).map(k => `<kbd>${escapeHtml(k)}</kbd>`).join('<span class="kbd-plus">+</span>');
+const kbd = combo => combo.split(/(?<=.)\+/).map(k => `<kbd>${escapeHtml(pretty(k))}</kbd>`).join('<span class="kbd-plus">+</span>');
 
 let host = null;      // { settings(), saveSettings(patch) }
 let capturing = null; // yakalanan eylem kimliği
@@ -74,7 +91,7 @@ export function render() {
         const busy = capturing === a.id;
         return `<li class="shortcut-row">
             <span class="shortcut-name">${escapeHtml(t(a.label))}</span>
-            <button type="button" class="btn shortcut-key${busy ? " is-capturing" : ""}" data-shortcut="${a.id}" aria-label="${escapeHtml(t(a.label))}: ${escapeHtml(busy ? t("shortcuts.press") : map[a.id])}">${busy ? escapeHtml(t("shortcuts.press")) : kbd(map[a.id])}</button>
+            <button type="button" class="btn shortcut-key${busy ? " is-capturing" : ""}" data-shortcut="${a.id}" aria-label="${escapeHtml(t(a.label))}: ${escapeHtml(busy ? t("shortcuts.press") : map[a.id].split(/(?<=.)\+/).map(pretty).join("+"))}">${busy ? escapeHtml(t("shortcuts.press")) : kbd(map[a.id])}</button>
             <button type="button" class="btn btn-ghost shortcut-reset" data-shortcut-reset="${a.id}"${changed ? "" : " hidden"}>${escapeHtml(t("shortcuts.reset"))}</button>
         </li>`;
     }).join("");
