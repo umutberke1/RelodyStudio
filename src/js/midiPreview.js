@@ -1,7 +1,8 @@
 // MIDI önizleme: notalar Web Audio ile basit bir sentezle çalınır, istenirse orijinal ses altta.
 // Notalar ileriye dönük küçük bir pencerede zamanlanır; binlerce osilatör baştan kurulmaz.
 
-const LOOKAHEAD = 0.3;
+// Ana iş parçacığı kısa süre meşgul kalsa da (çizim, çöp toplama) notalar zamanında kurulsun diye geniş pencere.
+const LOOKAHEAD = 0.6;
 const TICK_MS = 60;
 // İz başına tını: bas alçak geçiren testere, vokal sinüs, diğerleri üçgen.
 const TIMBRE = {
@@ -31,7 +32,7 @@ export function createPreview({ onEnded } = {}) {
     let ctx = null;
     let run = null;   // { bus, startAt, offset, timer, tracks, origin }
 
-    const ensure = () => (ctx ||= new AudioContext({ latencyHint: "interactive" }));
+    const ensure = () => (ctx ||= new AudioContext({ latencyHint: "playback" }));
 
     function schedule() {
         if (!run) return;
@@ -44,8 +45,11 @@ export function createPreview({ onEnded } = {}) {
                 const t0 = run.startAt + (n[1] - run.offset);
                 if (t0 > until) break;
                 tr.i++;
-                if (t0 < now - 0.02) continue;   // geç kalmış nota: atla
-                voice(tr, n, Math.max(t0, now), run.startAt + (n[2] - run.offset));
+                const t1 = run.startAt + (n[2] - run.offset);
+                // Geç kalan ya da oynatma konumundan önce başlamış nota: hâlâ sürüyorsa kalan kısmı çalınır.
+                const at = Math.max(t0, now, run.startAt);
+                if (t1 - at < 0.05) continue;
+                voice(tr, n, at, t1);
             }
         }
         if (run.duration && now - run.startAt + run.offset >= run.duration) {
@@ -156,9 +160,10 @@ export function createPreview({ onEnded } = {}) {
                 input = f;
             }
             gain.connect(midiBus);
-            // İlk çalınacak nota: başlangıcı oynatma konumundan sonra olan.
+            // İlk çalınacak nota: oynatma konumunda hâlâ süren ilk nota (duraklatıp devam edince
+            // uzun nota susmasın). Notalar başlangıca göre sıralı; bitmiş olanlar schedule'da atlanır.
             let i = 0;
-            while (i < t.notes.length && t.notes[i][1] < offset) i++;
+            while (i < t.notes.length && t.notes[i][1] < offset - 30) i++;
             return { key: t.key, notes: t.notes, i, gain, input, inst };
         });
         const origins = [];
@@ -192,7 +197,8 @@ export function createPreview({ onEnded } = {}) {
     return {
         play, stop,
         get playing() { return Boolean(run); },
-        time: () => (run ? Math.max(run.offset, run.offset + ctx.currentTime - run.startAt) : null),
+        // Çıkış gecikmesi düşülür: oynatma çizgisi duyulan sesle aynı yerde kalsın.
+        time: () => (run ? Math.max(run.offset, run.offset + ctx.currentTime - run.startAt - (ctx.outputLatency || ctx.baseLatency || 0)) : null),
         setTrackEnabled(key, on) {
             const tr = run?.tracks.find(t => t.key === key);
             if (tr) tr.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.01);

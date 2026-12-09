@@ -115,6 +115,52 @@ test("monophonic ve hayalet armonik temizliği", () => {
     assert.deepEqual(clean.map(n => n.pitch), [48, 52]);
 });
 
+test("joinHeldNotes: zayıf ataklı kuyruk birleşir, güçlü yeniden vuruş ayrı kalır", () => {
+    const n = 80, p = 39;   // MIDI 60
+    const frames = new Float32Array(n * bp.N_PITCH), onsets = new Float32Array(n * bp.N_PITCH);
+    const set = (a, b, v) => { for (let t = a; t < b; t++) frames[t * bp.N_PITCH + p] = v; };
+    // Nota sönerken kısa süre eşik altına iniyor, sonra zayıf bir atakla aynı seviyede sürüyor.
+    set(0, 20, 0.5); set(20, 22, 0.25); set(22, 30, 0.4);
+    onsets[22 * bp.N_PITCH + p] = 0.55;
+    // Gerçek yeniden vuruş: güçlü atak, enerji yükseliyor.
+    set(30, 32, 0.25); set(32, 50, 0.8);
+    onsets[32 * bp.N_PITCH + p] = 0.95;
+    // Orta güçte atak ama enerji belirgin yükseliyor: tekrarlanan nota, ayrı kalır.
+    set(50, 52, 0.4); set(52, 70, 0.75);
+    onsets[52 * bp.N_PITCH + p] = 0.7;
+    const out = bp.joinHeldNotes([
+        { pitch: 60, start: 0, end: 20, amp: 0.5 },
+        { pitch: 60, start: 22, end: 30, amp: 0.4 },
+        { pitch: 60, start: 32, end: 50, amp: 0.8 },
+        { pitch: 60, start: 52, end: 70, amp: 0.75 }
+    ], frames, onsets, n, { restrike: 0.6 });
+    assert.deepEqual(out.map(x => [x.start, x.end]), [[0, 30], [32, 50], [52, 70]]);
+});
+
+test("mergeBlips: vibrato tepesi ve kayarak giriş tek notaya katılır", () => {
+    const out = bp.mergeBlips([
+        { pitch: 55, start: 0, end: 10, amp: 0.6 },
+        { pitch: 56, start: 10, end: 20, amp: 0.5 },   // A-B-A: vibrato tepesi
+        { pitch: 55, start: 20, end: 80, amp: 0.7 },
+        { pitch: 61, start: 100, end: 108, amp: 0.5 }, // sessizlikten sonra kayarak giriş
+        { pitch: 62, start: 108, end: 160, amp: 0.8 },
+        { pitch: 64, start: 160, end: 170, amp: 0.7 }  // gerçek kısa nota: komşu değil, kalır
+    ]);
+    assert.deepEqual(out.map(x => [x.pitch, x.start, x.end]), [[55, 0, 80], [62, 100, 160], [64, 160, 170]]);
+});
+
+test("dropTailFragments: aynı perdenin ardından gelen kısa zayıf parça atılır, güçlü ve yalnız notalar kalır", () => {
+    const out = bp.dropTailFragments([
+        { pitch: 57, start: 0, end: 40, amp: 0.7 },
+        { pitch: 57, start: 50, end: 59, amp: 0.33 },   // kuyruk parçası: atılır
+        { pitch: 57, start: 70, end: 90, amp: 0.8 },    // zayıf değil: kalır
+        { pitch: 76, start: 200, end: 208, amp: 0.35 }, // öncesinde aynı perde yok: kalır
+        { pitch: 52, start: 0, end: 30, amp: 0.6 },
+        { pitch: 52, start: 200, end: 210, amp: 0.34 }  // önceki nota çok uzakta: kalır
+    ], { minAmp: 0.45 });
+    assert.deepEqual(out.map(x => [x.pitch, x.start]), [[57, 0], [57, 70], [76, 200], [52, 0], [52, 200]]);
+});
+
 test("transcribe: gerçek modelle sentetik melodi doğru perde ve zamanlamayla çıkar", async () => {
     const SR = bp.SR;
     const melody = [60, 62, 64, 65, 67, 69, 71, 72, 48];

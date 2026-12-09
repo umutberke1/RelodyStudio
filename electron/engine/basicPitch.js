@@ -131,7 +131,7 @@ function constrain(arr, n, minFreq, maxFreq) {
  */
 function decodeNotes(framesIn, onsetsIn, n, {
     onsetThresh = 0.5, frameThresh = 0.3, minNoteLen = 11, minFreq = null, maxFreq = null,
-    inferOnsets = true, melodia = true, energyTol = 11
+    inferOnsets = true, melodia = true, energyTol = 11, melodiaMinAmp = 0
 } = {}) {
     const frames = Float32Array.from(framesIn);
     const onsets0 = Float32Array.from(onsetsIn);
@@ -209,6 +209,8 @@ function decodeNotes(framesIn, onsetsIn, n, {
             }
             const tStart = i + 1 + k;
             if (tEnd - tStart <= minNoteLen) continue;
+            // Başlangıcı olmayan bu notalar çoğunlukla sönen notanın kuyruğu ya da armoniktir; yalnızca güçlüler kalır.
+            if (mean(p, tStart, tEnd) < melodiaMinAmp) continue;
             notes.push({ pitch: p + MIDI_OFFSET, start: tStart, end: tEnd, amp: mean(p, tStart, tEnd) });
         }
     }
@@ -216,10 +218,25 @@ function decodeNotes(framesIn, onsetsIn, n, {
 }
 
 /**
- * Vuruşların böldüğü uzun notaları birleştirir: aynı perde, boşluk ≤ maxGap kare,
- * boşlukta nota olasılığı eşik üstünde ve ikinci notada güçlü yeni atak yok.
+ * Vuruşların böldüğü uzun notaları birleştirir: aynı perde, boşluk ≤ maxGap kare ve ikinci notada
+ * güçlü yeni atak yok. Boşlukta nota olasılığı eşik üstündeyse birleşir; eşiğin biraz altına
+ * düşen kısa boşlukta da (≤ shortGap kare) ikinci parçada enerji yükselmiyorsa birleşir: bu, sönen
+ * notanın kuyruğunun ayrı nota sanılmasıdır ve önizlemede notayı "takılıyormuş" gibi yeniden vurdurur.
  */
-function joinHeldNotes(notes, frames, onsets, { maxGap = 7, frameThresh = 0.3, strongOnset = 0.85 } = {}) {
+function joinHeldNotes(notes, frames, onsets, n = Infinity, { maxGap = 7, shortGap = 4, frameThresh = 0.3, strongOnset = 0.85, restrike = 0.6 } = {}) {
+    // Başlangıç karesinin ±1 komşuluğundaki en güçlü atak (tepe bir kare kaymış olabilir).
+    const onsetAt = (t, p) => {
+        let m = 0;
+        for (let k = Math.max(0, t - 1); k <= Math.min(n - 1, t + 1); k++) m = Math.max(m, onsets[k * N_PITCH + p] || 0);
+        return m;
+    };
+    const meanFrames = (p, a, b) => {
+        a = Math.max(0, a); b = Math.min(n, b);
+        if (b <= a) return 0;
+        let s = 0;
+        for (let t = a; t < b; t++) s += frames[t * N_PITCH + p];
+        return s / (b - a);
+    };
     const byPitch = new Map();
     for (const nt of notes) {
         if (!byPitch.has(nt.pitch)) byPitch.set(nt.pitch, []);
@@ -233,11 +250,14 @@ function joinHeldNotes(notes, frames, onsets, { maxGap = 7, frameThresh = 0.3, s
         for (let i = 1; i < list.length; i++) {
             const nx = list[i];
             const gap = nx.start - cur.end;
-            let join = gap <= maxGap && onsets[nx.start * N_PITCH + p] < strongOnset;
-            if (join && gap > 0) {
-                let s = 0;
-                for (let t = cur.end; t < nx.start; t++) s += frames[t * N_PITCH + p];
-                join = s / gap > frameThresh;
+            const on = onsetAt(nx.start, p);
+            let join = gap <= maxGap && on < strongOnset;
+            // Orta güçte atak + enerji artışı: aynı tuşa yeniden basılmış (tekrarlanan pes notalar, tremolo).
+            if (join && on >= restrike && meanFrames(p, nx.start, nx.start + 4) >= 1.15 * meanFrames(p, nx.start - 4, nx.start)) join = false;
+            if (join && gap > 0 && !(meanFrames(p, cur.end, nx.start) > frameThresh)) {
+                // Eşik altına düşen kısa boşluk: ikinci parça öncekinin kuyruğundan güçlü değilse aynı nota.
+                const rises = meanFrames(p, nx.start, nx.start + 4) > 1.15 * meanFrames(p, cur.end - 4, cur.end);
+                join = gap <= shortGap && !rises;
             }
             if (join) {
                 const la = cur.end - cur.start, lb = nx.end - nx.start;
@@ -251,6 +271,15 @@ function joinHeldNotes(notes, frames, onsets, { maxGap = 7, frameThresh = 0.3, s
         out.push(cur);
     }
     return out;
+}
+
+/**
+ * Aynı perdedeki bir notanın hemen ardından gelen kısa ve zayıf parça, çoğunlukla sönen notanın
+ * yankısı/kuyruğudur; önizlemede aynı tuş kesik kesik tekrar basılıyormuş gibi duyulur. Atılır.
+ */
+function dropTailFragments(notes, { maxLen = 20, maxGap = 40, minAmp = 0.45 } = {}) {
+    return notes.filter(nt => !(nt.end - nt.start <= maxLen && nt.amp < minAmp
+        && notes.some(o => o !== nt && o.pitch === nt.pitch && o.end <= nt.start + 1 && nt.start - o.end <= maxGap)));
 }
 
 /**
@@ -324,6 +353,36 @@ function gateNotes(notes, audio, { db = -30, minAmp = 0.3 } = {}) {
         for (let b = b0; b < b1; b++) sum += rms[b];
         return sum / (b1 - b0) >= floor;
     });
+}
+
+/**
+ * Tek sesli izlemede kalan kısa perde kaçamaklarını temizler (vibrato tepesi, kayma artığı):
+ * - A-B-A: iki yanı aynı perdede bitişik, kısa ve en çok 2 yarım ses uzak B → tek A notası.
+ * - Sessizlikten sonra kısa, 1 yarım ses uzak giriş (kayarak başlama) → sonraki notanın başı.
+ * Bitişik sayılma: boşluk ≤ touch kare. notes başlangıca göre sıralı olmalı.
+ */
+function mergeBlips(notes, { blipLen = 13, touch = 2 } = {}) {
+    const out = notes.map(nt => ({ ...nt }));
+    const len = nt => nt.end - nt.start;
+    const weight = (a, b) => (a.amp * len(a) + b.amp * len(b)) / (len(a) + len(b));
+    for (let i = 1; i < out.length - 1; i++) {
+        const a = out[i - 1], b = out[i], c = out[i + 1];
+        if (len(b) > blipLen || a.pitch !== c.pitch || Math.abs(b.pitch - a.pitch) > 2) continue;
+        if (b.start - a.end > touch || c.start - b.end > touch) continue;
+        const amp = (a.amp * len(a) + b.amp * len(b) + c.amp * len(c)) / (c.end - a.start);
+        Object.assign(a, { end: c.end, amp });
+        out.splice(i, 2);
+        i--;
+    }
+    for (let i = 0; i < out.length - 1; i++) {
+        const b = out[i], c = out[i + 1], prev = out[i - 1];
+        const afterSilence = !prev || b.start - prev.end > touch;
+        if (!afterSilence || len(b) > blipLen || len(c) < 2 * len(b) || Math.abs(b.pitch - c.pitch) !== 1 || c.start - b.end > touch) continue;
+        Object.assign(c, { start: b.start, amp: weight(b, c) });
+        out.splice(i, 1);
+        i--;
+    }
+    return out;
 }
 
 /** Tepeyi 0,85'e getirir; neredeyse sessizse null döner. */
@@ -547,11 +606,12 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
     const frameThresh = opts.frameThresh ?? 0.3, onsetThresh = opts.onsetThresh ?? 0.5;
     let notes;
     if (f0) {
-        notes = trackMono(frames, onsets, f0, n, { frameThresh, onsetThresh, minNoteLen });
+        notes = mergeBlips(trackMono(frames, onsets, f0, n, { frameThresh, onsetThresh, minNoteLen }));
         if (opts.gate) notes = gateNotes(notes, input, opts.gate);
     } else {
-        notes = decodeNotes(frames, onsets, n, { onsetThresh, frameThresh, minNoteLen, minFreq, maxFreq });
-        notes = joinHeldNotes(notes, frames, onsets, { frameThresh });
+        notes = decodeNotes(frames, onsets, n, { onsetThresh, frameThresh, minNoteLen, minFreq, maxFreq, melodiaMinAmp: frameThresh + 0.2 });
+        notes = joinHeldNotes(notes, frames, onsets, n, { frameThresh, restrike: onsetThresh + 0.1 });
+        notes = dropTailFragments(notes, { minAmp: frameThresh + 0.15 });
         if (opts.cleanHarmonics !== false) notes = removeGhostHarmonics(notes);
         if (opts.gate) notes = gateNotes(notes, input, opts.gate);
     }
@@ -559,13 +619,22 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
     // Kapalıysa tüm notalar sabit şiddette (kullanıcı sonradan düzenler).
     const vel = opts.velocityFromLevel === false ? notes.map(() => FIXED_VELOCITY) : velocities(notes, input);
     const frameSec = HOP / SR;
-    return notes.map((nt, i) => {
+    const out = notes.map((nt, i) => {
         const start = Math.max(0, frameTime(nt.start) + onsetOffset(onsets, n, nt.start, nt.pitch - MIDI_OFFSET) * frameSec);
         return [nt.pitch, +start.toFixed(4), +frameTime(nt.end).toFixed(4), vel[i]];
     });
+    // Kare altı başlangıç düzeltmesi aynı perdedeki bir önceki notanın sonuna taşabilir; üst üste binen
+    // aynı perde önizlemede iki kez çalar, bu yüzden önceki nota sonrakinin başında biter.
+    const lastOf = new Map();
+    for (const nt of out) {
+        const prev = lastOf.get(nt[0]);
+        if (prev && prev[2] > nt[1]) prev[2] = nt[1];
+        lastOf.set(nt[0], nt);
+    }
+    return out.filter(nt => nt[2] > nt[1]);
 }
 
 module.exports = {
-    SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, monophonic,
-    removeGhostHarmonics, gateNotes, normalize, trackMono, onsetOffset, velocities, transcribe
+    SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, dropTailFragments, monophonic,
+    removeGhostHarmonics, gateNotes, normalize, trackMono, mergeBlips, onsetOffset, velocities, transcribe
 };
