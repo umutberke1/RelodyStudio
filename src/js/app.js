@@ -137,7 +137,7 @@ function itemBadges(p) {
     }
     if (!p.stems && !p.midi) return "";
     return `<span class="item-badges">
-        ${p.stems ? `<span class="item-tag" data-kind="stems" title="${escapeHtml(t("library.stems"))}">${escapeHtml(t("tag.stems"))}</span>` : ""}
+        ${p.stems ? `<span class="item-tag" data-kind="stems"${p.stems.missing?.length ? ` data-missing title="${escapeHtml(t("library.stemsMissing"))}"` : ` title="${escapeHtml(t("library.stems"))}"`}>${escapeHtml(t("tag.stems"))}</span>` : ""}
         ${p.midi ? `<span class="item-tag" data-kind="midi"${p.midi.available === false ? ` data-missing title="${escapeHtml(t("library.midiMissing"))}"` : ` title="${escapeHtml(t("library.midi"))}"`}>MIDI</span>` : ""}
     </span>`;
 }
@@ -1217,7 +1217,9 @@ async function start() {
         settings: () => state.settings,
         saveSettings,
         rerenderLibrary: renderLibrary,
+        confirm: confirmDialog,
         mixerHooks: {
+            onMissing: onProjectUpdated,
             onPlay: () => { view?.audio.pause(); midi.pause(); },
             // Mikser kaydı yalnızca durumu günceller; görünümü yeniden çizmek çalan sesi keserdi.
             onSaved: project => {

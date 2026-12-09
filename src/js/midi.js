@@ -47,8 +47,11 @@ function trackColor(key) {
     return c || getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
 }
 
+/** Diskte bulunan stem'ler (elle silinenler kaynak olarak sunulmaz). */
+const presentStems = project => project.stems ? project.stems.order.filter(k => !project.stems.missing?.includes(k)) : [];
+
 function availableSources(project) {
-    return project.stems ? ["mix", ...project.stems.order] : ["mix"];
+    return ["mix", ...presentStems(project)];
 }
 
 function pickedSources(project) {
@@ -56,7 +59,8 @@ function pickedSources(project) {
     const saved = picks.get(project.id)?.filter(k => avail.includes(k));
     if (saved?.length) return saved;
     // Stem varsa davul dışındaki stem'ler (perde algılama davulda anlamsız), yoksa tam şarkı.
-    return project.stems ? project.stems.order.filter(k => k !== "drums") : ["mix"];
+    const melodic = presentStems(project).filter(k => k !== "drums");
+    return melodic.length ? melodic : ["mix"];
 }
 
 /* ---------------- Bağlama ---------------- */
@@ -106,7 +110,7 @@ function rerender(projectId) {
 /** notes.json silinmiş ya da bozulmuşsa: ne olduğunu ve kullanıcının seçeneklerini adım adım gösterir. */
 function missingView(project, damaged = false) {
     const backup = project.midi?.backup === true;
-    const step = (text, buttons) => `<li><p>${escapeHtml(text)}</p><div class="midi-recover-actions">${buttons}</div></li>`;
+    const step = (text, buttons) => `<li><p>${escapeHtml(text)}</p><div class="recover-actions">${buttons}</div></li>`;
     const btn = (action, label, primary = false) =>
         `<button class="btn${primary ? " btn-primary" : ""}" type="button" data-midi-action="${action}">${escapeHtml(t(label))}</button>`;
     const steps = [
@@ -120,8 +124,8 @@ function missingView(project, damaged = false) {
             <h2 id="midi-heading" class="panel-title">${escapeHtml(t(damaged ? "midi.missing.damagedTitle" : "midi.missing.title"))}</h2>
             <p class="panel-sub">${escapeHtml(t("midi.missing.body", { file: "MIDI\\notes.json" }))}</p>
         </div></div>
-        <div class="alert midi-recover-alert" role="alert">${escapeHtml(t(backup ? "midi.missing.hasBackup" : "midi.missing.noBackup"))}</div>
-        <ol class="midi-recover">${steps}</ol>`;
+        <div class="alert" role="alert">${escapeHtml(t(backup ? "midi.missing.hasBackup" : "midi.missing.noBackup"))}</div>
+        <ol class="recover">${steps}</ol>`;
 }
 
 function showMissing(el, project, damaged) {
@@ -396,7 +400,7 @@ const levelPref = (key, def) => { const v = Number(pref(key, def)); return Numbe
 
 /** Orijinal seste çalınacak kanallar: tam şarkı ya da stem'ler (yalnızca var olanlar). */
 function originalChoices(project) {
-    return project.stems ? ["mix", ...project.stems.order] : ["mix"];
+    return ["mix", ...presentStems(project)];
 }
 function originalPicks(project) {
     const avail = originalChoices(project);

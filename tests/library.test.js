@@ -163,3 +163,27 @@ test("deleted MIDI notes are detected, restored from backup or forgotten", async
     assert.equal(fsSync.existsSync(path.join(dir, ".notes-backup.json")), false);
     await assert.rejects(library.restoreMidi(p.id), { code: "NO_MIDI" });
 });
+
+test("deleted stem files are detected; missing ones can be dropped or the record forgotten", async () => {
+    const [p] = await library.list();
+    const tmpName = library.tempStemsName("00000000-0000-4000-8000-000000000001");
+    const dir = library.projectDir(p.id);
+    await fs.mkdir(path.join(dir, tmpName));
+    for (const f of ["Vocals.flac", "Drums.flac"]) await fs.writeFile(path.join(dir, tmpName, f), "x");
+    await library.setStems(p.id, tmpName, { order: ["vocals", "drums"], parts: { vocals: { file: "Vocals.flac" }, drums: { file: "Drums.flac" } } });
+    await library.updateMix(p.id, { vocals: { gain: -3 }, drums: { gain: 2 } });
+    assert.deepEqual((await library.get(p.id)).stems.missing, []);
+
+    await fs.rm(path.join(dir, "Stems", "Vocals.flac"));
+    assert.deepEqual((await library.get(p.id)).stems.missing, ["vocals"]);
+    const kept = await library.dropMissingStems(p.id);
+    assert.deepEqual(kept.stems.order, ["drums"]);
+    assert.deepEqual(kept.stems.missing, []);
+    assert.deepEqual(Object.keys(kept.mix), ["drums"]);
+
+    await fs.rm(path.join(dir, "Stems", "Drums.flac"));
+    await assert.rejects(library.dropMissingStems(p.id), { code: "NO_STEMS_LEFT" });
+    const gone = await library.forgetStems(p.id);
+    assert.equal(gone.stems, null);
+    assert.equal(gone.mix, null);
+});
