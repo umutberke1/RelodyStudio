@@ -23,6 +23,10 @@ const MIDI_OFFSET = 21;
 const MODEL_PATH = path.join(__dirname, "models", "basic-pitch", "nmp.onnx");
 const OUT_NOTE = "StatefulPartitionedCall:1";
 const OUT_ONSET = "StatefulPartitionedCall:2";
+const OUT_CONTOUR = "StatefulPartitionedCall:0";
+const N_BINS = 264;                        // perde eğrisi: yarım ses başına 3 kutu, kutu 0 = A0 (MIDI 21)
+const BPS = 3;
+const CONTOUR_SHIFT = 1;                   // ölçülen hiza: kutu k ≈ MIDI 21 + (k - 1) / 3
 
 const hzToMidi = hz => 12 * Math.log2(hz / 440) + 69;
 const msToFrames = ms => Math.max(1, Math.round((ms / 1000) * SR / HOP));
@@ -36,14 +40,19 @@ function frameTime(f) {
 
 /**
  * Modeli çalıştırır. audio: 22 050 Hz mono Float32Array.
- * Döner: { frames, onsets: Float32Array(n * 88), n }
+ * f0Range: [minMidi, maxMidi] verilirse perde eğrisinden kare başına ince perde (MIDI, kesirli) da
+ * çıkarılır; eğrinin tamamı tutulmaz (uzun şarkıda yüz MB'ı aşar).
+ * Döner: { frames, onsets: Float32Array(n * 88), f0: Float32Array(n) | null, n }
  */
-async function infer(session, audio, { ort, batch = 4, onProgress, isCancelled } = {}) {
+async function infer(session, audio, { ort, batch = 4, onProgress, isCancelled, f0Range = null } = {}) {
     const padded = audio.length + OVERLAP_LEN / 2;
     const nWin = Math.max(1, Math.ceil(padded / WINDOW_HOP));
     const n = Math.min(nWin * KEEP, Math.floor((audio.length / WINDOW_HOP) * KEEP));
     const frames = new Float32Array(Math.max(n, 0) * N_PITCH);
     const onsets = new Float32Array(frames.length);
+    const f0 = f0Range ? new Float32Array(Math.max(n, 0)).fill(NaN) : null;
+    const bLo = f0Range ? Math.max(1, Math.floor((f0Range[0] - MIDI_OFFSET) * BPS) + CONTOUR_SHIFT) : 0;
+    const bHi = f0Range ? Math.min(N_BINS - 2, Math.ceil((f0Range[1] - MIDI_OFFSET) * BPS) + CONTOUR_SHIFT) : 0;
     const half = OVERLAP_FRAMES / 2;
 
     for (let w0 = 0; w0 < nWin; w0 += batch) {
@@ -58,8 +67,8 @@ async function infer(session, audio, { ort, batch = 4, onProgress, isCancelled }
             if (to > from) input.set(audio.subarray(from, to), k * N_SAMPLES + (from - start));
         }
         const out = await session.run({ [session.inputNames[0]]: new ort.Tensor("float32", input, [b, N_SAMPLES, 1]) },
-            [OUT_NOTE, OUT_ONSET]);
-        const note = out[OUT_NOTE].data, onset = out[OUT_ONSET].data;
+            f0 ? [OUT_NOTE, OUT_ONSET, OUT_CONTOUR] : [OUT_NOTE, OUT_ONSET]);
+        const note = out[OUT_NOTE].data, onset = out[OUT_ONSET].data, contour = f0 && out[OUT_CONTOUR].data;
         for (let k = 0; k < b; k++) {
             for (let j = 0; j < KEEP; j++) {
                 const f = (w0 + k) * KEEP + j;
@@ -67,11 +76,22 @@ async function infer(session, audio, { ort, batch = 4, onProgress, isCancelled }
                 const src = (k * FRAMES_PER_WINDOW + half + j) * N_PITCH;
                 frames.set(note.subarray(src, src + N_PITCH), f * N_PITCH);
                 onsets.set(onset.subarray(src, src + N_PITCH), f * N_PITCH);
+                if (f0) f0[f] = contourPeak(contour, (k * FRAMES_PER_WINDOW + half + j) * N_BINS, bLo, bHi);
             }
         }
         onProgress?.(Math.min(1, (w0 + b) / nWin));
     }
-    return { frames, onsets, n };
+    return { frames, onsets, f0, n };
+}
+
+/** Bir karenin perde eğrisinde [lo, hi] kutuları arasındaki tepe, parabolik ara değerle (MIDI). */
+function contourPeak(c, row, lo, hi) {
+    let b = lo, best = -1;
+    for (let i = lo; i <= hi; i++) if (c[row + i] > best) { best = c[row + i]; b = i; }
+    const a = c[row + b - 1], m = c[row + b], z = c[row + b + 1];
+    const d = a - 2 * m + z;
+    const off = d < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - z) / d)) : 0;
+    return MIDI_OFFSET + (b + off - CONTOUR_SHIFT) / BPS;
 }
 
 /** Kare genliğindeki ani artışlardan ek başlangıçlar türetir (başvurudaki get_infered_onsets). */
@@ -299,9 +319,10 @@ function gateNotes(notes, audio, { db = -30, minAmp = 0.3 } = {}) {
         if (nt.amp < minAmp) return false;
         const b0 = Math.max(0, Math.floor(frameTime(nt.start) * SR / BLOCK));
         const b1 = Math.min(nb, Math.max(b0 + 1, Math.ceil(frameTime(nt.end) * SR / BLOCK)));
-        let peak = 0;
-        for (let b = b0; b < b1; b++) if (rms[b] > peak) peak = rms[b];
-        return peak >= floor;
+        // Tepe değil ortalama: kısa bir sızıntı patlaması uzun bir notayı kurtarmasın.
+        let sum = 0;
+        for (let b = b0; b < b1; b++) sum += rms[b];
+        return sum / (b1 - b0) >= floor;
     });
 }
 
@@ -317,33 +338,231 @@ function normalize(audio) {
 }
 
 /**
- * Tüm hat: normalize → model → nota çözümü → birleştirme → (isteğe bağlı) tek ses.
- * opts: { onsetThresh, frameThresh, minNoteMs, minFreq, maxFreq, mono, cleanHarmonics }
+ * Tek sesli kaynaklar (vokal, bas) için perde eğrisine dayalı nota izleyici. Nota olasılığı
+ * matrisinden çözmek vibratoda notayı komşu yarım seslere bölüyor; burada kare başına ince perde
+ * yaklaşık bir vibrato periyodu boyunca ortalanır (vibrato söner, gerçek nota geçişi kalır),
+ * histerezisle yarım seslere ayrılır ve sınır ham perdede en uygun kareye çekilir.
+ * Notanın perdesi ham ince perdenin medyanıdır, bu yüzden hafif detone söylenen nota da doğru çıkar.
+ * Döner: [{ pitch, start, end (kare), amp }]
+ */
+function trackMono(frames, onsets, f0, n, {
+    frameThresh = 0.3, onsetThresh = 0.5, minNoteLen = 7, smooth = 15, hyst = 0.25, hold = 3,
+    reattack = 0.2, bridge = 3
+} = {}) {
+    // Seslilik: eğrinin gösterdiği perdenin ±1 yarım ses yakınında nota olasılığı eşik üstü.
+    const voiced = new Uint8Array(n);
+    for (let t = 0; t < n; t++) {
+        if (!Number.isFinite(f0[t])) continue;
+        const p = Math.round(f0[t]) - MIDI_OFFSET;
+        let m = 0;
+        for (let q = Math.max(0, p - 1); q <= Math.min(N_PITCH - 1, p + 1); q++) m = Math.max(m, frames[t * N_PITCH + q]);
+        voiced[t] = m >= frameThresh ? 1 : 0;
+    }
+    // Kısa düşüşleri (ünsüz, tek karelik kararsızlık) köprüle.
+    for (let t = 1; t < n; t++) {
+        if (voiced[t] || !voiced[t - 1]) continue;
+        let e = t;
+        while (e < n && !voiced[e] && e - t < bridge) e++;
+        if (e < n && voiced[e]) { voiced.fill(1, t, e); for (let k = t; k < e; k++) if (!Number.isFinite(f0[k])) f0[k] = f0[t - 1]; }
+    }
+    // Oktav denetimi: eğrinin seçtiği perdede nota olasılığı zayıf, bir oktav ötede güçlüyse oraya geç.
+    for (let t = 0; t < n; t++) {
+        if (!voiced[t] || !Number.isFinite(f0[t])) continue;
+        const p = Math.round(f0[t]) - MIDI_OFFSET;
+        const here = p >= 0 && p < N_PITCH ? frames[t * N_PITCH + p] : 0;
+        for (const d of [-12, 12]) {
+            const q = p + d;
+            if (q >= 0 && q < N_PITCH && frames[t * N_PITCH + q] >= frameThresh && frames[t * N_PITCH + q] > 2 * here) { f0[t] += d; break; }
+        }
+    }
+    // 5 karelik medyan: geçişlerdeki tek karelik oktav sıçramaları ortalamayı bozmasın.
+    const raw = f0;
+    f0 = new Float32Array(n).fill(NaN);
+    for (let t = 0; t < n; t++) {
+        if (!voiced[t]) continue;
+        const w = [];
+        for (let k = Math.max(0, t - 2); k <= Math.min(n - 1, t + 2); k++) if (voiced[k]) w.push(raw[k]);
+        w.sort((x, y) => x - y);
+        f0[t] = w[w.length >> 1];
+    }
+    const near = (t, p) => {
+        let m = 0;
+        for (let q = Math.max(0, p - 1); q <= Math.min(N_PITCH - 1, p + 1); q++) m = Math.max(m, frames[t * N_PITCH + q]);
+        return m;
+    };
+    const median = (a, b) => {
+        const v = Array.from(f0.subarray(a, b)).sort((x, y) => x - y);
+        return v[v.length >> 1];
+    };
+    // [lo, hi] içinde, öncesi a'ya, sonrası b'ye en çok uyan bölme karesi.
+    const bestSplit = (lo, hi, a, b) => {
+        let best = lo, cost = Infinity;
+        for (let s = lo; s <= hi; s++) {
+            let c = 0;
+            for (let t = lo; t < s; t++) if (Math.abs(f0[t] - b) < Math.abs(f0[t] - a)) c++;
+            for (let t = s; t <= hi; t++) if (Math.abs(f0[t] - a) < Math.abs(f0[t] - b)) c++;
+            if (c < cost) { cost = c; best = s; }
+        }
+        return best;
+    };
+    const isPeak = (t, p) => {
+        const i = t * N_PITCH + p, v = onsets[i];
+        return t > 0 && t < n - 1 && v > onsets[i - N_PITCH] && v >= onsets[i + N_PITCH];
+    };
+    // Gerçek yeniden atakta önce nota olasılığı düşer; vibratoda (±1 yarım ses içinde) düşmez.
+    const dips = (t, p, a) => {
+        let before = Infinity, after = 0;
+        for (let k = Math.max(a, t - 3); k < t; k++) before = Math.min(before, near(k, p));
+        for (let k = t; k < Math.min(n, t + 3); k++) after = Math.max(after, near(k, p));
+        return before < 0.6 * after;
+    };
+
+    const notes = [];
+    const half = smooth >> 1;
+    for (let a = 0; a < n; a++) {
+        if (!voiced[a]) continue;
+        let b = a;
+        while (b < n && voiced[b]) b++;
+        // Ses parçası [a, b): ince perdeyi kaydırmalı ortalama ile düzleştir.
+        const pre = new Float64Array(b - a + 1);
+        for (let t = a; t < b; t++) pre[t - a + 1] = pre[t - a] + f0[t];
+        const sm = t => {
+            const lo = Math.max(a, t - half), hi = Math.min(b, t + half + 1);
+            return (pre[hi - a] - pre[lo - a]) / (hi - lo);
+        };
+        const segs = [];     // { start, end, attack }
+        // Yeni perde, oturduğu yerden (ileriye bakan medyan) seçilir; geçişteki ara değerden değil.
+        const ahead = t => Math.round(median(t, Math.min(b, t + smooth)));
+        let segStart = a, cur = ahead(a), cnt = 0, attack = true;
+        for (let t = a + 1; t < b; t++) {
+            const s = sm(t);
+            cnt = Math.abs(s - cur) > 0.5 + hyst ? cnt + 1 : 0;
+            const p = cur - MIDI_OFFSET;
+            if (cnt >= hold && ahead(t) !== cur) {
+                const next = ahead(t);
+                const split = bestSplit(Math.max(segStart + 1, t - hold + 1 - half), t, cur, next);
+                segs.push({ start: segStart, end: split, attack });
+                segStart = split; cur = next; cnt = 0; attack = false;
+            } else if (p >= 0 && p < N_PITCH && t - segStart > minNoteLen && b - t > minNoteLen
+                && onsets[t * N_PITCH + p] > onsetThresh + reattack && isPeak(t, p) && dips(t, p, a)) {
+                // Aynı perdede yeniden atak (hece tekrarı, bas tekrarı).
+                segs.push({ start: segStart, end: t, attack });
+                segStart = t; attack = true; cnt = 0;
+            }
+        }
+        segs.push({ start: segStart, end: b, attack });
+        // Kısa parçaları (kayma, süsleme artığı) komşusuna kat; atağı olan sınırı koru.
+        for (let i = 0; i < segs.length && segs.length > 1;) {
+            const g = segs[i];
+            if (g.end - g.start > minNoteLen) { i++; continue; }
+            const prev = segs[i - 1], next = segs[i + 1];
+            const into = !prev ? "next" : !next ? "prev" : (next.end - next.start >= prev.end - prev.start ? "next" : "prev");
+            if (into === "next") { next.start = g.start; next.attack = next.attack || g.attack; }
+            else prev.end = g.end;
+            segs.splice(i, 1);
+            if (i > 0) i--;
+        }
+        let last = null;
+        for (const g of segs) {
+            if (g.end - g.start <= 0) continue;
+            const pitch = Math.round(median(g.start, g.end));
+            const p = pitch - MIDI_OFFSET;
+            if (p < 0 || p >= N_PITCH) { last = null; continue; }
+            let sum = 0;
+            for (let t = g.start; t < g.end; t++) sum += near(t, p);
+            const nt = { pitch, start: g.start, end: g.end, amp: sum / (g.end - g.start) };
+            // Bölündüğü hâlde aynı perdeye çıkan komşu parçalar (atak yoksa) tek nota.
+            if (last && last.pitch === pitch && last.end === g.start && !g.attack) {
+                const la = last.end - last.start, lb = nt.end - nt.start;
+                last.amp = (last.amp * la + nt.amp * lb) / (la + lb);
+                last.end = nt.end;
+                continue;
+            }
+            notes.push(nt);
+            last = nt;
+        }
+        a = b;
+    }
+    return notes;
+}
+
+/**
+ * Başlangıç karesinin kare altı düzeltmesi (kare cinsinden, ±0,5): başlangıç olasılığının tepesine
+ * parabol oturtulur. Tepe değilse ya da zayıfsa 0.
+ */
+function onsetOffset(onsets, n, t, p) {
+    if (t < 1 || t >= n - 1) return 0;
+    const i = t * N_PITCH + p;
+    const a = onsets[i - N_PITCH], m = onsets[i], z = onsets[i + N_PITCH];
+    if (!(m >= a && m >= z && m > 0.3)) return 0;
+    const d = a - 2 * m + z;
+    return d < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - z) / d)) : 0;
+}
+
+/**
+ * Velocity: nota başındaki (ilk 100 ms) gerçek ses seviyesinden. Göreli: kaynağın tipik notası ~88,
+ * her dB ~2,5 velocity; mikslenmiş vokal gibi sıkıştırılmış kaynakta da dinamik farkı duyulur.
+ * Modelin nota olasılığı küçük bir pay alır (aynı anda çalan akorda notaları ayırır).
+ */
+function velocities(notes, audio, { perDb = 2.5, center = 88 } = {}) {
+    const BLOCK = Math.round(SR * 0.01);
+    const nb = Math.floor(audio.length / BLOCK);
+    if (nb < 4 || !notes.length) return notes.map(nt => Math.max(1, Math.min(127, Math.round(nt.amp * 127))));
+    const rms = new Float32Array(nb);
+    for (let b = 0; b < nb; b++) {
+        let s = 0;
+        for (let i = b * BLOCK, e = i + BLOCK; i < e; i++) s += audio[i] * audio[i];
+        rms[b] = Math.sqrt(s / BLOCK);
+    }
+    const db = notes.map(nt => {
+        const b0 = Math.min(nb - 1, Math.max(0, Math.floor(frameTime(nt.start) * SR / BLOCK)));
+        const b1 = Math.min(nb, b0 + 10, Math.max(b0 + 1, Math.ceil(frameTime(nt.end) * SR / BLOCK)));
+        let peak = 0;
+        for (let b = b0; b < b1; b++) if (rms[b] > peak) peak = rms[b];
+        return 20 * Math.log10(Math.max(peak, 1e-6));
+    });
+    const mid = [...db].sort((x, y) => x - y)[db.length >> 1];
+    return notes.map((nt, i) => {
+        const conf = Math.max(0, Math.min(1, (nt.amp - 0.2) / 0.6));
+        return Math.max(1, Math.min(127, Math.round(center + perDb * (db[i] - mid) + 16 * (conf - 0.5))));
+    });
+}
+
+/**
+ * Tüm hat: normalize → model → nota çözümü (tek seste perde eğrisiyle izleme) → temizlik →
+ * kare altı başlangıç ve ses seviyesinden velocity.
+ * opts: { onsetThresh, frameThresh, minNoteMs, minFreq, maxFreq, mono, cleanHarmonics, gate }
  * Döner: [[pitch, startSec, endSec, velocity]] başlangıca göre sıralı.
  */
 async function transcribe(session, audio, opts = {}, hooks = {}) {
     const input = normalize(audio);
     if (!input) return [];
-    const { frames, onsets, n } = await infer(session, input, hooks);
+    const minFreq = opts.minFreq ?? null, maxFreq = opts.maxFreq ?? null;
+    const f0Range = opts.mono ? [minFreq ? hzToMidi(minFreq) : MIDI_OFFSET, maxFreq ? hzToMidi(maxFreq) : MIDI_OFFSET + N_PITCH - 1] : null;
+    const { frames, onsets, f0, n } = await infer(session, input, { ...hooks, f0Range });
     if (n < 2) return [];
     const minNoteLen = msToFrames(opts.minNoteMs ?? 80);
-    const frameThresh = opts.frameThresh ?? 0.3;
-    let notes = decodeNotes(frames, onsets, n, {
-        onsetThresh: opts.onsetThresh ?? 0.5, frameThresh, minNoteLen,
-        minFreq: opts.minFreq ?? null, maxFreq: opts.maxFreq ?? null
+    const frameThresh = opts.frameThresh ?? 0.3, onsetThresh = opts.onsetThresh ?? 0.5;
+    let notes;
+    if (f0) {
+        notes = trackMono(frames, onsets, f0, n, { frameThresh, onsetThresh, minNoteLen });
+        if (opts.gate) notes = gateNotes(notes, input, opts.gate);
+    } else {
+        notes = decodeNotes(frames, onsets, n, { onsetThresh, frameThresh, minNoteLen, minFreq, maxFreq });
+        notes = joinHeldNotes(notes, frames, onsets, { frameThresh });
+        if (opts.cleanHarmonics !== false) notes = removeGhostHarmonics(notes);
+        if (opts.gate) notes = gateNotes(notes, input, opts.gate);
+    }
+    notes = notes.filter(nt => nt.end - nt.start > minNoteLen).sort((a, b) => a.start - b.start || a.pitch - b.pitch);
+    const vel = velocities(notes, input);
+    const frameSec = HOP / SR;
+    return notes.map((nt, i) => {
+        const start = Math.max(0, frameTime(nt.start) + onsetOffset(onsets, n, nt.start, nt.pitch - MIDI_OFFSET) * frameSec);
+        return [nt.pitch, +start.toFixed(4), +frameTime(nt.end).toFixed(4), vel[i]];
     });
-    notes = joinHeldNotes(notes, frames, onsets, { frameThresh });
-    if (opts.cleanHarmonics !== false) notes = removeGhostHarmonics(notes);
-    if (opts.gate) notes = gateNotes(notes, input, opts.gate);
-    if (opts.mono) notes = monophonic(notes, minNoteLen);
-    return notes
-        .filter(nt => nt.end - nt.start > minNoteLen)
-        .sort((a, b) => a.start - b.start || a.pitch - b.pitch)
-        .map(nt => [nt.pitch, +frameTime(nt.start).toFixed(4), +frameTime(nt.end).toFixed(4),
-            Math.max(1, Math.min(127, Math.round(nt.amp * 127)))]);
 }
 
 module.exports = {
     SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, monophonic,
-    removeGhostHarmonics, gateNotes, normalize, transcribe
+    removeGhostHarmonics, gateNotes, normalize, trackMono, onsetOffset, velocities, transcribe
 };

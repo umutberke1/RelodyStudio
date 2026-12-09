@@ -1,28 +1,40 @@
 // Kısayollar ve yardım penceresi; ilk açılışta bir kez gösterilen "başlamadan önce" penceresi.
 import { t } from "./i18n.js";
 import { escapeHtml } from "./ui.js";
+import { combos, pretty } from "./shortcuts.js";
 
 let host = null;
 
 const keys = combo => combo.split(" / ").map(alt =>
-    alt.split(/(?<=.)\+/).map(k => `<kbd>${escapeHtml(k)}</kbd>`).join('<span class="kbd-plus">+</span>')
+    alt.split(/(?<=.)\+/).map(k => `<kbd>${escapeHtml(pretty(k))}</kbd>`).join('<span class="kbd-plus">+</span>')
 ).join('<span class="kbd-or"> / </span>');
 
 // Tuş adları iki dilde aynı; yalnızca açıklamalar çevrilir.
+// "@eylem" yazımı kullanıcının atadığı kısayola çözülür.
+const resolve = combo => {
+    const map = combos(host?.settings().shortcuts);
+    return combo.replace(/@(\w+)/g, (_, id) => map[id] ?? id);
+};
+
+const label = combo => {
+    const c = resolve(combo);
+    return t(`help.key.${c}`) === `help.key.${c}` ? c : t(`help.key.${c}`);
+};
+
 const GROUPS = [
     ["help.group.general", [
-        ["Ctrl+O", "help.add"], ["Ctrl+F", "help.search"], ["Ctrl+Z", "help.undo"], ["Ctrl+Y / Ctrl+Shift+Z", "help.redo"],
-        ["F2", "help.rename"], ["Delete", "help.remove"], ["Ctrl+,", "help.settings"], ["F1 / ?", "help.help"]
+        ["@add", "help.add"], ["@search", "help.search"], ["@undo", "help.undo"], ["@redo", "help.redo"],
+        ["@rename", "help.rename"], ["@remove", "help.remove"], ["@settings", "help.settings"], ["@help", "help.help"], ["@reveal", "shortcuts.reveal"]
     ]],
-    ["help.group.library", [["↑ / ↓", "help.libraryMove"], ["Enter", "help.libraryOpen"], ["Ctrl+F ↓", "help.libraryFromSearch"]]],
+    ["help.group.library", [["↑ / ↓", "help.libraryMove"], ["Enter", "help.libraryOpen"], ["Ctrl+F ↓", "help.libraryFromSearch"], ["@prevProject / @nextProject", "shortcuts.nextProject"], ["@goSource / @goStems / @goMidi", "shortcuts.goStems"]]],
     ["help.group.playback", [
-        ["Space", "help.play"], ["← / →", "help.seek"], ["Shift+← / Shift+→", "help.seekFar"], ["Home / End", "help.startEnd"]
+        ["@play", "help.play"], ["@playRegion", "shortcuts.playRegion"], ["← / →", "help.seek"], ["@seekBack / @seekForward", "help.seek"], ["@seekStart", "shortcuts.seekStart"], ["Shift+← / Shift+→", "help.seekFar"], ["Home / End", "help.startEnd"]
     ]],
     ["help.group.region", [
-        ["I / O", "help.regionEdges"], ["Esc", "help.regionClear"], ["Alt", "help.snapBypass"],
+        ["@regionStart / @regionEnd", "help.regionEdges"], ["Esc", "help.regionClear"], ["Alt", "help.snapBypass"],
         ["↑ / ↓", "help.fieldNudge"], ["Shift+↑ / Shift+↓", "help.fieldBeat"], ["Alt+↑ / Alt+↓", "help.fieldFine"]
     ]],
-    ["help.group.view", [["Ctrl+Wheel", "help.zoomWheel"], ["Shift+Wheel", "help.scrollWheel"], ["+ / −", "help.zoomKeys"], ["0", "help.zoomFit"]]],
+    ["help.group.view", [["Ctrl+Wheel", "help.zoomWheel"], ["Shift+Wheel", "help.scrollWheel"], ["@zoomIn / @zoomOut", "help.zoomKeys"], ["@zoomFit", "help.zoomFit"]]],
     ["help.group.mixer", [["Alt+Click", "help.soloOnly"], ["Double-click", "help.faderReset"]]]
 ];
 
@@ -31,7 +43,7 @@ function renderHelp() {
     const group = ([title, rows]) => `
         <section class="help-group">
             <h3>${escapeHtml(t(title))}</h3>
-            <dl>${rows.map(([combo, key]) => `<div class="help-row"><dt>${keys(t(`help.key.${combo}`) === `help.key.${combo}` ? combo : t(`help.key.${combo}`))}</dt><dd>${escapeHtml(t(key))}</dd></div>`).join("")}</dl>
+            <dl>${rows.map(([combo, key]) => `<div class="help-row"><dt>${keys(label(combo))}</dt><dd>${escapeHtml(t(key))}</dd></div>`).join("")}</dl>
         </section>`;
     dlg.innerHTML = `
         <form method="dialog" class="help">

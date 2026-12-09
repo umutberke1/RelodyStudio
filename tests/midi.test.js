@@ -164,3 +164,65 @@ test("gateNotes: stem'in sessiz bölümündeki sızıntı ve zayıf notalar atı
     ];
     assert.deepEqual(bp.gateNotes(notes, audio, { db: -30, minAmp: 0.3 }).map(n => n.pitch), [60]);
 });
+
+/* ---------- tek ses izleyici, kare altı başlangıç, velocity ---------- */
+function synthVoice(notes, total, { vib = 0, detune = 0, harm = 8 } = {}) {
+    const SR = bp.SR;
+    const a = new Float32Array(Math.round(total * SR));
+    for (const [m, t0, dur, gain = 0.3] of notes) {
+        const f = 440 * 2 ** ((m + detune - 69) / 12), s0 = Math.round(t0 * SR);
+        let ph = 0;
+        for (let i = 0; i < dur * SR && s0 + i < a.length; i++) {
+            const t = i / SR, env = Math.min(1, i / 200) * Math.exp(-t * 0.3);
+            ph += 2 * Math.PI * f * 2 ** (vib * Math.sin(2 * Math.PI * 5.5 * t) / 12) / SR;
+            let v = 0;
+            for (let h = 1; h <= harm; h++) v += Math.sin(ph * h) / h;
+            a[s0 + i] += gain * env * v;
+        }
+    }
+    return a;
+}
+
+test("transcribe (mono): vibratolu vokal komşu yarım seslere bölünmez", async () => {
+    const session = await ort.InferenceSession.create(bp.MODEL_PATH, { executionProviders: ["cpu"] });
+    const melody = [57, 59, 60, 62, 64, 62, 60, 59];
+    const audio = synthVoice(melody.map((m, k) => [m, 0.3 + k * 0.6, 0.55]), 6, { vib: 0.6 });
+    const notes = await bp.transcribe(session, audio, { mono: true, minNoteMs: 60, minFreq: 75, maxFreq: 1100 }, { ort });
+    assert.deepEqual(notes.map(n => n[0]), melody);
+    for (let i = 1; i < notes.length; i++) assert.ok(notes[i][1] >= notes[i - 1][2] - 1e-6, "tek seste çakışma yok");
+});
+
+test("transcribe (mono): aynı perdede ayrık tekrarlar ayrı nota kalır", async () => {
+    const session = await ort.InferenceSession.create(bp.MODEL_PATH, { executionProviders: ["cpu"] });
+    const audio = synthVoice([[55, 0.3, 0.4], [55, 0.8, 0.4], [55, 1.3, 0.4]], 2.5);
+    const notes = await bp.transcribe(session, audio, { mono: true, minNoteMs: 60, minFreq: 30, maxFreq: 600 }, { ort });
+    assert.deepEqual(notes.map(n => n[0]), [55, 55, 55]);
+});
+
+test("transcribe: velocity gerçek ses seviyesini izler", async () => {
+    const session = await ort.InferenceSession.create(bp.MODEL_PATH, { executionProviders: ["cpu"] });
+    const gains = [0.05, 0.1, 0.2, 0.4, 0.8];
+    const audio = synthVoice(gains.map((g, k) => [60, 0.3 + k * 0.6, 0.5, g]), 4, { harm: 5 });
+    const vel = (await bp.transcribe(session, audio, {}, { ort })).map(n => n[3]);
+    assert.equal(vel.length, gains.length);
+    for (let i = 1; i < vel.length; i++) assert.ok(vel[i] > vel[i - 1] + 5, `velocity artmalı: ${vel}`);
+});
+
+test("onsetOffset: tepeye parabol oturtur, tepe değilse 0", () => {
+    const n = 5, on = new Float32Array(n * bp.N_PITCH);
+    const set = (t, v) => { on[t * bp.N_PITCH + 10] = v; };
+    set(1, 0.4); set(2, 0.9); set(3, 0.8);
+    const d = bp.onsetOffset(on, n, 2, 10);
+    assert.ok(d > 0 && d < 0.5, `sonraki kareye doğru kaymalı: ${d}`);
+    assert.equal(bp.onsetOffset(on, n, 1, 10), 0);
+});
+
+test("sourceOptions: tam şarkıda kapı yok, diğer stem'lerde sessiz bölüm kapısı", () => {
+    const { sourceOptions } = require("../electron/midi");
+    assert.equal(sourceOptions("mix", {}).gate, null);
+    for (const key of ["other", "drums", "accompaniment", "instruments", "remaining"]) {
+        assert.deepEqual(sourceOptions(key, {}).gate, { db: -45, minAmp: 0 }, key);
+    }
+    assert.equal(sourceOptions("vocals", {}).gate.db, -22);
+    assert.equal(sourceOptions("bass", {}).gate.db, -30);
+});

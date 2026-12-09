@@ -367,9 +367,11 @@ function resultView(project, data) {
                 <input type="checkbox" name="midi-track" value="${tr.key}" checked>
                 <span class="stem-chip" data-stem="${tr.key}"><i></i>${escapeHtml(sourceLabel(tr.key))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
             </label>
-            <select name="midi-track-inst" data-key="${tr.key}" aria-label="${escapeHtml(t("midi.instrument.for", { track: sourceLabel(tr.key) }))}" title="${escapeHtml(t("midi.instrument"))}">
-                ${INSTRUMENT_KEYS.map(k => `<option value="${k}"${k === trackInstrument(tr) ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("")}
-            </select>
+            <button class="inst-btn" type="button" data-midi-action="inst-menu" data-key="${tr.key}" aria-haspopup="menu" aria-expanded="false"
+                aria-label="${escapeHtml(t("midi.instrument.for", { track: sourceLabel(tr.key) }))}" title="${escapeHtml(t("midi.instrument"))}">
+                <span data-inst-label="${tr.key}">${escapeHtml(t(`midi.instrument.${trackInstrument(tr)}`))}</span>
+                <svg class="inst-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+            </button>
         </div>`).join("");
     const tempoHint = data.detectedBpm
         ? t("midi.tempo.detected", { bpm: data.detectedBpm })
@@ -728,12 +730,73 @@ function openExport(project) {
 
 /* ---------------- Olaylar ---------------- */
 
+/* Enstrüman menüsü: düğmeye tıklayınca açılan, tek tıkla seçilen liste. */
+let instMenu = null;
+
+function closeInstMenu() {
+    if (!instMenu) return;
+    instMenu.btn.setAttribute("aria-expanded", "false");
+    instMenu.el.remove();
+    document.removeEventListener("pointerdown", instMenu.onDown, true);
+    window.removeEventListener("resize", closeInstMenu);
+    instMenu = null;
+}
+
+function openInstMenu(btn) {
+    const same = instMenu?.btn === btn;
+    closeInstMenu();
+    const key = btn.dataset.key, tr = res?.data.tracks.find(x => x.key === key);
+    if (same || !tr) return;
+    const cur = trackInstrument(tr);
+    const el = document.createElement("div");
+    el.className = "ctx-menu inst-menu";
+    el.setAttribute("role", "menu");
+    el.innerHTML = INSTRUMENT_KEYS.map(k => `<button type="button" role="menuitemradio" aria-checked="${k === cur}" data-inst="${k}"><span class="inst-check" aria-hidden="true">✓</span>${escapeHtml(t(`midi.instrument.${k}`))}</button>`).join("");
+    document.body.appendChild(el);
+    const rect = btn.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - w - 8))}px`;
+    el.style.top = `${rect.bottom + 6 + h > innerHeight ? Math.max(8, rect.top - h - 6) : rect.bottom + 6}px`;
+    btn.setAttribute("aria-expanded", "true");
+    const items = [...el.querySelectorAll("[data-inst]")];
+    el.addEventListener("click", ev => {
+        const pick = ev.target.closest("[data-inst]");
+        if (!pick) return;
+        closeInstMenu();
+        btn.focus();
+        setInstrument(key, pick.dataset.inst);
+    });
+    el.addEventListener("keydown", ev => {
+        const i = items.indexOf(document.activeElement);
+        const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1 }[ev.key];
+        if (to !== undefined) { ev.preventDefault(); items[(to + items.length) % items.length].focus(); }
+        else if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); ev.stopPropagation(); closeInstMenu(); btn.focus(); }
+    });
+    const onDown = ev => { if (!el.contains(ev.target) && !btn.contains(ev.target)) closeInstMenu(); };
+    document.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("resize", closeInstMenu);
+    instMenu = { el, btn, onDown };
+    (items.find(b => b.dataset.inst === cur) || items[0]).focus();
+}
+
+async function setInstrument(key, value) {
+    const r = res, project = currentProject();
+    const tr = r?.data.tracks.find(x => x.key === key);
+    if (!tr || !project || !INSTRUMENT_KEYS.includes(value)) return;
+    tr.instrument = value;
+    const label = r.el.querySelector(`[data-inst-label="${key}"]`);
+    if (label) label.textContent = t(`midi.instrument.${value}`);
+    if (r.preview.playing) startPreview();
+    try { host.onProjectUpdated(await api.midi.update(project.id, { tracks: { [key]: { instrument: value } } })); }
+    catch (err) { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); }
+}
+
 export function handleClick(e) {
     const btn = e.target.closest("[data-midi-action]");
     const project = currentProject();
     if (!btn || !project) return false;
     const action = btn.dataset.midiAction;
-    if (action === "start") start(project);
+    if (action === "inst-menu") openInstMenu(btn);
+    else if (action === "start") start(project);
     else if (action === "cancel") cancel();
     else if (action === "redo") { formOpenFor = project.id; render(project); }
     else if (action === "close-form") { formOpenFor = null; lastError = null; render(project); }
@@ -772,14 +835,6 @@ export async function handleChange(e) {
         if (e.target.checked) res.enabled.add(key); else res.enabled.delete(key);
         res.roll.setVisible(key, e.target.checked);
         res.preview.setTrackEnabled(key, e.target.checked);
-    } else if (name === "midi-track-inst" && res) {
-        const r = res, key = e.target.dataset.key, value = e.target.value;
-        const tr = r.data.tracks.find(x => x.key === key);
-        if (!tr || !INSTRUMENT_KEYS.includes(value)) return true;
-        tr.instrument = value;
-        if (r.preview.playing) startPreview();
-        try { host.onProjectUpdated(await api.midi.update(project.id, { tracks: { [key]: { instrument: value } } })); }
-        catch (err) { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); }
     } else if (name === "midi-original" && res) {
         res.originalWanted = e.target.checked;
         res.el.querySelector('[data-midi="mix"]').hidden = !e.target.checked;

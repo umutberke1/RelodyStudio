@@ -8,6 +8,7 @@ import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
 import * as settingsDialog from "./settingsDialog.js";
 import * as history from "./history.js";
 import * as help from "./help.js";
+import * as shortcuts from "./shortcuts.js";
 import { computePeaks } from "./waveform.js";
 
 const api = window.studio;
@@ -45,9 +46,20 @@ const lsSet = key => { try { return new Set(JSON.parse(localStorage.getItem(key)
 const collapsed = lsSet("library.collapsed");
 const saveCollapsed = () => localStorage.setItem("library.collapsed", JSON.stringify([...collapsed]));
 
+const SORTS = ["name", "nameDesc", "new", "old"];
+const sortMode = () => { const m = localStorage.getItem("library.sort"); return SORTS.includes(m) ? m : "name"; };
+const byNameAsc = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+const sortCmp = () => ({
+    name: byNameAsc,
+    nameDesc: (a, b) => byNameAsc(b, a),
+    new: (a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""),
+    old: (a, b) => (a.createdAt || "").localeCompare(b.createdAt || "")
+}[sortMode()]);
+
 function matchingProjects() {
     const q = fold(state.query.trim());
-    return q ? state.projects.filter(p => fold(p.name).includes(q) || fold(p.source.folder || "").includes(q)) : state.projects;
+    const list = q ? state.projects.filter(p => fold(p.name).includes(q) || fold(p.source.folder || "").includes(q)) : state.projects;
+    return [...list].sort(sortCmp());
 }
 
 /** Klasör ağacı: { label, path, children: [], items: [] } */
@@ -67,7 +79,7 @@ function buildTree(projects) {
         }
         node.items.push(p);
     }
-    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    const byName = sortCmp();
     const finish = node => {
         let kids = [...node.children.values()];
         // Boş ve tek çocuklu ara klasörleri birleştir: "C:\Users\Umut\Music" tek satır olur.
@@ -138,6 +150,7 @@ function itemHtml(p, depth, active) {
             <span class="item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             <span class="item-meta">${escapeHtml(projectMeta(p))}</span>
             ${itemBadges(p)}
+            <span class="item-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg></span>
         </li>`;
 }
 
@@ -195,7 +208,13 @@ function renderSelectionBar() {
     const n = state.multi.size;
     bar.hidden = !state.projects.length;
     bar.classList.toggle("has-selection", n > 0);
+    $("#library-list").classList.toggle("is-selecting", n > 0);
+    const mode = sortMode();
+    $("#library-sort-label").textContent = t(`library.sort.${mode}`);
+    $("#library-sort").title = t("library.sort.hint", { mode: t(`library.sort.${mode}`) });
     $("#library-selcount").textContent = n ? t("library.selected", { n }) : "";
+    $("#library-select-all").hidden = !n;
+    $("#library-sort").hidden = n > 0;
     $("#library-delete-sel").hidden = !n;
     $("#library-clear-sel").hidden = !n;
     const viewBtn = $("#library-view");
@@ -279,6 +298,7 @@ function openContextMenu(p, x, y) {
            <hr>
            ${item("delete", t("ctx.delete"), { icon: ICONS.trash, danger: true })}`;
     menu.dataset.id = p.id;
+    menu.dataset.kind = "ctx";
     menu.hidden = false;
     const r = menu.getBoundingClientRect();
     menu.style.left = `${Math.min(x, innerWidth - r.width - 8)}px`;
@@ -313,19 +333,32 @@ async function runContextAction(action, id) {
 
 function setupLibraryInteractions() {
     const list = $("#library-list");
-    let press = null;   // { id, x, y, dragging, base }
+    let press = null;   // { id, x, y, dragging, long, base }
+    let holdTimer = 0;
     list.addEventListener("pointerdown", e => {
         if (e.button !== 0) return;
         const head = e.target.closest(".lib-folder-head");
         if (head) { toggleFolder(head.dataset.folder); return; }
         const li = e.target.closest(".library-item");
         if (!li) return;
-        press = { id: li.dataset.id, x: e.clientX, y: e.clientY, dragging: false, base: e.ctrlKey ? new Set(state.multi) : new Set() };
+        press = { id: li.dataset.id, x: e.clientX, y: e.clientY, dragging: false, long: false, base: e.ctrlKey || state.multi.size ? new Set(state.multi) : new Set() };
+        const pr = press;
+        // Basılı tutma: seçim moduna gir ve bu şarkıyı seç; basılı tutarak sürükleyince çoklu seçim olur.
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => {
+            if (press !== pr || pr.dragging) return;
+            pr.long = true;
+            state.multi.add(pr.id);
+            pr.base = new Set(state.multi);
+            state.anchorId = pr.id;
+            paintMulti();
+        }, 450);
         try { list.setPointerCapture(e.pointerId); } catch { /* sentetik olay */ }
     });
     list.addEventListener("pointermove", e => {
         if (!press) return;
-        if (!press.dragging && Math.abs(e.clientY - press.y) < 6) return;
+        if (!press.dragging && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return;
+        clearTimeout(holdTimer);
         const over = document.elementFromPoint(Math.min(Math.max(e.clientX, list.getBoundingClientRect().left + 4), list.getBoundingClientRect().right - 4), e.clientY)?.closest(".library-item");
         press.dragging = true;
         // Kenara yaklaşınca listeyi kaydır.
@@ -338,11 +371,13 @@ function setupLibraryInteractions() {
     const release = e => {
         const pr = press;
         press = null;
+        clearTimeout(holdTimer);
         if (!pr) return;
         if (pr.dragging) { state.anchorId = pr.id; return; }
+        if (pr.long) return;
         if (e.type === "pointercancel") return;
         const id = pr.id;
-        if (e.ctrlKey) {
+        if (e.ctrlKey || (state.multi.size && !e.shiftKey)) {
             if (!state.multi.size && state.selectedId && state.selectedId !== id) state.multi.add(state.selectedId);
             if (state.multi.has(id)) state.multi.delete(id); else state.multi.add(id);
             state.anchorId = id;
@@ -371,7 +406,15 @@ function setupLibraryInteractions() {
     const menu = $("#ctx-menu");
     menu.addEventListener("click", e => {
         const btn = e.target.closest("[data-ctx]");
-        if (btn && !btn.disabled) runContextAction(btn.dataset.ctx, menu.dataset.id);
+        if (!btn || btn.disabled) return;
+        if (btn.dataset.ctx.startsWith("sort:")) {
+            localStorage.setItem("library.sort", btn.dataset.ctx.slice(5));
+            closeContextMenu();
+            state.activeIndex = visibleProjects().findIndex(p => p.id === state.selectedId);
+            renderLibrary();
+            return;
+        }
+        runContextAction(btn.dataset.ctx, menu.dataset.id);
     });
     menu.addEventListener("keydown", e => {
         const items = [...menu.querySelectorAll(".ctx-item:not(:disabled)")];
@@ -383,12 +426,23 @@ function setupLibraryInteractions() {
         e.preventDefault();
         e.stopPropagation();
     });
-    document.addEventListener("pointerdown", e => { if (!e.target.closest("#ctx-menu")) closeContextMenu(); }, true);
+    document.addEventListener("pointerdown", e => { if (!e.target.closest("#ctx-menu, #library-sort")) closeContextMenu(); }, true);
     window.addEventListener("blur", closeContextMenu);
     window.addEventListener("resize", closeContextMenu);
     $(".sidebar .library-list").addEventListener("scroll", closeContextMenu, { passive: true });
 
     $("#library-select-all").addEventListener("click", () => { state.multi = new Set(visibleProjects().map(p => p.id)); paintMulti(); });
+    $("#library-sort").addEventListener("click", e => {
+        if (!menu.hidden && menu.dataset.kind === "sort") { closeContextMenu(); return; }
+        const cur = sortMode();
+        menu.innerHTML = SORTS.map(m => `<button type="button" role="menuitemradio" aria-checked="${m === cur}" class="ctx-item${m === cur ? " is-current" : ""}" data-ctx="sort:${m}"><span>${escapeHtml(t(`library.sort.${m}`))}</span></button>`).join("");
+        menu.dataset.kind = "sort";
+        menu.hidden = false;
+        const b = e.currentTarget.getBoundingClientRect(), r = menu.getBoundingClientRect();
+        menu.style.left = `${Math.max(8, Math.min(b.left, innerWidth - r.width - 8))}px`;
+        menu.style.top = `${b.bottom + 4}px`;
+        menu.querySelector(".is-current")?.focus();
+    });
     $("#library-clear-sel").addEventListener("click", () => { state.multi.clear(); paintMulti(); });
     $("#library-delete-sel").addEventListener("click", () => removeMany([...state.multi]));
     $("#library-view").addEventListener("click", () => {
@@ -894,6 +948,7 @@ function openSettings() {
     for (const r of dlg.querySelectorAll('input[name="theme"]')) r.checked = r.value === state.settings.theme;
     dlg.querySelector('input[name="autoUpdate"]').checked = state.settings.autoUpdate;
     $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+    shortcuts.render();
     settingsDialog.showTab("general");
     api.library.info().then(info => { $("#library-root").textContent = `‎${info.root}‎`; $("#library-root").title = info.root; }).catch(reportError);
     $("#settings-about").textContent = t("settings.about");
@@ -994,6 +1049,7 @@ function bindEvents() {
         openDiagnostics: () => { openSettings(); settingsDialog.showTab("about"); }
     });
     settingsDialog.init({ reportError });
+    shortcuts.init({ settings: () => state.settings, saveSettings });
     history.onChange(renderHistoryButtons);
     window.addEventListener("error", e => api.log("error", e.error?.stack || e.message));
     window.addEventListener("unhandledrejection", e => api.log("error", e.reason?.stack || String(e.reason)));
@@ -1074,28 +1130,69 @@ function bindEvents() {
     });
 
     document.addEventListener("keydown", e => {
-        if (e.key === "F1") { e.preventDefault(); help.openHelp(); return; }
+        if (e.defaultPrevented) return;   // yerel işleyici (ör. dalga formu) tuşu zaten işledi
+        const custom = state.settings.shortcuts;
+        const act = shortcuts.actionFor(e, custom);
+        if (act === "help") { e.preventDefault(); help.openHelp(); return; }
         if (document.querySelector("dialog[open]")) return;
-        if (e.ctrlKey && e.key === ",") { e.preventDefault(); openSettings(); return; }
-        const typing = e.target.closest?.("input, textarea, [contenteditable]");
-        if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); pickFiles(); return; }
-        if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); return; }
-        if (typing) return;   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
-        if (e.ctrlKey && !e.altKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
-            e.preventDefault();
-            runHistory(e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo");
-            return;
-        }
-        if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(e.target); }
-        else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
-        else if (e.key === "F2") { e.preventDefault(); startRename(); }
-        else if (!e.ctrlKey && !e.altKey && view && ["i", "o"].includes(e.key.toLowerCase())) {
-            e.preventDefault();
-            view.setRegionEdge(e.key.toLowerCase() === "i" ? "start" : "end");
-        }
-        else if (e.key === "Delete" && (selected() || state.multi.size)) { e.preventDefault(); removeSelected(); }
+        const typing = e.target.closest?.("input, textarea, [contenteditable]");   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
+        if (act && typing && !shortcuts.worksWhileTyping(act, custom)) return;
+        // Eylem işlendiyse true döner; false ise tuş olduğu gibi (düğme, mikser vb.) kalır.
+        const handled = {
+            settings: () => { openSettings(); return true; },
+            add: () => { pickFiles(); return true; },
+            search: () => { $("#search").focus(); return true; },
+            undo: () => { runHistory("undo"); return true; },
+            redo: () => { runHistory("redo"); return true; },
+            play: () => !e.target.closest("button, [role=listbox]") && (togglePlay(e.target), true),
+            rename: () => { startRename(); return true; },
+            remove: () => (selected() || state.multi.size) && (removeSelected(), true),
+            regionStart: () => !!view && (view.setRegionEdge("start"), true),
+            regionEnd: () => !!view && (view.setRegionEdge("end"), true),
+            playRegion: () => !!view?.region && (view.playRegion(), true),
+            seekBack: () => seekBy(-5),
+            seekForward: () => seekBy(5),
+            seekStart: () => seekBy(-1e9),
+            zoomIn: () => !!view && (view.zoomIn(), true),
+            zoomOut: () => !!view && (view.zoomOut(), true),
+            zoomFit: () => !!view && (view.zoomFit(), true),
+            prevProject: () => stepProject(-1),
+            nextProject: () => stepProject(1),
+            goSource: () => goSection("source"),
+            goStems: () => goSection("stems"),
+            goMidi: () => goSection("midi"),
+            reveal: () => !!selected() && (api.library.reveal(state.selectedId).catch(reportError), true)
+        }[act]?.();
+        if (handled) { e.preventDefault(); return; }
+        if (typing) return;
+        if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
         else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
     });
+}
+
+/** Çalan kaynağa (orijinal ya da mikser) göre ileri/geri sarar. */
+function seekBy(sec) {
+    if (mixer.isMounted() && !(view && !view.audio.paused)) mixer.seekBy(sec);
+    else if (view) view.seekBy(sec);
+    else return false;
+    return true;
+}
+
+/** Kitaplıkta bir önceki/sonraki şarkıya geçer. */
+function stepProject(dir) {
+    const items = visibleProjects();
+    if (!items.length) return false;
+    const cur = items.findIndex(p => p.id === state.selectedId);
+    const next = cur < 0 ? (dir > 0 ? 0 : items.length - 1) : cur + dir;
+    if (next < 0 || next >= items.length) return true;
+    moveActive(next, true);
+    return true;
+}
+
+function goSection(id) {
+    if (!selected()) return false;
+    goToSection(id, false);
+    return true;
 }
 
 function moveActive(index, selectToo = true) {

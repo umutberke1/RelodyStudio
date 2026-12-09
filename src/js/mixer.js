@@ -444,6 +444,8 @@ function bind(root) {
     });
 }
 
+export const seekBy = sec => seek(position() + sec);
+
 export function handleKey(e) {
     if (!m?.buffers) return false;
     const step = e.shiftKey ? 10 : 5;
