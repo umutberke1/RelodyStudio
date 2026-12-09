@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Portions Copyright 2022 Spotify AB (https://github.com/spotify/basic-pitch), licensed under the
+// Apache License, Version 2.0 (resources/licenses/Apache-2.0.txt). Modified by the Relody Studio
+// contributors: ported to JavaScript and restructured (see the notes below). Unlike the rest of
+// this repository (MIT), this file is distributed under the Apache License 2.0.
+//
 // Basic Pitch (Spotify, Apache 2.0) ile ses → nota. Pencereleme ve nota çözümü başvuru
 // uygulamasına (basic_pitch/inference.py, note_creation.py, @spotify/basic-pitch toMidi.ts)
 // sadık kalır; matrisler düz Float32Array olarak tutulur ve "melodia" adımı tek sıralı

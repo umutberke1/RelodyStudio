@@ -13,6 +13,12 @@ const models = require("./engine/models");
 const logger = require("./logger");
 const updater = require("./updater");
 
+// Geliştirme/test kancaları (ekran yakalama, yerel güncelleme sunucusu, dışa aktarma klasörü) dağıtılan
+// sürümde ortam değişkeniyle açılamasın: güncelleme kaynağı değiştirilemez, sayfaya kod çalıştırılamaz.
+if (app.isPackaged) {
+    for (const key of ["RELODY_CAPTURE", "RELODY_CAPTURE_STEPS", "RELODY_UPDATE_FEED", "RELODY_EXPORT_DIR"]) delete process.env[key];
+}
+
 // Veri konumları (Windows kuralları):
 //   %APPDATA%\Relody Studio\settings.json        dolaşan kullanıcı ayarları (küçük)
 //   %LOCALAPPDATA%\Relody Studio\Models          indirilen ayırma modelleri (büyük, makineye özel)
@@ -327,7 +333,8 @@ function createWindow() {
     });
     win.setMenu(null);
     win.webContents.setWindowOpenHandler(({ url }) => {
-        if (/^https:/.test(url)) shell.openExternal(url);
+        // Yalnızca geçerli https adresleri tarayıcıda açılır; file:, javascript: vb. reddedilir.
+        try { if (new URL(url).protocol === "https:") shell.openExternal(url); } catch { /* geçersiz adres */ }
         return { action: "deny" };
     });
     // Sürüklenen bir dosya pencereyi o dosyaya götürmesin; sürükle-bırak arayüzde ele alınır.
@@ -335,7 +342,7 @@ function createWindow() {
         if (!url.startsWith(APP_ORIGIN)) event.preventDefault();
     });
     win.loadURL(APP_ORIGIN + "index.html");
-    if (process.argv.includes("--devtools")) win.webContents.openDevTools({ mode: "detach" });
+    if (!app.isPackaged && process.argv.includes("--devtools")) win.webContents.openDevTools({ mode: "detach" });
     return win;
 }
 
