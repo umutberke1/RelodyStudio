@@ -89,7 +89,7 @@
       {
         "provider": "github",
         "owner": "umutberke1",
-        "repo": "RelodyStudio-releases",
+        "repo": "RelodyStudio",
         "releaseType": "release"
       }
     ]
