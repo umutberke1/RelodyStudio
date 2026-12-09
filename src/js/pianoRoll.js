@@ -40,6 +40,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     let pps = 50;                  // saniye başına piksel
     let scroll = 0;                // sol kenardaki saniye
     let playhead = 0;
+    let followPlayhead = false;    // çalarken çizgiyi izle (kullanıcı açar)
     let fitted = true;             // boyut değişince sığdırmayı koru
     let hover = null;
     let tool = "select";
@@ -374,6 +375,24 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         commit(before, "transpose");
     }
 
+    /** Ses şiddeti (1–127): fn(eski) → yeni. Seçim varsa seçili notalar, yoksa görünen izler. */
+    function changeVelocity(fn) {
+        const list = targets();
+        if (!list.length) return;
+        const next = list.map(({ note }) => clamp(Math.round(fn(note[3])), 1, 127));
+        if (list.every(({ note }, i) => note[3] === next[i])) return;
+        const before = snapshot(new Set(list.map(x => x.tr.key)));
+        list.forEach(({ note }, i) => { note[3] = next[i]; });
+        commit(before, "velocity");
+    }
+    const setVelocity = v => changeVelocity(() => v);
+    const adjustVelocity = d => changeVelocity(v => v + d);
+    /** Düzenlenecek notaların ortalama şiddeti (nota yoksa null). */
+    function averageVelocity() {
+        const list = targets();
+        return list.length ? Math.round(list.reduce((s, { note }) => s + note[3], 0) / list.length) : null;
+    }
+
     /** Başlangıç ve bitişi ızgaraya oturtur; strength 0–1 (1 = tam). */
     function quantize(grid, strength = 1) {
         const list = targets();
@@ -702,14 +721,15 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         setPlayhead(sec, follow) {
             playhead = sec;
             // Çalarken çizgi görünümün sağına yaklaşırsa sayfa çevir.
-            if (follow && !fitted && (sec > scroll + visibleSec() * 0.92 || sec < scroll)) {
+            if (follow && followPlayhead && !fitted && (sec > scroll + visibleSec() * 0.92 || sec < scroll)) {
                 scroll = clamp(sec - visibleSec() * 0.08, 0, maxScroll());
                 syncScroller();
             }
             request();
         },
+        setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
-        zoom, zoomTo, fit, scrollBy, transpose, quantize, removeSelected, selectAll, clearSelection,
+        zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, quantize, removeSelected, selectAll, clearSelection,
         destroy() { resize.disconnect(); cancelAnimationFrame(raf); }
     };
 }

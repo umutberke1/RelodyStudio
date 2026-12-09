@@ -2,7 +2,7 @@ const fs = require("fs/promises");
 const path = require("path");
 
 const DEFAULTS = { language: null, sidebarWidth: 288, device: "auto", stemModel: "htdemucs", stemMode: "4", customStems: ["vocals", "drums"],
-    midi: { sensitivity: 50, minNoteMs: 80, mono: true, cleanHarmonics: true },
+    midi: { sensitivity: 50, minNoteMs: 80, mono: true, cleanHarmonics: true, velocityFromLevel: true },
     importMode: "link", libraryRoot: null, autoUpdate: true, onboarded: false, snapToBeat: false, theme: "system", shortcuts: {} };
 const SHORTCUT_ACTIONS = ["add", "search", "undo", "redo", "rename", "remove", "settings", "help", "play", "regionStart", "regionEnd"];
 const LANGUAGES = ["tr", "en"];
@@ -64,7 +64,8 @@ function sanitizeMidi(m) {
         sensitivity: num(m?.sensitivity, 0, 100, d.sensitivity),
         minNoteMs: num(m?.minNoteMs, 30, 500, d.minNoteMs),
         mono: typeof m?.mono === "boolean" ? m.mono : d.mono,
-        cleanHarmonics: typeof m?.cleanHarmonics === "boolean" ? m.cleanHarmonics : d.cleanHarmonics
+        cleanHarmonics: typeof m?.cleanHarmonics === "boolean" ? m.cleanHarmonics : d.cleanHarmonics,
+        velocityFromLevel: typeof m?.velocityFromLevel === "boolean" ? m.velocityFromLevel : d.velocityFromLevel
     };
 }
 

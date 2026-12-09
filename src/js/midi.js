@@ -206,6 +206,8 @@ function formView(project) {
                 <span>${escapeHtml(t("midi.mono"))} <span class="field-hint">${escapeHtml(t("midi.mono.hint"))}</span></span></label>
             <label class="check"><input type="checkbox" name="midi-clean"${s.cleanHarmonics ? " checked" : ""}>
                 <span>${escapeHtml(t("midi.clean"))} <span class="field-hint">${escapeHtml(t("midi.clean.hint"))}</span></span></label>
+            <label class="check"><input type="checkbox" name="midi-velocity"${s.velocityFromLevel !== false ? " checked" : ""}>
+                <span>${escapeHtml(t("midi.velocity"))} <span class="field-hint">${escapeHtml(t("midi.velocity.hint"))}</span></span></label>
         </fieldset>
         <p class="region-note${region ? " is-set" : ""}">${escapeHtml(region ? t(region === regionOf(project) ? "region.process" : "region.stems", { range: regionText(region) }) : t("region.whole"))}</p>
         <div class="panel-foot">
@@ -436,6 +438,7 @@ function resultView(project, data) {
         <span class="stem-chip" data-stem="${k}"><i></i>${escapeHtml(sourceLabel(k))}</span></label>`).join("");
     const midiLevel = levelPref("midiLevel", 100), origLevel = levelPref("origLevel", 55);
     const snap = snapPref();
+    const follow = pref("follow", "0") === "1";
     return `
         <div class="panel-head">
             <div>
@@ -473,25 +476,42 @@ function resultView(project, data) {
         </div>
         <div class="result-row midi-tracks">${tracks}</div>
         <div class="midi-toolbar" role="toolbar" aria-label="${escapeHtml(t("midi.edit.toolbar"))}">
-            <div class="tool-seg" role="group" aria-label="${escapeHtml(t("midi.tool"))}">
-                <button class="seg-btn" type="button" data-midi-action="tool" data-tool="select" aria-pressed="true" title="${escapeHtml(t("midi.tool.select"))} (V)">${ICONS.cursor}<span>${escapeHtml(t("midi.tool.selectShort"))}</span></button>
-                <button class="seg-btn" type="button" data-midi-action="tool" data-tool="zoom" aria-pressed="false" title="${escapeHtml(t("midi.tool.zoom"))} (Z)">${ICONS.zoomRect}<span>${escapeHtml(t("midi.tool.zoomShort"))}</span></button>
+            <div class="toolbar-row">
+                <div class="tool-seg" role="group" aria-label="${escapeHtml(t("midi.tool"))}">
+                    <button class="seg-btn" type="button" data-midi-action="tool" data-tool="select" aria-pressed="true" title="${escapeHtml(t("midi.tool.select"))} (V)">${ICONS.cursor}<span>${escapeHtml(t("midi.tool.selectShort"))}</span></button>
+                    <button class="seg-btn" type="button" data-midi-action="tool" data-tool="zoom" aria-pressed="false" title="${escapeHtml(t("midi.tool.zoom"))} (Z)">${ICONS.zoomRect}<span>${escapeHtml(t("midi.tool.zoomShort"))}</span></button>
+                </div>
+                <span class="tool-sep" aria-hidden="true"></span>
+                <label class="bpm-field" title="${escapeHtml(t("midi.snap.hint"))}">
+                    <span class="field-label">${escapeHtml(t("midi.snap"))}</span>
+                    <select name="midi-snap">${SNAP_KEYS.map(k => `<option value="${k}"${k === snap ? " selected" : ""}>${escapeHtml(t(`midi.snap.${k}`))}</option>`).join("")}</select>
+                </label>
+                <button class="btn btn-ghost btn-small" type="button" data-midi-action="quantize" title="${escapeHtml(t("midi.quantize.hint"))}">${ICONS.grid}<span>${escapeHtml(t("midi.quantize"))}</span></button>
+                <div class="toolbar-end">
+                    <button class="btn btn-ghost btn-small" type="button" data-midi-action="follow" aria-pressed="${follow}" title="${escapeHtml(t("midi.follow.hint"))}">${ICONS.follow}<span>${escapeHtml(t("midi.follow"))}</span></button>
+                    <div class="zoom-group" role="group" aria-label="${escapeHtml(t("midi.zoom"))}">
+                        <button class="btn btn-ghost btn-icon" type="button" data-midi-action="zoom-out" title="${escapeHtml(t("midi.zoom.out"))}" aria-label="${escapeHtml(t("midi.zoom.out"))}">${ICONS.minus}</button>
+                        <button class="btn btn-ghost btn-icon" type="button" data-midi-action="zoom-fit" title="${escapeHtml(t("midi.zoom.fit"))}" aria-label="${escapeHtml(t("midi.zoom.fit"))}">${ICONS.fit}</button>
+                        <button class="btn btn-ghost btn-icon" type="button" data-midi-action="zoom-in" title="${escapeHtml(t("midi.zoom.in"))}" aria-label="${escapeHtml(t("midi.zoom.in"))}">${ICONS.plus}</button>
+                    </div>
+                </div>
             </div>
-            <label class="bpm-field" title="${escapeHtml(t("midi.snap.hint"))}">
-                <span class="field-label">${escapeHtml(t("midi.snap"))}</span>
-                <select name="midi-snap">${SNAP_KEYS.map(k => `<option value="${k}"${k === snap ? " selected" : ""}>${escapeHtml(t(`midi.snap.${k}`))}</option>`).join("")}</select>
-            </label>
-            <div class="tool-group" role="group" aria-label="${escapeHtml(t("midi.transpose"))}">
-                <span class="field-label">${escapeHtml(t("midi.transpose"))}</span>
-                ${TRANSPOSE_STEPS.map(n => `<button class="btn btn-ghost btn-small" type="button" data-midi-action="transpose" data-semi="${n}" title="${escapeHtml(t(Math.abs(n) === 12 ? "midi.transpose.octave" : "midi.transpose.semi", { n: n > 0 ? `+${n}` : `${n}` }))}">${n > 0 ? "+" : "−"}${Math.abs(n)}</button>`).join("")}
-            </div>
-            <button class="btn btn-ghost btn-small" type="button" data-midi-action="quantize" title="${escapeHtml(t("midi.quantize.hint"))}">${ICONS.grid}<span>${escapeHtml(t("midi.quantize"))}</span></button>
-            <button class="btn btn-ghost btn-small" type="button" data-midi-action="delete-notes" disabled title="${escapeHtml(t("midi.delete.hint"))}">${ICONS.trash}<span>${escapeHtml(t("midi.delete"))}</span></button>
-            <span class="midi-selinfo" data-midi="selinfo">${escapeHtml(t("midi.selection.none"))}</span>
-            <div class="zoom-group" role="group" aria-label="${escapeHtml(t("midi.zoom"))}">
-                <button class="btn btn-ghost btn-icon" type="button" data-midi-action="zoom-out" title="${escapeHtml(t("midi.zoom.out"))}" aria-label="${escapeHtml(t("midi.zoom.out"))}">${ICONS.minus}</button>
-                <button class="btn btn-ghost btn-icon" type="button" data-midi-action="zoom-fit" title="${escapeHtml(t("midi.zoom.fit"))}" aria-label="${escapeHtml(t("midi.zoom.fit"))}">${ICONS.fit}</button>
-                <button class="btn btn-ghost btn-icon" type="button" data-midi-action="zoom-in" title="${escapeHtml(t("midi.zoom.in"))}" aria-label="${escapeHtml(t("midi.zoom.in"))}">${ICONS.plus}</button>
+            <div class="toolbar-row">
+                <div class="tool-group" role="group" aria-label="${escapeHtml(t("midi.transpose"))}">
+                    <span class="field-label">${escapeHtml(t("midi.transpose"))}</span>
+                    ${TRANSPOSE_STEPS.map(n => `<button class="btn btn-ghost btn-small" type="button" data-midi-action="transpose" data-semi="${n}" title="${escapeHtml(t(Math.abs(n) === 12 ? "midi.transpose.octave" : "midi.transpose.semi", { n: n > 0 ? `+${n}` : `${n}` }))}">${n > 0 ? "+" : "−"}${Math.abs(n)}</button>`).join("")}
+                </div>
+                <span class="tool-sep" aria-hidden="true"></span>
+                <div class="tool-group" role="group" aria-label="${escapeHtml(t("midi.vel"))}" title="${escapeHtml(t("midi.vel.hint"))}">
+                    <span class="field-label">${escapeHtml(t("midi.vel"))}</span>
+                    <button class="btn btn-ghost btn-small" type="button" data-midi-action="vel-adjust" data-delta="-10" aria-label="${escapeHtml(t("midi.vel.down"))}">−10</button>
+                    <input class="vel-slider" type="range" name="midi-vel-set" min="1" max="127" step="1" value="100" aria-label="${escapeHtml(t("midi.vel"))}" aria-valuetext="100">
+                    <output data-midi="vel-out">100</output>
+                    <button class="btn btn-ghost btn-small" type="button" data-midi-action="vel-adjust" data-delta="10" aria-label="${escapeHtml(t("midi.vel.up"))}">+10</button>
+                </div>
+                <span class="tool-sep" aria-hidden="true"></span>
+                <button class="btn btn-ghost btn-small" type="button" data-midi-action="delete-notes" disabled title="${escapeHtml(t("midi.delete.hint"))}">${ICONS.trash}<span>${escapeHtml(t("midi.delete"))}</span></button>
+                <span class="midi-selinfo" data-midi="selinfo">${escapeHtml(t("midi.selection.none"))}</span>
             </div>
         </div>
         <div class="roll-wrap">
@@ -566,6 +586,8 @@ async function mountResult(el, project) {
     });
     r.seek = seek;
     r.showPosition = showPosition;
+    r.roll.setFollow(pref("follow", "0") === "1");
+    syncVelocityUi(r);
 }
 
 /** Yakalama ızgarası saniye cinsinden (kapalıysa 0). */
@@ -574,7 +596,21 @@ function snapSeconds(r) {
     return beats ? beats * 60 / (r.data.bpm || 120) : 0;
 }
 
+/** Şiddet kaydırıcısını düzenlenecek notaların (seçim ya da görünen izler) ortalamasına getirir. */
+function syncVelocityUi(r) {
+    const v = r.roll?.averageVelocity();
+    const slider = r.el.querySelector('input[name="midi-vel-set"]');
+    if (!slider) return;
+    slider.disabled = v == null;
+    if (v == null) return;
+    slider.value = String(v);
+    slider.setAttribute("aria-valuetext", String(v));
+    const out = r.el.querySelector('[data-midi="vel-out"]');
+    if (out) out.textContent = String(v);
+}
+
 function updateSelectionUi(r, n) {
+    syncVelocityUi(r);
     const info = r.el.querySelector('[data-midi="selinfo"]');
     if (info) info.textContent = n ? t("midi.selection.count", { n }) : t("midi.selection.none");
     const del = r.el.querySelector('[data-midi-action="delete-notes"]');
@@ -603,6 +639,7 @@ function onNotesEdited(r, { before, label }) {
     for (const k of before.keys()) r.dirty.add(k);
     scheduleSave(r);
     updateCounts(r);
+    syncVelocityUi(r);
     if (r.preview.playing) startPreview();
 }
 
@@ -631,6 +668,7 @@ async function applyNotes(projectId, map) {
     if (r) {
         for (const [k, notes] of map) { r.roll.setNotes(k, notes); r.dirty.delete(k); }
         updateCounts(r);
+        syncVelocityUi(r);
         if (r.preview.playing) startPreview();
     }
     const tracks = Object.fromEntries([...map].map(([k, notes]) => [k, { notes }]));
@@ -870,6 +908,13 @@ export function handleClick(e) {
     else if (action === "tool" && res) { res.roll.setTool(btn.dataset.tool); updateToolUi(res, res.roll.tool); }
     else if (action === "transpose" && res) res.roll.transpose(Number(btn.dataset.semi));
     else if (action === "quantize" && res) res.roll.quantize(snapSeconds(res) || 60 / (res.data.bpm || 120) / 4);
+    else if (action === "follow" && res) {
+        const on = btn.getAttribute("aria-pressed") !== "true";
+        btn.setAttribute("aria-pressed", String(on));
+        setPref("follow", on ? "1" : "0");
+        res.roll.setFollow(on);
+    }
+    else if (action === "vel-adjust" && res) res.roll.adjustVelocity(Number(btn.dataset.delta));
     else if (action === "delete-notes" && res) res.roll.removeSelected();
     return true;
 }
@@ -888,15 +933,16 @@ export async function handleChange(e) {
         if (name === "midi-sensitivity") s.sensitivity = Number(e.target.value);
         else s.minNoteMs = Number(e.target.value);
         await host.saveSettings({ midi: s });
-    } else if (name === "midi-mono" || name === "midi-clean") {
+    } else if (name === "midi-mono" || name === "midi-clean" || name === "midi-velocity") {
         const s = midiSettings();
-        s[name === "midi-mono" ? "mono" : "cleanHarmonics"] = e.target.checked;
+        s[{ "midi-mono": "mono", "midi-clean": "cleanHarmonics", "midi-velocity": "velocityFromLevel" }[name]] = e.target.checked;
         await host.saveSettings({ midi: s });
     } else if (name === "midi-track" && res) {
         const key = e.target.value;
         if (e.target.checked) res.enabled.add(key); else res.enabled.delete(key);
         res.roll.setVisible(key, e.target.checked);
         res.preview.setTrackEnabled(key, e.target.checked);
+        syncVelocityUi(res);
     } else if (name === "midi-original" && res) {
         res.originalWanted = e.target.checked;
         res.el.querySelector('[data-midi="mix"]').hidden = !e.target.checked;
@@ -915,6 +961,8 @@ export async function handleChange(e) {
     } else if (name === "midi-seek" && res) {
         res.scrubbing = false;
         res.seek(Number(e.target.value));
+    } else if (name === "midi-vel-set" && res) {
+        res.roll.setVelocity(Number(e.target.value));
     } else if ((name === "midi-level" || name === "midi-orig-level") && res) {
         setPref(name === "midi-level" ? "midiLevel" : "origLevel", e.target.value);
     } else if (name === "midi-bpm" && res) {
@@ -964,7 +1012,7 @@ export function handleInput(e) {
     if (input.name === "midi-level") res?.preview.setMidiLevel(input.value / 100);
     else if (input.name === "midi-orig-level") res?.preview.setOriginalLevel(input.value / 100);
     const out = input.parentElement.querySelector("output");
-    const text = input.name === "midi-min-note" ? `${input.value} ms` : `${input.value}%`;
+    const text = input.name === "midi-min-note" ? `${input.value} ms` : input.name === "midi-vel-set" ? input.value : `${input.value}%`;
     if (out) out.textContent = text;
     input.setAttribute("aria-valuetext", text);
 }

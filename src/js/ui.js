@@ -23,6 +23,7 @@ export const ICONS = {
     check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>',
     cursor: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v10l2.8-2.6 1.9 4 1.6-.8-1.9-3.9H12z"/></svg>',
     zoomRect: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5M5.5 7h3M7 5.5v3"/></svg>',
+    follow: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12"/><path d="M4 5.5 1.8 8 4 10.5M12 5.5 14.2 8 12 10.5"/></svg>',
     grid: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3v10M6.5 3v10M10.5 3v10M14 3v10"/><rect x="3.5" y="5" width="3" height="2" rx=".5"/><rect x="7.5" y="9" width="3" height="2" rx=".5"/></svg>',
     follow: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M3 5l-1.5 3L3 11M13 5l1.5 3L13 11"/></svg>',
     reveal: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.5h4.9A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.5 8.5 8 7l1.5 1.5"/></svg>',

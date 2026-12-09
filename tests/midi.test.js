@@ -208,6 +208,15 @@ test("transcribe: velocity gerçek ses seviyesini izler", async () => {
     for (let i = 1; i < vel.length; i++) assert.ok(vel[i] > vel[i - 1] + 5, `velocity artmalı: ${vel}`);
 });
 
+test("transcribe: velocityFromLevel kapalıyken tüm notalar sabit şiddette", async () => {
+    const session = await ort.InferenceSession.create(bp.MODEL_PATH, { executionProviders: ["cpu"] });
+    const audio = synthVoice([0.1, 0.8].map((g, k) => [60, 0.3 + k * 0.6, 0.5, g]), 2, { harm: 5 });
+    const vel = (await bp.transcribe(session, audio, { velocityFromLevel: false }, { ort })).map(n => n[3]);
+    assert.equal(vel.length, 2);
+    assert.equal(new Set(vel).size, 1);
+    assert.equal(require("../electron/midi").sourceOptions("mix", { velocityFromLevel: false }).velocityFromLevel, false);
+});
+
 test("onsetOffset: tepeye parabol oturtur, tepe değilse 0", () => {
     const n = 5, on = new Float32Array(n * bp.N_PITCH);
     const set = (t, v) => { on[t * bp.N_PITCH + 10] = v; };
