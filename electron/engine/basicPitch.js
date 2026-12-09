@@ -274,6 +274,15 @@ function joinHeldNotes(notes, frames, onsets, n = Infinity, { maxGap = 7, shortG
 }
 
 /**
+ * Aynı perdedeki bir notanın hemen ardından gelen kısa ve zayıf parça, çoğunlukla sönen notanın
+ * yankısı/kuyruğudur; önizlemede aynı tuş kesik kesik tekrar basılıyormuş gibi duyulur. Atılır.
+ */
+function dropTailFragments(notes, { maxLen = 20, maxGap = 40, minAmp = 0.45 } = {}) {
+    return notes.filter(nt => !(nt.end - nt.start <= maxLen && nt.amp < minAmp
+        && notes.some(o => o !== nt && o.pitch === nt.pitch && o.end <= nt.start + 1 && nt.start - o.end <= maxGap)));
+}
+
+/**
  * Tek sesli kaynaklar (vokal, bas) için: aynı anda tek nota. Sonra başlayan nota öncekini keser;
  * çok daha zayıfsa (yankı, armonik) atılır ya da öncekinin bitişine kaydırılır.
  */
@@ -602,6 +611,7 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
     } else {
         notes = decodeNotes(frames, onsets, n, { onsetThresh, frameThresh, minNoteLen, minFreq, maxFreq, melodiaMinAmp: frameThresh + 0.2 });
         notes = joinHeldNotes(notes, frames, onsets, n, { frameThresh, restrike: onsetThresh + 0.1 });
+        notes = dropTailFragments(notes, { minAmp: frameThresh + 0.15 });
         if (opts.cleanHarmonics !== false) notes = removeGhostHarmonics(notes);
         if (opts.gate) notes = gateNotes(notes, input, opts.gate);
     }
@@ -625,6 +635,6 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
 }
 
 module.exports = {
-    SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, monophonic,
+    SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, dropTailFragments, monophonic,
     removeGhostHarmonics, gateNotes, normalize, trackMono, mergeBlips, onsetOffset, velocities, transcribe
 };

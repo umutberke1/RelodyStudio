@@ -149,6 +149,18 @@ test("mergeBlips: vibrato tepesi ve kayarak giriş tek notaya katılır", () => 
     assert.deepEqual(out.map(x => [x.pitch, x.start, x.end]), [[55, 0, 80], [62, 100, 160], [64, 160, 170]]);
 });
 
+test("dropTailFragments: aynı perdenin ardından gelen kısa zayıf parça atılır, güçlü ve yalnız notalar kalır", () => {
+    const out = bp.dropTailFragments([
+        { pitch: 57, start: 0, end: 40, amp: 0.7 },
+        { pitch: 57, start: 50, end: 59, amp: 0.33 },   // kuyruk parçası: atılır
+        { pitch: 57, start: 70, end: 90, amp: 0.8 },    // zayıf değil: kalır
+        { pitch: 76, start: 200, end: 208, amp: 0.35 }, // öncesinde aynı perde yok: kalır
+        { pitch: 52, start: 0, end: 30, amp: 0.6 },
+        { pitch: 52, start: 200, end: 210, amp: 0.34 }  // önceki nota çok uzakta: kalır
+    ], { minAmp: 0.45 });
+    assert.deepEqual(out.map(x => [x.pitch, x.start]), [[57, 0], [57, 70], [76, 200], [52, 0], [52, 200]]);
+});
+
 test("transcribe: gerçek modelle sentetik melodi doğru perde ve zamanlamayla çıkar", async () => {
     const SR = bp.SR;
     const melody = [60, 62, 64, 65, 67, 69, 71, 72, 48];
