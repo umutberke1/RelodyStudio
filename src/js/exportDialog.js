@@ -208,7 +208,10 @@ function onEvent(e) {
     state.results = e.results || [];
     if (e.type === "done") {
         state.phase = "done";
-        toast(state.results.length === 1 ? t("export.toast.one") : t("export.toast", { n: state.results.length }));
+        const files = state.results.map(r => r.file);
+        toast(files.length === 1 ? files[0].split(/[\\/]/).pop() : t("export.toast.body", { n: files.length }), {
+            title: t("export.toast.title"), go: () => api.exporter.reveal(files[0]), goLabel: t("project.reveal")
+        });
     } else if (e.type === "cancelled") {
         return finishCancelled();
     } else {

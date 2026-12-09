@@ -1,3 +1,4 @@
+import { t } from "./i18n.js";
 export const $ = sel => document.querySelector(sel);
 
 export const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -24,10 +25,76 @@ export const ICONS = {
 
 /* ---------------- Bildirimler ---------------- */
 
-export function toast(message, { error = false } = {}) {
+const TOAST_ICONS = {
+    success: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 8.5 2.5 2.5L12 5.5"/></svg>',
+    error: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.5v4.25"/><circle cx="8" cy="11.25" r="0.6" fill="currentColor" stroke="none"/></svg>',
+    info: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 7.25v4"/><circle cx="8" cy="4.9" r="0.6" fill="currentColor" stroke="none"/></svg>',
+    undo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5 3 6l2.5 2.5"/><path d="M3 6h6.5a3.5 3.5 0 0 1 0 7H7"/></svg>'
+};
+const MAX_TOASTS = 3;
+let navigate = null;
+
+/** Bildirime tıklanınca { projectId, section } hedefine gitmek için app.js'in verdiği işlev. */
+export function setToastNavigator(fn) { navigate = fn; }
+
+/**
+ * Sağ altta kısa bildirim.
+ * message: tek satırlık metin; title verilirse ikinci satır (genelde proje adı) olur.
+ * opts: { error, kind: "success"|"info"|"error"|"undo", title, go: işlev | { projectId, section },
+ *         goLabel, action: { label, run }, key (aynı anahtarlı eski bildirimin yerini alır) }
+ */
+export function toast(message, opts = {}) {
+    const kind = opts.error ? "error" : opts.kind || (opts.title ? "success" : "info");
+    const host = $("#toasts");
+    if (opts.key) for (const old of host.querySelectorAll(".toast")) if (old.dataset.key === opts.key) old.remove();
+
     const el = document.createElement("div");
-    el.className = "toast" + (error ? " is-error" : "");
-    el.textContent = message;
-    $("#toasts").append(el);
-    setTimeout(() => el.remove(), error ? 8000 : 4000);
+    el.className = `toast is-${kind}`;
+    el.setAttribute("role", kind === "error" ? "alert" : "status");
+    if (opts.key) el.dataset.key = opts.key;
+    const go = typeof opts.go === "function" ? opts.go : opts.go && navigate ? () => navigate(opts.go) : null;
+    if (go) el.classList.add("is-link");
+
+    el.innerHTML = `
+        <span class="toast-icon">${TOAST_ICONS[kind] || TOAST_ICONS.info}</span>
+        <div class="toast-text">
+            ${opts.title ? `<strong class="toast-title">${escapeHtml(opts.title)}</strong>` : ""}
+            <span class="${opts.title ? "toast-body" : "toast-title"}">${escapeHtml(message)}</span>
+        </div>
+        <div class="toast-buttons">
+            ${opts.action ? `<button class="toast-btn" type="button" data-toast="action">${escapeHtml(opts.action.label)}</button>` : ""}
+            ${go ? `<button class="toast-btn is-go" type="button" data-toast="go">${escapeHtml(opts.goLabel || t("toast.open"))}</button>` : ""}
+        </div>
+        <button class="toast-close" type="button" data-toast="close" title="${escapeHtml(t("common.close"))}" aria-label="${escapeHtml(t("common.close"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>`;
+
+    const dismiss = () => {
+        if (!el.isConnected || el.classList.contains("is-leaving")) return;
+        clearTimeout(timer);
+        el.classList.add("is-leaving");
+        el.addEventListener("animationend", () => el.remove(), { once: true });
+        setTimeout(() => el.remove(), 400);   // animasyon kapalıysa
+    };
+    el.addEventListener("click", e => {
+        const which = e.target.closest("[data-toast]")?.dataset.toast;
+        if (which === "close") return dismiss();
+        if (which === "action") { opts.action.run(); return dismiss(); }
+        // Bildirimin herhangi bir yeri hedefe götürür; metin seçimi tıklama sayılmaz.
+        if (go && (which === "go" || !getSelection().toString())) { go(); dismiss(); }
+    });
+
+    // Süre: hata ve eylem içerenler daha uzun; üzerine gelince ya da odaklanınca durur.
+    const duration = kind === "error" ? 9000 : opts.action || go ? 7000 : 4500;
+    let timer = 0, left = duration, started = 0;
+    const run = () => { started = Date.now(); timer = setTimeout(dismiss, left); };
+    const pause = () => { clearTimeout(timer); left = Math.max(1500, left - (Date.now() - started)); };
+    el.addEventListener("pointerenter", pause);
+    el.addEventListener("pointerleave", run);
+    el.addEventListener("focusin", pause);
+    el.addEventListener("focusout", e => { if (!el.contains(e.relatedTarget)) run(); });
+
+    host.append(el);
+    const shown = host.querySelectorAll(".toast:not(.is-leaving)");
+    for (let k = 0; k < shown.length - MAX_TOASTS; k++) shown[k].remove();
+    run();
+    return { dismiss };
 }

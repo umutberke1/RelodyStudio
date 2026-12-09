@@ -238,15 +238,17 @@ function onEngineEvent(e) {
         lastError = null;
         if (formOpenFor === finished.projectId) formOpenFor = null;
         host.onProjectUpdated(e.project);
-        toast(t("toast.stems.done", { name: e.project.name }));
+        toast(e.project.name, { title: t("toast.stems.title"), go: { projectId: e.project.id, section: "stems" }, goLabel: t("toast.go.mixer") });
         refreshModelStatus();
     } else if (e.type === "cancelled") {
-        toast(t("toast.stems.cancelled"));
+        toast(host.getProject(finished.projectId)?.name ?? "", { title: t("toast.stems.cancelled"), kind: "info" });
         rerender(finished.projectId);
     } else {
         console.error("Stem separation failed:", e.code, e.message);
         lastError = { projectId: finished.projectId, code: t(`error.${e.code}`) !== `error.${e.code}` ? e.code : "FAILED" };
-        toast(t(`error.${lastError.code}`), { error: true });
+        toast(host.getProject(finished.projectId)?.name ?? "", {
+            title: t(`error.${lastError.code}`), error: true, go: { projectId: finished.projectId, section: "stems" }, goLabel: t("toast.go.details")
+        });
         rerender(finished.projectId);
         refreshModelStatus();
     }
@@ -306,8 +308,8 @@ async function start(project) {
         if (!cancelled) {
             console.error(err);
             lastError = { projectId: project.id, code: err.code && t(`error.${err.code}`) !== `error.${err.code}` ? err.code : "FAILED" };
-            toast(t(`error.${lastError.code}`), { error: true });
-        } else toast(t("toast.stems.cancelled"));
+            toast(project.name, { title: t(`error.${lastError.code}`), error: true, go: { projectId: project.id, section: "stems" }, goLabel: t("toast.go.details") });
+        } else toast(project.name, { title: t("toast.stems.cancelled"), kind: "info" });
         rerender(project.id);
         host.rerenderLibrary();
     }

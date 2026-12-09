@@ -9,6 +9,22 @@ const TIMBRE = {
     vocals: { type: "sine", cutoff: 0, level: 0.3 },
     default: { type: "triangle", cutoff: 0, level: 0.24 }
 };
+// Seçilebilir enstrümanlar: katmanlar (osilatör tipi, harmonik çarpanı m, seviye g, detune cents),
+// zarf (attack sn, sustain oranı, tau = sönme zaman sabiti sn, release sn), isteğe bağlı filtre ve vibrato.
+// sustain 0 ise nota vurmalı çalgı gibi kendiliğinden söner.
+export const INSTRUMENTS = {
+    piano: { level: 0.3, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.35 }, { type: "sine", m: 3, g: 0.12 }], attack: 0.004, sustain: 0, tau: 0.8, release: 0.12 },
+    epiano: { level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.4, cents: 4 }, { type: "sine", m: 7, g: 0.05 }], attack: 0.004, sustain: 0, tau: 0.7, release: 0.15 },
+    organ: { level: 0.15, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.5 }, { type: "sine", m: 4, g: 0.25 }, { type: "sine", m: 0.5, g: 0.5 }], attack: 0.012, sustain: 1, tau: 0.05, release: 0.04 },
+    guitar: { level: 0.2, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "triangle", m: 2, g: 0.3 }], attack: 0.002, sustain: 0, tau: 0.6, release: 0.1, cutoff: 2600 },
+    bass: { level: 0.24, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 0.5, g: 0.5 }], attack: 0.006, sustain: 0.6, tau: 0.3, release: 0.08, cutoff: 700 },
+    strings: { level: 0.11, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -8 }, { type: "sawtooth", m: 1, g: 1, cents: 8 }], attack: 0.14, sustain: 1, tau: 0.1, release: 0.25, cutoff: 2400 },
+    flute: { level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.1 }], attack: 0.07, sustain: 1, tau: 0.1, release: 0.1, vibrato: 7 },
+    lead: { level: 0.12, layers: [{ type: "square", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.7, cents: 7 }], attack: 0.01, sustain: 0.8, tau: 0.2, release: 0.07, cutoff: 3200 },
+    bell: { level: 0.24, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 3, g: 0.3 }, { type: "sine", m: 5.4, g: 0.15 }], attack: 0.002, sustain: 0, tau: 0.5, release: 0.2 }
+};
+export const INSTRUMENT_KEYS = ["auto", ...Object.keys(INSTRUMENTS)];
+
 const hz = p => 440 * 2 ** ((p - 69) / 12);
 
 export function createPreview({ onEnded } = {}) {
@@ -39,6 +55,54 @@ export function createPreview({ onEnded } = {}) {
     }
 
     function voice(tr, n, t0, t1) {
+        const inst = run.instrument;
+        if (!inst) return voiceBasic(tr, n, t0, t1);
+        const amp = inst.level * (0.25 + 0.75 * (n[3] / 127) ** 1.4);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t0);
+        g.gain.linearRampToValueAtTime(amp, t0 + inst.attack);
+        g.gain.setTargetAtTime(amp * inst.sustain, t0 + inst.attack, inst.tau);
+        let end = Math.max(t1, t0 + 0.04);
+        if (!inst.sustain) end = Math.min(end, t0 + inst.tau * 5);
+        g.gain.cancelAndHoldAtTime?.(end);
+        g.gain.setTargetAtTime(0, end, inst.release / 3);
+        const stopAt = end + inst.release * 2;
+        let out = g;
+        if (inst.cutoff) {
+            const f = ctx.createBiquadFilter();
+            f.type = "lowpass";
+            f.frequency.value = Math.max(inst.cutoff, hz(n[0]) * 2.5);
+            g.connect(f);
+            out = f;
+        }
+        out.connect(tr.input);
+        const f0 = hz(n[0]);
+        let lfoGain = null;
+        if (inst.vibrato) {
+            const lfo = ctx.createOscillator();
+            lfo.frequency.value = inst.vibrato;
+            lfoGain = ctx.createGain();
+            lfoGain.gain.setValueAtTime(0, t0);
+            lfoGain.gain.linearRampToValueAtTime(10, t0 + 0.25);
+            lfo.connect(lfoGain);
+            lfo.start(t0);
+            lfo.stop(stopAt);
+        }
+        for (const l of inst.layers) {
+            const osc = ctx.createOscillator();
+            osc.type = l.type;
+            osc.frequency.value = f0 * l.m;
+            if (l.cents) osc.detune.value = l.cents;
+            lfoGain?.connect(osc.detune);
+            const lg = ctx.createGain();
+            lg.gain.value = l.g;
+            osc.connect(lg).connect(g);
+            osc.start(t0);
+            osc.stop(stopAt);
+        }
+    }
+
+    function voiceBasic(tr, n, t0, t1) {
         const timbre = TIMBRE[tr.key] || TIMBRE.default;
         const amp = timbre.level * (0.25 + 0.75 * (n[3] / 127) ** 1.4);
         const osc = ctx.createOscillator();
@@ -57,10 +121,10 @@ export function createPreview({ onEnded } = {}) {
     }
 
     /**
-     * tracks: [{ key, notes (başlangıca göre sıralı), enabled }], offset: sn,
+     * tracks: [{ key, notes (başlangıca göre sıralı), enabled }], offset: sn, instrument: "auto" | INSTRUMENTS anahtarı,
      * original: AudioBuffer | null, duration: sn
      */
-    function play({ tracks, offset, original, originalLevel = 0.55, duration }) {
+    function play({ tracks, offset, original, originalLevel = 0.55, duration, instrument = "auto" }) {
         stop();
         ensure();
         if (ctx.state === "suspended") ctx.resume();
@@ -76,7 +140,7 @@ export function createPreview({ onEnded } = {}) {
             gain.gain.value = t.enabled ? 1 : 0;
             let input = gain;
             const timbre = TIMBRE[t.key] || TIMBRE.default;
-            if (timbre.cutoff) {
+            if (timbre.cutoff && instrument === "auto") {
                 const f = ctx.createBiquadFilter();
                 f.type = "lowpass";
                 f.frequency.value = timbre.cutoff;
@@ -97,7 +161,7 @@ export function createPreview({ onEnded } = {}) {
             origin.src.connect(origin.gain).connect(bus);
             origin.src.start(startAt, Math.min(offset, original.duration));
         }
-        run = { bus, comp, startAt, offset, tracks: runTracks, origin, duration, timer: 0 };
+        run = { instrument: INSTRUMENTS[instrument] || null, bus, comp, startAt, offset, tracks: runTracks, origin, duration, timer: 0 };
         schedule();
         run.timer = setInterval(schedule, TICK_MS);
     }

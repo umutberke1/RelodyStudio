@@ -93,7 +93,7 @@ export function createSourcePlayer(root, project, host) {
         const len = length();
         drawWaveform(canvas, host.peaks.get(project.id) || null, progress(), colors, {
             from: player.view.from, to: player.view.to,
-            grid: player.tempo && len ? { ...player.tempo, duration: len } : null
+            grid: snapOn() && len ? { ...player.tempo, duration: len } : null
         });
     };
     const renderView = () => {

@@ -1,5 +1,5 @@
 import { t, setLanguage, resolveLanguage, formatDuration, formatBytes, formatDate, fold } from "./i18n.js";
-import { $, escapeHtml, ICONS, toast } from "./ui.js";
+import { $, escapeHtml, ICONS, toast, setToastNavigator } from "./ui.js";
 import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
@@ -8,6 +8,7 @@ import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
 import * as settingsDialog from "./settingsDialog.js";
 import * as history from "./history.js";
 import * as help from "./help.js";
+import { computePeaks } from "./waveform.js";
 
 const api = window.studio;
 
@@ -58,9 +59,10 @@ function itemBadges(p) {
     if (p.source.available === false) {
         return `<span class="item-missing" title="${escapeHtml(t("library.missing"))}">!</span>`;
     }
+    if (!p.stems && !p.midi) return "";
     return `<span class="item-badges">
-        <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t(p.stems ? "library.stems" : "library.noStems"))}"></i>
-        <i class="item-dot${p.midi ? " is-on" : ""}" data-kind="midi" title="${escapeHtml(t(p.midi ? "library.midi" : "library.noMidi"))}"></i>
+        ${p.stems ? `<span class="item-tag" data-kind="stems" title="${escapeHtml(t("library.stems"))}">${escapeHtml(t("tag.stems"))}</span>` : ""}
+        ${p.midi ? `<span class="item-tag" data-kind="midi" title="${escapeHtml(t("library.midi"))}">MIDI</span>` : ""}
     </span>`;
 }
 
@@ -109,9 +111,10 @@ async function handleImport(result) {
     for (const r of rejected) toast(t("toast.rejected", { name: r.name, reason: t("reason." + r.reason) }), { error: true });
     if (!added.length) return;
     await refreshLibrary();
-    toast(added.length === 1 ? t("toast.added.one", { name: added[0].name }) : t("toast.added.many", { n: added.length }));
     state.selectedId = null;
     select(added[0].id);
+    toast(added.length === 1 ? added[0].name : t("toast.added.manyBody", { name: added[0].name, n: added.length - 1 }),
+        { title: added.length === 1 ? t("toast.added.title") : t("toast.added.manyTitle", { n: added.length }), key: "import" });
 }
 
 const pickFiles = () => handleImport(api.library.pick()).catch(reportError);
@@ -146,10 +149,20 @@ function setupDragAndDrop() {
 
 /* ---------------- Ana alan ---------------- */
 
+let shownKey = null;
+
 function renderMain() {
     teardownView();
     const main = $("#main");
     const p = selected();
+    // Yalnızca proje değişince yumuşak giriş; aynı projenin yeniden çizimi titremesin.
+    const key = p ? p.id : state.projects.length ? "select" : "empty";
+    if (key !== shownKey) {
+        shownKey = key;
+        main.classList.remove("enter");
+        void main.offsetWidth;
+        main.classList.add("enter");
+    }
     if (!p) {
         main.innerHTML = state.projects.length ? `
             <div class="welcome"><p class="hint">${escapeHtml(t("welcome.select"))}</p></div>` : `
@@ -195,6 +208,7 @@ function renderMain() {
                     ${iconButton("reveal", "project.reveal", ICONS.folder)}
                     ${iconButton("delete", "project.delete", ICONS.trash)}
                 </div>
+                <nav class="section-nav" aria-label="${escapeHtml(t("sections.label"))}">${sectionNav(p)}</nav>
             </header>
 
             ${p.source.available === false ? `
@@ -211,6 +225,7 @@ function renderMain() {
     renderHistoryButtons();
     stems.mount($("#stem-mount"), p);
     midi.mount($("#midi-mount"), p);
+    setupSectionNav();
 }
 
 /** Ayırma bitince ya da meta değişince projeyi günceller; oynatıcıyı bozmadan yalnızca ilgili bölümleri çizer. */
@@ -303,7 +318,63 @@ async function saveMeta(id, meta) {
     }
 }
 
+/* ---------------- Bölüm gezintisi ---------------- */
+
+const SECTIONS = [
+    { id: "source", key: "sections.source", target: () => $("#main .player") },
+    { id: "stems", key: "sections.stems", target: () => $("#stem-section") },
+    { id: "midi", key: "sections.midi", target: () => $("#midi-section") }
+];
+
+function sectionNav(p) {
+    const done = { source: false, stems: Boolean(p.stems), midi: Boolean(p.midi) };
+    return SECTIONS.map(s => `
+        <button class="section-link" type="button" data-section="${s.id}">
+            <span>${escapeHtml(t(s.key))}</span>
+            ${done[s.id] ? `<span class="section-done" title="${escapeHtml(t(`library.${s.id}`))}">${ICONS.check}<span class="visually-hidden">${escapeHtml(t(`library.${s.id}`))}</span></span>` : ""}
+        </button>`).join("");
+}
+
+let sectionObserver = null;
+/** Başlık yapışkan; kaydırınca küçülür ve görünen bölümü işaretler. */
+function setupSectionNav() {
+    sectionObserver?.disconnect();
+    const main = $("#main"), head = $("#main .project-head");
+    if (!head) return;
+    // Histerezis: başlık küçülünce sayfa yüksekliği değişir; tek eşik olsaydı sınıf açılıp kapanarak titrerdi.
+    const onScroll = () => {
+        const y = main.scrollTop, stuck = head.classList.contains("is-stuck");
+        if (!stuck && y > 80) head.classList.add("is-stuck");
+        else if (stuck && y < 8) head.classList.remove("is-stuck");
+    };
+    main.onscroll = onScroll;
+    onScroll();
+    const visible = new Map();
+    sectionObserver = new IntersectionObserver(entries => {
+        for (const e of entries) visible.set(e.target, e.intersectionRatio);
+        // En çok görünen bölüm etkin sayılır.
+        let best = null, ratio = 0;
+        for (const s of SECTIONS) { const el = s.target(); const r = el ? visible.get(el) || 0 : 0; if (r > ratio) { ratio = r; best = s.id; } }
+        for (const b of head.querySelectorAll(".section-link")) b.classList.toggle("is-current", b.dataset.section === best);
+    }, { root: main, threshold: [0, 0.25, 0.5, 0.75, 1], rootMargin: `-${head.offsetHeight}px 0px 0px 0px` });
+    for (const s of SECTIONS) { const el = s.target(); if (el) sectionObserver.observe(el); }
+}
+
+/** keyboard: düğme klavyeyle etkinleştirildiyse odak da bölüme taşınır. */
+function goToSection(id, keyboard) {
+    const el = SECTIONS.find(s => s.id === id)?.target();
+    if (!el) return;
+    const head = $("#main .project-head"), main = $("#main");
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const top = id === "source" ? 0
+        : main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - head.offsetHeight - 12;
+    main.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+    if (keyboard) el.querySelector("button, input, [tabindex]")?.focus({ preventScroll: true });
+}
+
 function refreshProjectMeta(p) {
+    const nav = $("#main .section-nav");
+    if (nav) { nav.innerHTML = sectionNav(p); setupSectionNav(); }
     const metaEl = $("#main .project-meta");
     if (!metaEl) return;
     const meta = [];
@@ -398,8 +469,8 @@ function confirmDialog({ title, body, ok }) {
 async function removeSelected() {
     const p = selected();
     if (!p) return;
-    if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true }); return; }
-    if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true }); return; }
+    if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "stems" }, goLabel: t("toast.go.progress") }); return; }
+    if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "midi" }, goLabel: t("toast.go.progress") }); return; }
     const ok = await confirmDialog({
         title: t("confirm.delete.title", { name: p.name }),
         body: t("confirm.delete.body"),
@@ -416,7 +487,7 @@ async function removeSelected() {
         const next = items[idx + 1] || items[idx - 1] || null;
         state.selectedId = null;
         await refreshLibrary();
-        toast(t("toast.removed", { name: p.name }));
+        toast(p.name, { title: t("toast.removed.title"), kind: "info" });
         if (next) select(next.id); else renderMain();
     } catch (err) {
         reportError(err);
@@ -431,7 +502,11 @@ async function runHistory(which) {
     if (entry.projectId !== state.selectedId && state.projects.some(p => p.id === entry.projectId)) select(entry.projectId);
     try {
         await history[which]();
-        toast(t(which === "undo" ? "history.undone" : "history.redone", { action: entry.label }));
+        const back = which === "undo" ? "redo" : "undo";
+        toast(t(which === "undo" ? "history.undone" : "history.redone", { action: entry.label }), {
+            kind: "undo", key: "history",
+            action: { label: t(back === "redo" ? "toast.redo" : "toast.undo"), run: () => runHistory(back) }
+        });
     } catch (err) { reportError(err); }
 }
 
@@ -458,7 +533,9 @@ async function relocateLibrary() {
         peaksCache.clear();
         await refreshLibrary();
         renderMain();
-        toast(t(res.mode === "moved" ? "toast.libraryMoved" : "toast.libraryOpened", { n: res.moved }));
+        toast(t(res.mode === "moved" ? "toast.libraryMoved" : "toast.libraryOpened", { n: res.moved }), {
+            kind: "success", go: () => api.library.openRoot(), goLabel: t("toast.go.folder")
+        });
     } catch (err) {
         reportError(err?.message?.includes("BUSY") || err?.code === "BUSY" ? new Error(t("library.busy")) : err);
     }
@@ -471,7 +548,7 @@ async function relinkSelected() {
         peaksCache.delete(project.id);
         await refreshLibrary();
         renderMain();
-        toast(t("toast.relinked", { name: project.name }));
+        toast(project.name, { title: t("toast.relinked.title") });
     } catch (err) { reportError(err); }
 }
 
@@ -482,6 +559,7 @@ function openSettings() {
     for (const r of dlg.querySelectorAll('input[name="language"]')) r.checked = r.value === (state.settings.language ?? "");
     for (const r of dlg.querySelectorAll('input[name="device"]')) r.checked = r.value === state.settings.device;
     for (const r of dlg.querySelectorAll('input[name="importMode"]')) r.checked = r.value === state.settings.importMode;
+    for (const r of dlg.querySelectorAll('input[name="theme"]')) r.checked = r.value === state.settings.theme;
     dlg.querySelector('input[name="autoUpdate"]').checked = state.settings.autoUpdate;
     $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
     settingsDialog.showTab("general");
@@ -562,6 +640,20 @@ function bindEvents() {
     $("#add-btn").addEventListener("click", pickFiles);
     $("#settings-btn").addEventListener("click", openSettings);
     $("#help-btn").addEventListener("click", help.openHelp);
+    // Tema değişince (ayar ya da Windows) tuvaller yeni renklerle yeniden çizilir. Çalan ses kesilmesin
+    // diye oynatma sürerken bekletilir; bir sonraki proje açılışında zaten yeni renkler okunur.
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+        const playing = (view && !view.audio.paused) || mixer.isPlaying() || midi.isPlaying();
+        if (!playing && !document.querySelector("dialog[open] .export-form")) renderMain();
+    });
+    // Bildirime tıklanınca: projeyi aç, ilgili bölüme kaydır.
+    setToastNavigator(({ projectId, section }) => {
+        if (!state.projects.some(p => p.id === projectId)) return;
+        document.querySelector("dialog[open]")?.close();
+        if (state.query && !visibleProjects().some(p => p.id === projectId)) { state.query = ""; $("#search").value = ""; renderLibrary(); }
+        select(projectId);
+        if (section) requestAnimationFrame(() => goToSection(section));
+    });
     help.init({
         settings: () => state.settings,
         saveSettings,
@@ -579,6 +671,7 @@ function bindEvents() {
     $("#settings-dialog").addEventListener("change", e => {
         if (e.target.name === "language") changeLanguage(e.target.value);
         else if (e.target.name === "importMode") saveSettings({ importMode: e.target.value });
+        else if (e.target.name === "theme") saveSettings({ theme: e.target.value });
         else if (e.target.name === "autoUpdate") saveSettings({ autoUpdate: e.target.checked });
         else if (e.target.name === "device") saveSettings({ device: e.target.value }).then(() => {
             const p = selected();
@@ -617,7 +710,13 @@ function bindEvents() {
         e.preventDefault();
     });
     list.addEventListener("focus", () => {
-        if (state.activeIndex < 0 && visibleProjects().length) { state.activeIndex = 0; renderLibrary(); }
+        // Öğeleri yeniden çizme: fare basışı ile bırakışı arasında <li> değişirse ilk tıklama kaybolur.
+        const items = visibleProjects();
+        if (state.activeIndex < 0 && items.length) {
+            state.activeIndex = 0;
+            list.children[0]?.classList.add("is-active");
+            list.setAttribute("aria-activedescendant", `item-${items[0].id}`);
+        }
     });
 
     $("#main").addEventListener("change", e => {
@@ -634,6 +733,7 @@ function bindEvents() {
         else if (action === "delete") removeSelected();
         else if (action === "relink") relinkSelected();
         else if (action === "undo") runHistory("undo");
+        else if (e.target.closest("[data-section]")) goToSection(e.target.closest("[data-section]").dataset.section, e.detail === 0);
         else if (action === "redo") runHistory("redo");
     });
 
@@ -707,6 +807,44 @@ async function start() {
     await refreshLibrary();
     renderMain();
     help.maybeOnboard();
+    api.ready();
+    setTimeout(warmUp, 300);
 }
 
-start().catch(reportError);
+/**
+ * İlk şarkı açılışı soğuk başlangıç maliyeti öderdi (ses aygıtı, ses çözücü, media:// yolu).
+ * Açılıştan hemen sonra, kullanıcı bir şey seçmeden bu yolları küçük bir işle bir kez çalıştırır.
+ */
+async function warmUp() {
+    mixer.warmUp();
+    try {
+        // 1 sn'lik sessiz WAV'ı çözmek Chromium'un ses çözme hattını başlatır.
+        const rate = 8000, n = rate, bytes = new DataView(new ArrayBuffer(44 + n * 2));
+        const tag = (o, s) => [...s].forEach((c, i) => bytes.setUint8(o + i, c.charCodeAt(0)));
+        tag(0, "RIFF"); bytes.setUint32(4, 36 + n * 2, true); tag(8, "WAVEfmt ");
+        bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+        bytes.setUint32(24, rate, true); bytes.setUint32(28, rate * 2, true); bytes.setUint16(32, 2, true);
+        bytes.setUint16(34, 16, true); tag(36, "data"); bytes.setUint32(40, n * 2, true);
+        const wav = bytes.buffer.slice(0);
+        const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(bytes.buffer);
+        computePeaks(buffer, 64);
+        // <audio> öğesinin ilk oluşturulması da medya hattını başlatır; oynatıcı bunu ilk şarkıda öderdi.
+        const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+        const el = new Audio();
+        el.preload = "metadata";
+        await new Promise(done => {
+            el.addEventListener("loadedmetadata", done, { once: true });
+            el.addEventListener("error", done, { once: true });
+            setTimeout(done, 2000);
+            el.src = url;
+        });
+        el.removeAttribute("src");
+        el.load();
+        URL.revokeObjectURL(url);
+        // media:// işleyicisi, proje okuma ve dosya erişimi: ilk projenin başından 1 bayt.
+        const first = state.projects.find(p => p.source.available !== false);
+        if (first) await fetch(mediaUrl(first), { headers: { Range: "bytes=0-0" } }).then(r => r.arrayBuffer());
+    } catch { /* yalnızca ısınma; sonucu önemsiz */ }
+}
+
+start().catch(err => { reportError(err); api.ready(); });
