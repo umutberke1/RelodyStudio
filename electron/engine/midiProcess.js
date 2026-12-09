@@ -1,5 +1,6 @@
 // Electron utilityProcess girişi: ses → MIDI. Her iş ayrı süreçte çalışır, bitince kapanır.
 // Basic Pitch küçük bir model (230 KB); CPU'da gerçek zamanın çok üstünde çalışır.
+const fs = require("fs");
 const ort = require("onnxruntime-node");
 const bp = require("./basicPitch");
 const { detectTempo } = require("./tempo");
@@ -18,7 +19,8 @@ async function run(job) {
     const progress = (phase, fraction, extra) => port.postMessage({ type: "progress", phase, fraction, ...extra });
 
     progress("load", 0.02);
-    const session = await ort.InferenceSession.create(bp.MODEL_PATH, { executionProviders: ["cpu"] });
+    // Model asar arşivinin içinde; yerel kod oradan okuyamaz, bu yüzden bayt olarak verilir.
+    const session = await ort.InferenceSession.create(fs.readFileSync(bp.MODEL_PATH), { executionProviders: ["cpu"] });
 
     const tracks = [];
     for (const src of job.sources) {

@@ -9,14 +9,80 @@
     "setup": "npm install && node node_modules/electron/install.js",
     "start": "electron .",
     "dev": "electron . --devtools",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "notices": "node scripts/notices.js",
+    "pack": "npm run notices && electron-builder --win dir",
+    "dist": "npm run notices && electron-builder --win nsis"
   },
   "devDependencies": {
-    "electron": "45.6.0"
+    "electron": "45.6.0",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
     "libflacjs": "5.6.0",
     "onnxruntime-node": "1.24.3",
     "wasm-media-encoders": "0.7.0"
+  },
+  "productName": "Relody Studio",
+  "author": "Relody Studio",
+  "build": {
+    "appId": "studio.relody.app",
+    "productName": "Relody Studio",
+    "copyright": "Relody Studio",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "npmRebuild": false,
+    "files": [
+      "electron/**",
+      "src/**",
+      "package.json",
+      "!**/*.map",
+      "!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
+      "!node_modules/wasm-media-encoders/wasm/ogg.wasm",
+      "!node_modules/wasm-media-encoders/dist/{es,esnext,umd}/**",
+      "!node_modules/libflacjs/dist/*.symbols",
+      "!node_modules/libflacjs/dist/*.dev.*",
+      "!node_modules/libflacjs/dist/libflac.js",
+      "!node_modules/libflacjs/dist/libflac.min.js*",
+      "!node_modules/libflacjs/dist/libflac.wasm.*",
+      "!node_modules/libflacjs/{doc,src,tools,Makefile,.editorconfig}",
+      "!node_modules/libflacjs/{doc,src,tools}/**",
+      "!node_modules/onnxruntime-node/{lib,script}/**",
+      "!node_modules/**/*.ts"
+    ],
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/bin/**",
+      "node_modules/wasm-media-encoders/wasm/mp3.wasm"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/licenses",
+        "to": "licenses"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Relody Studio",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "RelodyStudio-Setup-${version}.exe"
+    }
   }
 }
