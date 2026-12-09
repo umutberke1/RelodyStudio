@@ -58,9 +58,10 @@ function itemBadges(p) {
     if (p.source.available === false) {
         return `<span class="item-missing" title="${escapeHtml(t("library.missing"))}">!</span>`;
     }
+    if (!p.stems && !p.midi) return "";
     return `<span class="item-badges">
-        <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t(p.stems ? "library.stems" : "library.noStems"))}"></i>
-        <i class="item-dot${p.midi ? " is-on" : ""}" data-kind="midi" title="${escapeHtml(t(p.midi ? "library.midi" : "library.noMidi"))}"></i>
+        ${p.stems ? `<span class="item-tag" data-kind="stems" title="${escapeHtml(t("library.stems"))}">${escapeHtml(t("tag.stems"))}</span>` : ""}
+        ${p.midi ? `<span class="item-tag" data-kind="midi" title="${escapeHtml(t("library.midi"))}">MIDI</span>` : ""}
     </span>`;
 }
 
@@ -195,6 +196,7 @@ function renderMain() {
                     ${iconButton("reveal", "project.reveal", ICONS.folder)}
                     ${iconButton("delete", "project.delete", ICONS.trash)}
                 </div>
+                <nav class="section-nav" aria-label="${escapeHtml(t("sections.label"))}">${sectionNav(p)}</nav>
             </header>
 
             ${p.source.available === false ? `
@@ -211,6 +213,7 @@ function renderMain() {
     renderHistoryButtons();
     stems.mount($("#stem-mount"), p);
     midi.mount($("#midi-mount"), p);
+    setupSectionNav();
 }
 
 /** Ayırma bitince ya da meta değişince projeyi günceller; oynatıcıyı bozmadan yalnızca ilgili bölümleri çizer. */
@@ -303,7 +306,58 @@ async function saveMeta(id, meta) {
     }
 }
 
+/* ---------------- Bölüm gezintisi ---------------- */
+
+const SECTIONS = [
+    { id: "source", key: "sections.source", target: () => $("#main .player") },
+    { id: "stems", key: "sections.stems", target: () => $("#stem-section") },
+    { id: "midi", key: "sections.midi", target: () => $("#midi-section") }
+];
+
+function sectionNav(p) {
+    const done = { source: false, stems: Boolean(p.stems), midi: Boolean(p.midi) };
+    return SECTIONS.map(s => `
+        <button class="section-link" type="button" data-section="${s.id}">
+            <span>${escapeHtml(t(s.key))}</span>
+            ${done[s.id] ? `<span class="section-done" title="${escapeHtml(t(`library.${s.id}`))}">${ICONS.check}<span class="visually-hidden">${escapeHtml(t(`library.${s.id}`))}</span></span>` : ""}
+        </button>`).join("");
+}
+
+let sectionObserver = null;
+/** Başlık yapışkan; kaydırınca küçülür ve görünen bölümü işaretler. */
+function setupSectionNav() {
+    sectionObserver?.disconnect();
+    const main = $("#main"), head = $("#main .project-head");
+    if (!head) return;
+    const onScroll = () => head.classList.toggle("is-stuck", main.scrollTop > 24);
+    main.onscroll = onScroll;
+    onScroll();
+    const visible = new Map();
+    sectionObserver = new IntersectionObserver(entries => {
+        for (const e of entries) visible.set(e.target, e.intersectionRatio);
+        // En çok görünen bölüm etkin sayılır.
+        let best = null, ratio = 0;
+        for (const s of SECTIONS) { const el = s.target(); const r = el ? visible.get(el) || 0 : 0; if (r > ratio) { ratio = r; best = s.id; } }
+        for (const b of head.querySelectorAll(".section-link")) b.classList.toggle("is-current", b.dataset.section === best);
+    }, { root: main, threshold: [0, 0.25, 0.5, 0.75, 1], rootMargin: `-${head.offsetHeight}px 0px 0px 0px` });
+    for (const s of SECTIONS) { const el = s.target(); if (el) sectionObserver.observe(el); }
+}
+
+/** keyboard: düğme klavyeyle etkinleştirildiyse odak da bölüme taşınır. */
+function goToSection(id, keyboard) {
+    const el = SECTIONS.find(s => s.id === id)?.target();
+    if (!el) return;
+    const head = $("#main .project-head"), main = $("#main");
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const top = id === "source" ? 0
+        : main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - head.offsetHeight - 12;
+    main.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+    if (keyboard) el.querySelector("button, input, [tabindex]")?.focus({ preventScroll: true });
+}
+
 function refreshProjectMeta(p) {
+    const nav = $("#main .section-nav");
+    if (nav) { nav.innerHTML = sectionNav(p); setupSectionNav(); }
     const metaEl = $("#main .project-meta");
     if (!metaEl) return;
     const meta = [];
@@ -482,6 +536,7 @@ function openSettings() {
     for (const r of dlg.querySelectorAll('input[name="language"]')) r.checked = r.value === (state.settings.language ?? "");
     for (const r of dlg.querySelectorAll('input[name="device"]')) r.checked = r.value === state.settings.device;
     for (const r of dlg.querySelectorAll('input[name="importMode"]')) r.checked = r.value === state.settings.importMode;
+    for (const r of dlg.querySelectorAll('input[name="theme"]')) r.checked = r.value === state.settings.theme;
     dlg.querySelector('input[name="autoUpdate"]').checked = state.settings.autoUpdate;
     $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
     settingsDialog.showTab("general");
@@ -562,6 +617,12 @@ function bindEvents() {
     $("#add-btn").addEventListener("click", pickFiles);
     $("#settings-btn").addEventListener("click", openSettings);
     $("#help-btn").addEventListener("click", help.openHelp);
+    // Tema değişince (ayar ya da Windows) tuvaller yeni renklerle yeniden çizilir. Çalan ses kesilmesin
+    // diye oynatma sürerken bekletilir; bir sonraki proje açılışında zaten yeni renkler okunur.
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+        const playing = (view && !view.audio.paused) || mixer.isPlaying() || midi.isPlaying();
+        if (!playing && !document.querySelector("dialog[open] .export-form")) renderMain();
+    });
     help.init({
         settings: () => state.settings,
         saveSettings,
@@ -579,6 +640,7 @@ function bindEvents() {
     $("#settings-dialog").addEventListener("change", e => {
         if (e.target.name === "language") changeLanguage(e.target.value);
         else if (e.target.name === "importMode") saveSettings({ importMode: e.target.value });
+        else if (e.target.name === "theme") saveSettings({ theme: e.target.value });
         else if (e.target.name === "autoUpdate") saveSettings({ autoUpdate: e.target.checked });
         else if (e.target.name === "device") saveSettings({ device: e.target.value }).then(() => {
             const p = selected();
@@ -634,6 +696,7 @@ function bindEvents() {
         else if (action === "delete") removeSelected();
         else if (action === "relink") relinkSelected();
         else if (action === "undo") runHistory("undo");
+        else if (e.target.closest("[data-section]")) goToSection(e.target.closest("[data-section]").dataset.section, e.detail === 0);
         else if (action === "redo") runHistory("redo");
     });
 
@@ -707,6 +770,7 @@ async function start() {
     await refreshLibrary();
     renderMain();
     help.maybeOnboard();
+    api.ready();
 }
 
-start().catch(reportError);
+start().catch(err => { reportError(err); api.ready(); });

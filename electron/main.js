@@ -120,12 +120,13 @@ async function serveRange(file, request) {
     return new Response(body, { status, headers });
 }
 
-function registerIpc(getWindow) {
+function registerIpc(getWindow, onRendererReady) {
     const handle = (channel, fn) => ipcMain.handle(channel, async (event, ...args) => {
         if (!event.senderFrame || !event.senderFrame.url.startsWith(APP_ORIGIN)) throw new Error("Untrusted sender");
         return fn(...args);
     });
 
+    handle("app:ready", () => onRendererReady());
     handle("library:list", () => library.list());
     handle("library:get", id => library.get(id));
     handle("library:import", paths => library.importFiles(paths));
@@ -224,7 +225,12 @@ function registerIpc(getWindow) {
     });
 
     handle("settings:get", () => settings.get());
-    handle("settings:set", patch => settings.set(patch));
+    handle("settings:set", async patch => {
+        const next = await settings.set(patch);
+        // Tema Electron'a da bildirilir: prefers-color-scheme, başlık çubuğu ve pencere zemini buna uyar.
+        if (nativeTheme.themeSource !== next.theme) nativeTheme.themeSource = next.theme;
+        return next;
+    });
     handle("app:info", () => ({ version: app.getVersion(), locale: app.getLocale() }));
 
     // Arayüz hataları kayda yazılır; aşırı yazmayı önlemek için dakikada en fazla 50 satır.
@@ -277,13 +283,37 @@ async function diagnostics() {
     return logger.redact(lines.join("\n"));
 }
 
+const APP_ICON = path.join(__dirname, "..", "src", "assets", "app-icon.png");
+const SPLASH_MIN_MS = 700;      // açılış ekranı bir anlık yanıp sönmesin
+const SPLASH_MAX_MS = 15000;    // arayüz hazır sinyali gelmese de pencere açılsın
+
+/** Başlık çubuğu ve pencere zemini; tokens.css'teki --surface-0 ve --text-2 ile aynı. */
+function themeColors() {
+    return nativeTheme.shouldUseDarkColors
+        ? { background: "#12101a", overlay: { color: "#12101a", symbolColor: "#bab9c4" } }
+        : { background: "#f4f4f8", overlay: { color: "#f4f4f8", symbolColor: "#4d4b58" } };
+}
+
+/** Ayarlar ve kütüphane yüklenirken gösterilen çerçevesiz açılış ekranı. */
+function createSplash() {
+    const splash = new BrowserWindow({
+        width: 440, height: 300, frame: false, resizable: false, maximizable: false, fullscreenable: false,
+        show: false, center: true, backgroundColor: "#120f1c", title: "Relody Studio", icon: APP_ICON,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+    });
+    splash.setMenu(null);
+    splash.once("ready-to-show", () => splash.show());
+    splash.loadFile(path.join(__dirname, "..", "src", "splash.html"), { query: { v: app.getVersion() } });
+    return splash;
+}
+
 function createWindow() {
     nativeTheme.themeSource = "dark";
     const win = new BrowserWindow({
         width: 1280, height: 820, minWidth: 900, minHeight: 600,
-        title: "Relody Studio", backgroundColor: "#121316", show: false,
+        title: "Relody Studio", backgroundColor: themeColors().background, show: false, icon: APP_ICON,
         titleBarStyle: "hidden",
-        titleBarOverlay: { color: "#121316", symbolColor: "#a9acb5", height: 40 },
+        titleBarOverlay: { ...themeColors().overlay, height: 40 },
         webPreferences: {
             preload: path.join(__dirname, "preload.js"),
             contextIsolation: true, nodeIntegration: false, sandbox: true,
@@ -291,7 +321,6 @@ function createWindow() {
         }
     });
     win.setMenu(null);
-    win.once("ready-to-show", () => win.show());
     win.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https:/.test(url)) shell.openExternal(url);
         return { action: "deny" };
@@ -354,6 +383,19 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     app.whenReady().then(async () => {
+        const splashStarted = Date.now();
+        let splash = process.env.RELODY_CAPTURE ? null : createSplash();
+        // Arayüz ilk çizimini yapıp kütüphaneyi yükleyince ("app:ready") ana pencere açılır.
+        const reveal = () => {
+            if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isVisible()) return;
+            setTimeout(() => {
+                if (!mainWindow || mainWindow.isDestroyed()) return;
+                mainWindow.show();
+                console.log(`Window shown ${Date.now() - splashStarted} ms after launch`);
+                if (splash && !splash.isDestroyed()) splash.destroy();
+                splash = null;
+            }, Math.max(0, SPLASH_MIN_MS - (Date.now() - splashStarted)));
+        };
         const legacySettings = !devData && path.join(app.getPath("appData"), "relody-studio", "settings.json");
         if (legacySettings && fs.existsSync(legacySettings) && !fs.existsSync(path.join(app.getPath("userData"), "settings.json"))) {
             await fs.promises.mkdir(app.getPath("userData"), { recursive: true });
@@ -370,9 +412,19 @@ if (!app.requestSingleInstanceLock()) {
         registerProtocols();
         session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) =>
             cb(["clipboard-sanitized-write", "fullscreen"].includes(permission)));
-        registerIpc(() => mainWindow);
+        registerIpc(() => mainWindow, reveal);
+        nativeTheme.themeSource = settings.get().theme;
         mainWindow = createWindow();
         mainWindow.on("closed", () => { mainWindow = null; });
+        mainWindow.webContents.once("did-fail-load", reveal);
+        setTimeout(reveal, SPLASH_MAX_MS);
+        nativeTheme.on("updated", () => {
+            if (!mainWindow || mainWindow.isDestroyed()) return;
+            mainWindow.setTitleBarOverlay(themeColors().overlay);
+            mainWindow.setBackgroundColor(themeColors().background);
+        });
+        // Açılış ekranı kapatılırsa uygulama da kapanır (ana pencere henüz görünmüyorken).
+        splash?.on("closed", () => { if (mainWindow && !mainWindow.isVisible() && splash) app.quit(); splash = null; });
         updater.init({
             enabled: () => settings.get().autoUpdate,
             onState: st => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("update:event", st); }

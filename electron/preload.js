@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld("studio", {
         set: patch => ipcRenderer.invoke("settings:set", patch)
     },
     appInfo: () => ipcRenderer.invoke("app:info"),
+    ready: () => ipcRenderer.invoke("app:ready"),
     log: (level, message) => ipcRenderer.invoke("log:renderer", level, message).catch(() => {}),
     diagnostics: {
         copy: () => ipcRenderer.invoke("diag:copy"),

@@ -3,7 +3,7 @@ const path = require("path");
 
 const DEFAULTS = { language: null, sidebarWidth: 288, device: "auto", stemModel: "htdemucs", stemMode: "4", customStems: ["vocals", "drums"],
     midi: { sensitivity: 50, minNoteMs: 80, mono: true, cleanHarmonics: true },
-    importMode: "link", libraryRoot: null, autoUpdate: true, onboarded: false, snapToBeat: true };
+    importMode: "link", libraryRoot: null, autoUpdate: true, onboarded: false, snapToBeat: true, theme: "system" };
 const LANGUAGES = ["tr", "en"];
 const DEVICES = ["auto", "cpu"];
 const STEM_MODELS = ["spleeter-2", "spleeter-4", "htdemucs"];
@@ -37,7 +37,8 @@ function sanitize(s) {
         libraryRoot: typeof s.libraryRoot === "string" && path.isAbsolute(s.libraryRoot) ? s.libraryRoot : null,
         autoUpdate: typeof s.autoUpdate === "boolean" ? s.autoUpdate : DEFAULTS.autoUpdate,
         onboarded: s.onboarded === true,
-        snapToBeat: typeof s.snapToBeat === "boolean" ? s.snapToBeat : DEFAULTS.snapToBeat
+        snapToBeat: typeof s.snapToBeat === "boolean" ? s.snapToBeat : DEFAULTS.snapToBeat,
+        theme: ["system", "dark", "light"].includes(s.theme) ? s.theme : DEFAULTS.theme
     };
 }
 
