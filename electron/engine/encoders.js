@@ -68,7 +68,13 @@ function writeWav(file, channels, sampleRate, kind, onProgress) {
 let mp3Factory = null;
 
 async function writeMp3(file, channels, sampleRate, onProgress) {
-    mp3Factory ??= require("wasm-media-encoders").createMp3Encoder;
+    // LAME (LGPL) ayrı .wasm dosyasından yüklenir: paketli uygulamada bu dosya asar dışında kalır ve
+    // kullanıcı kendi derlediği LAME ile değiştirebilir (LGPL'nin yeniden bağlama koşulu).
+    mp3Factory ??= (() => {
+        const { createEncoder } = require("wasm-media-encoders");
+        const wasm = fs.readFileSync(require.resolve("wasm-media-encoders/wasm/mp3"));
+        return () => createEncoder("audio/mpeg", wasm);
+    })();
     const encoder = await mp3Factory();
     encoder.configure({ sampleRate, channels: channels.length, bitrate: 320 });
     const fd = fs.openSync(file, "w");

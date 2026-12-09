@@ -1,4 +1,5 @@
-const { app, BrowserWindow, protocol, net, session, shell, ipcMain, dialog, nativeTheme } = require("electron");
+const { app, BrowserWindow, protocol, net, session, shell, ipcMain, dialog, nativeTheme, clipboard, crashReporter } = require("electron");
+const os = require("os");
 const fs = require("fs");
 const path = require("path");
 const { Readable } = require("stream");
@@ -9,8 +10,26 @@ const stemJobs = require("./stemJobs");
 const exporter = require("./exporter");
 const midi = require("./midi");
 const models = require("./engine/models");
+const logger = require("./logger");
+const updater = require("./updater");
 
-const modelsRoot = () => path.join(app.getPath("userData"), "models");
+// Geliştirme/test kancaları (ekran yakalama, yerel güncelleme sunucusu, dışa aktarma klasörü) dağıtılan
+// sürümde ortam değişkeniyle açılamasın: güncelleme kaynağı değiştirilemez, sayfaya kod çalıştırılamaz.
+if (app.isPackaged) {
+    for (const key of ["RELODY_CAPTURE", "RELODY_CAPTURE_STEPS", "RELODY_UPDATE_FEED", "RELODY_EXPORT_DIR"]) delete process.env[key];
+}
+
+// Veri konumları (Windows kuralları):
+//   %APPDATA%\Relody Studio\settings.json        dolaşan kullanıcı ayarları (küçük)
+//   %LOCALAPPDATA%\Relody Studio\Models          indirilen ayırma modelleri (büyük, makineye özel)
+//   %LOCALAPPDATA%\Relody Studio\Cache           Chromium önbellekleri
+//   Belgeler\Relody Studio\Projects\...           kullanıcının kitaplığı (ayarlardan değiştirilebilir)
+// RELODY_USER_DATA verilirse (geliştirme/test) hepsi o klasörün altında toplanır.
+const devData = process.env.RELODY_USER_DATA ? path.resolve(process.env.RELODY_USER_DATA) : null;
+const localRoot = () => path.join(process.env.LOCALAPPDATA || app.getPath("appData"), "Relody Studio");
+const modelsRoot = () => (devData ? path.join(devData, "models") : path.join(localRoot(), "Models"));
+const logsRoot = () => (devData ? path.join(devData, "logs") : path.join(localRoot(), "Logs"));
+const defaultLibraryRoot = () => (devData ? path.join(devData, "Relody Studio") : path.join(app.getPath("documents"), "Relody Studio"));
 
 const UI_ROOT = path.join(__dirname, "..", "src");
 const APP_ORIGIN = "app://studio/";
@@ -55,17 +74,23 @@ function registerProtocols() {
         });
     });
 
-    // media://lib/<proje id>/<dosya>
-    protocol.handle("media", request => {
+    // media://lib/<proje id>/source       → kaynak ses (bağlıysa orijinal konumundan)
+    // media://lib/<proje id>/<göreli yol>  → proje klasöründeki dosya (Stems/Vocals.flac)
+    protocol.handle("media", async request => {
         const url = new URL(request.url);
         if (url.host !== "lib") return new Response("Not found", { status: 404 });
         const [id, ...rest] = decodeURIComponent(url.pathname).split("/").filter(Boolean);
         const name = rest.join("/");
-        if (!library.isValidId(id) || !name || !AUDIO_MIME[path.extname(name).toLowerCase()]) {
-            return new Response("Forbidden", { status: 403 });
+        if (!library.isValidId(id) || !name) return new Response("Forbidden", { status: 403 });
+        let file;
+        try {
+            file = name === "source"
+                ? library.sourcePath(await library.readProject(id))
+                : resolveInside(library.projectDir(id), name);
+        } catch {
+            return new Response("Not found", { status: 404 });
         }
-        const file = resolveInside(library.projectDir(id), name);
-        if (!file) return new Response("Forbidden", { status: 403 });
+        if (!file || !AUDIO_MIME[path.extname(file).toLowerCase()]) return new Response("Forbidden", { status: 403 });
         return serveRange(file, request);
     });
 }
@@ -101,12 +126,13 @@ async function serveRange(file, request) {
     return new Response(body, { status, headers });
 }
 
-function registerIpc(getWindow) {
+function registerIpc(getWindow, onRendererReady) {
     const handle = (channel, fn) => ipcMain.handle(channel, async (event, ...args) => {
         if (!event.senderFrame || !event.senderFrame.url.startsWith(APP_ORIGIN)) throw new Error("Untrusted sender");
         return fn(...args);
     });
 
+    handle("app:ready", () => onRendererReady());
     handle("library:list", () => library.list());
     handle("library:get", id => library.get(id));
     handle("library:import", paths => library.importFiles(paths));
@@ -121,6 +147,32 @@ function registerIpc(getWindow) {
     handle("library:update-meta", (id, meta) => library.updateMeta(id, meta));
     handle("library:remove", id => library.remove(id));
     handle("library:reveal", id => { shell.openPath(library.projectDir(library.assertId(id))); });
+    handle("library:reveal-source", async id => {
+        // Kopyalanmış projede önce orijinal dosyayı (hâlâ yerindeyse), yoksa kitaplıktaki kopyayı göster.
+        const project = await library.readProject(id);
+        const origin = project.source.originDir && path.join(project.source.originDir, project.source.originalName || "");
+        const exists = origin && await require("fs/promises").stat(origin).then(st => st.isFile(), () => false);
+        shell.showItemInFolder(exists ? origin : library.sourcePath(project));
+    });
+    handle("library:relink", async id => {
+        const project = await library.readProject(id);
+        const res = await dialog.showOpenDialog(getWindow(), {
+            defaultPath: path.dirname(library.sourcePath(project)),
+            properties: ["openFile"],
+            filters: [{ name: "Audio", extensions: library.AUDIO_EXTENSIONS.map(e => e.slice(1)) }]
+        });
+        return res.canceled || !res.filePaths[0] ? null : library.relink(id, res.filePaths[0]);
+    });
+    handle("library:info", () => ({ root: library.getRoot(), isDefault: library.getRoot() === defaultLibraryRoot() }));
+    handle("library:open-root", () => shell.openPath(library.getRoot()));
+    handle("library:relocate", async () => {
+        if (stemJobs.active() || midi.active()) throw Object.assign(new Error("A job is running"), { code: "BUSY" });
+        const res = await dialog.showOpenDialog(getWindow(), { defaultPath: library.getRoot(), properties: ["openDirectory", "createDirectory"] });
+        if (res.canceled || !res.filePaths[0]) return null;
+        const out = await library.relocate(res.filePaths[0]);
+        await settings.set({ libraryRoot: out.root === defaultLibraryRoot() ? null : out.root });
+        return out;
+    });
 
     ipcMain.handle("stems:start", async (event, projectId, options, channels) => {
         if (!event.senderFrame || !event.senderFrame.url.startsWith(APP_ORIGIN)) throw new Error("Untrusted sender");
@@ -134,8 +186,23 @@ function registerIpc(getWindow) {
     });
     handle("stems:cancel", jobId => stemJobs.cancel(jobId));
     handle("library:update-mix", (id, mix) => library.updateMix(id, mix));
+    handle("library:update-region", (id, region) => library.updateRegion(id, region));
+    // Kaynağın temposu: 22 050 Hz tek kanal örnekler (arayüz çözer). Sonuç projeye kaydedilir.
+    handle("analysis:tempo", async (id, samples) => {
+        if (!(samples instanceof Float32Array) || samples.length > 22050 * 3600) throw new Error("Invalid audio");
+        const tempo = await new Promise((resolve, reject) => {
+            const { Worker } = require("worker_threads");
+            const w = new Worker(path.join(__dirname, "engine", "tempoWorker.js"), { workerData: { samples, sampleRate: 22050 } });
+            w.once("message", resolve);
+            w.once("error", reject);
+        });
+        return library.updateMeta(id, { tempo: tempo || { bpm: null } });
+    });
 
-    handle("export:pick", options => exporter.pickTarget(getWindow(), options || {}));
+    handle("export:pick", async options => {
+        const dir = library.isValidId(options?.projectId) ? await library.exportsDir(options.projectId).catch(() => "") : "";
+        return exporter.pickTarget(getWindow(), options || {}, dir);
+    });
     ipcMain.handle("export:start", (event, job) => {
         if (!event.senderFrame || !event.senderFrame.url.startsWith(APP_ORIGIN)) throw new Error("Untrusted sender");
         const wc = event.sender;
@@ -175,17 +242,95 @@ function registerIpc(getWindow) {
     });
 
     handle("settings:get", () => settings.get());
-    handle("settings:set", patch => settings.set(patch));
+    handle("settings:set", async patch => {
+        const next = await settings.set(patch);
+        // Tema Electron'a da bildirilir: prefers-color-scheme, başlık çubuğu ve pencere zemini buna uyar.
+        if (nativeTheme.themeSource !== next.theme) nativeTheme.themeSource = next.theme;
+        return next;
+    });
     handle("app:info", () => ({ version: app.getVersion(), locale: app.getLocale() }));
+
+    // Arayüz hataları kayda yazılır; aşırı yazmayı önlemek için dakikada en fazla 50 satır.
+    let rendererLogs = 0;
+    setInterval(() => { rendererLogs = 0; }, 60_000).unref();
+    handle("log:renderer", (level, message) => {
+        if (++rendererLogs > 50) return;
+        logger.write(level === "error" ? "error" : "warn", [`[ui] ${String(message).slice(0, 4000)}`]);
+    });
+    handle("diag:copy", async () => { clipboard.writeText(await diagnostics()); return true; });
+    handle("diag:logs", () => shell.openPath(logger.getDir()));
+
+    handle("update:state", () => updater.getState());
+    handle("update:check", () => updater.check());
+    handle("update:install", () => {
+        // Süren bir ayırma ya da dönüştürme yarıda kesilmesin.
+        if (stemJobs.active() || midi.active()) return { error: "BUSY" };
+        return { ok: updater.install() };
+    });
+    handle("app:licenses", () => {
+        const dir = app.isPackaged ? path.join(process.resourcesPath, "licenses") : path.join(__dirname, "..", "resources", "licenses");
+        return shell.openPath(path.join(dir, "THIRD_PARTY_NOTICES.txt"));
+    });
+}
+
+/** Destek için düz metin tanılama özeti; kullanıcı adı içeren yollar kısaltılır. */
+async function diagnostics() {
+    const gpu = await app.getGPUInfo("basic").catch(() => null);
+    // Yalnızca adı bilinen fiziksel kartlar (Microsoft yazılım işleyicisi hariç).
+    const gpus = (gpu?.gpuDevice || [])
+        .filter(d => d.deviceString && d.vendorId !== 0x1414)
+        .map(d => `${d.deviceString}${d.active ? " (active)" : ""}${d.driverVersion ? `, driver ${d.driverVersion}` : ""}`);
+    const s = settings.get();
+    const projects = await library.list().catch(() => []);
+    const modelStatus = await models.status(modelsRoot()).catch(() => ({}));
+    const lines = [
+        `Relody Studio ${app.getVersion()}${app.isPackaged ? "" : " (development)"}`,
+        `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
+        `ONNX Runtime ${require("onnxruntime-node/package.json").version}`,
+        `Windows ${os.release()} ${os.arch()} · ${os.cpus()[0]?.model?.trim()} × ${os.availableParallelism()} · RAM ${Math.round(os.totalmem() / 2 ** 30)} GB`,
+        `GPU: ${gpus.join("; ") || "unknown"}`,
+        `Language ${s.language || "system"} (${app.getLocale()}) · device ${s.device} · import ${s.importMode} · auto-update ${s.autoUpdate}`,
+        `Library: ${projects.length} project(s), ${projects.filter(p => p.source.available === false).length} missing source, ${projects.filter(p => p.stems).length} with stems`,
+        `Models: ${Object.entries(modelStatus).map(([id, m]) => `${id} ${m.downloaded ? "ready" : "not downloaded"}`).join(", ")}`,
+        `Update: ${JSON.stringify(updater.getState())}`,
+        "",
+        "Recent log:",
+        ...logger.recentLines().slice(-150)
+    ];
+    return logger.redact(lines.join("\n"));
+}
+
+const APP_ICON = path.join(__dirname, "..", "src", "assets", "app-icon.png");
+const SPLASH_MIN_MS = 700;      // açılış ekranı bir anlık yanıp sönmesin
+const SPLASH_MAX_MS = 15000;    // arayüz hazır sinyali gelmese de pencere açılsın
+
+/** Başlık çubuğu ve pencere zemini; tokens.css'teki --surface-0 ve --text-2 ile aynı. */
+function themeColors() {
+    return nativeTheme.shouldUseDarkColors
+        ? { background: "#1d1b21", overlay: { color: "#1d1b21", symbolColor: "#d1cdd4" } }
+        : { background: "#ece8f8", overlay: { color: "#ece8f8", symbolColor: "#5b5680" } };
+}
+
+/** Ayarlar ve kütüphane yüklenirken gösterilen çerçevesiz açılış ekranı. */
+function createSplash() {
+    const splash = new BrowserWindow({
+        width: 440, height: 300, frame: false, resizable: false, maximizable: false, fullscreenable: false,
+        show: false, center: true, backgroundColor: "#120f1c", title: "Relody Studio", icon: APP_ICON,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+    });
+    splash.setMenu(null);
+    splash.once("ready-to-show", () => splash.show());
+    splash.loadFile(path.join(__dirname, "..", "src", "splash.html"), { query: { v: app.getVersion() } });
+    return splash;
 }
 
 function createWindow() {
-    nativeTheme.themeSource = "dark";
+    // Tema, açılışta settings.theme'den zaten uygulanır; burada sabit koyu yapılmaz.
     const win = new BrowserWindow({
         width: 1280, height: 820, minWidth: 900, minHeight: 600,
-        title: "Relody Studio", backgroundColor: "#121316", show: false,
+        title: "Relody Studio", backgroundColor: themeColors().background, show: false, icon: APP_ICON,
         titleBarStyle: "hidden",
-        titleBarOverlay: { color: "#121316", symbolColor: "#a9acb5", height: 40 },
+        titleBarOverlay: { ...themeColors().overlay, height: 40 },
         webPreferences: {
             preload: path.join(__dirname, "preload.js"),
             contextIsolation: true, nodeIntegration: false, sandbox: true,
@@ -193,9 +338,9 @@ function createWindow() {
         }
     });
     win.setMenu(null);
-    win.once("ready-to-show", () => win.show());
     win.webContents.setWindowOpenHandler(({ url }) => {
-        if (/^https:/.test(url)) shell.openExternal(url);
+        // Yalnızca geçerli https adresleri tarayıcıda açılır; file:, javascript: vb. reddedilir.
+        try { if (new URL(url).protocol === "https:") shell.openExternal(url); } catch { /* geçersiz adres */ }
         return { action: "deny" };
     });
     // Sürüklenen bir dosya pencereyi o dosyaya götürmesin; sürükle-bırak arayüzde ele alınır.
@@ -203,12 +348,47 @@ function createWindow() {
         if (!url.startsWith(APP_ORIGIN)) event.preventDefault();
     });
     win.loadURL(APP_ORIGIN + "index.html");
-    if (process.argv.includes("--devtools")) win.webContents.openDevTools({ mode: "detach" });
+    if (!app.isPackaged && process.argv.includes("--devtools")) win.webContents.openDevTools({ mode: "detach" });
     return win;
 }
 
-// Geliştirme/test: ayrı bir veri klasörüyle çalıştırma.
-if (process.env.RELODY_USER_DATA) app.setPath("userData", path.resolve(process.env.RELODY_USER_DATA));
+// Geliştirme/test: ayrı bir veri klasörüyle çalıştırma. Aksi hâlde önbellekler dolaşan profile değil
+// makineye özel LOCALAPPDATA'ya yazılır.
+if (devData) app.setPath("userData", devData);
+else app.setPath("sessionData", path.join(localRoot(), "Cache"));
+logger.init(logsRoot());
+// Çökme dökümleri yalnızca yerelde tutulur (hiçbir yere gönderilmez).
+app.setPath("crashDumps", path.join(devData || localRoot(), "Crashes"));
+crashReporter.start({ uploadToServer: false });
+app.on("render-process-gone", (_e, _wc, details) => console.error("Renderer gone:", details.reason, details.exitCode));
+app.on("child-process-gone", (_e, details) => {
+    if (details.reason !== "clean-exit" && details.reason !== "killed") console.error("Child process gone:", details.type, details.name || "", details.reason, details.exitCode);
+});
+
+/**
+ * 0.1 öncesi düzenden taşıma: %APPDATA%\relody-studio\{settings.json, models, library}
+ * (geliştirme verisinde <veri>\library). Her açılışta güvenle tekrar çalışabilir.
+ */
+async function migrateLegacyData() {
+    const fsp = fs.promises;
+    const exists = p => fs.existsSync(p);
+    const legacy = devData ? null : path.join(app.getPath("appData"), "relody-studio");
+    if (legacy && exists(path.join(legacy, "models"))) {
+        await fsp.mkdir(modelsRoot(), { recursive: true });
+        for (const name of await fsp.readdir(path.join(legacy, "models"))) {
+            const to = path.join(modelsRoot(), name);
+            if (!exists(to)) await fsp.rename(path.join(legacy, "models", name), to).catch(err => console.warn("Model move failed:", err.message));
+        }
+        await fsp.rm(path.join(legacy, "models"), { recursive: true, force: true }).catch(() => {});
+    }
+    for (const dir of [legacy && path.join(legacy, "library"), devData && path.join(devData, "library")].filter(Boolean)) {
+        // Windows'ta "library" ile yeni kökteki klasörler çakışmasın diye yalnızca eski proje klasörleri okunur.
+        if (exists(dir) && !library.getRoot().toLowerCase().startsWith(dir.toLowerCase())) {
+            const n = await library.migrateLegacy(dir);
+            if (n) console.log(`Migrated ${n} project(s) from ${dir}`);
+        }
+    }
+}
 
 if (!app.requestSingleInstanceLock()) {
     app.quit();
@@ -221,17 +401,53 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     app.whenReady().then(async () => {
-        const root = app.getPath("userData");
-        await settings.init(root);
-        await library.init(path.join(root, "library"));
+        const splashStarted = Date.now();
+        let splash = process.env.RELODY_CAPTURE ? null : createSplash();
+        // Arayüz ilk çizimini yapıp kütüphaneyi yükleyince ("app:ready") ana pencere açılır.
+        const reveal = () => {
+            if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isVisible()) return;
+            setTimeout(() => {
+                if (!mainWindow || mainWindow.isDestroyed()) return;
+                mainWindow.show();
+                console.log(`Window shown ${Date.now() - splashStarted} ms after launch`);
+                if (splash && !splash.isDestroyed()) splash.destroy();
+                splash = null;
+            }, Math.max(0, SPLASH_MIN_MS - (Date.now() - splashStarted)));
+        };
+        const legacySettings = !devData && path.join(app.getPath("appData"), "relody-studio", "settings.json");
+        if (legacySettings && fs.existsSync(legacySettings) && !fs.existsSync(path.join(app.getPath("userData"), "settings.json"))) {
+            await fs.promises.mkdir(app.getPath("userData"), { recursive: true });
+            await fs.promises.copyFile(legacySettings, path.join(app.getPath("userData"), "settings.json"));
+        }
+        await settings.init(app.getPath("userData"));
+        await library.init(settings.get().libraryRoot || defaultLibraryRoot(), {
+            importMode: () => settings.get().importMode,
+            isBusy: id => stemJobs.active()?.projectId === id || midi.active()?.projectId === id
+        });
+        await migrateLegacyData().catch(err => console.error("Legacy migration failed:", err));
         await library.cleanupTemp().catch(err => console.warn("Temp cleanup failed:", err));
         stemJobs.init(modelsRoot());
         registerProtocols();
         session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) =>
             cb(["clipboard-sanitized-write", "fullscreen"].includes(permission)));
-        registerIpc(() => mainWindow);
+        registerIpc(() => mainWindow, reveal);
+        nativeTheme.themeSource = settings.get().theme;
         mainWindow = createWindow();
         mainWindow.on("closed", () => { mainWindow = null; });
+        mainWindow.webContents.once("did-fail-load", reveal);
+        setTimeout(reveal, SPLASH_MAX_MS);
+        nativeTheme.on("updated", () => {
+            if (!mainWindow || mainWindow.isDestroyed()) return;
+            mainWindow.setTitleBarOverlay(themeColors().overlay);
+            mainWindow.setBackgroundColor(themeColors().background);
+        });
+        // Açılış ekranı kapatılırsa uygulama da kapanır (ana pencere henüz görünmüyorken).
+        splash?.on("closed", () => { if (mainWindow && !mainWindow.isVisible() && splash) app.quit(); splash = null; });
+        updater.init({
+            enabled: () => settings.get().autoUpdate,
+            onState: st => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("update:event", st); }
+        });
+        console.log(`Relody Studio ${app.getVersion()} started${app.isPackaged ? "" : " (development)"}`);
         if (process.env.RELODY_CAPTURE) require("./devCapture").run(mainWindow, app);
     });
 

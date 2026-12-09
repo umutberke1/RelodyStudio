@@ -21,6 +21,7 @@ export function setLanguage(next) {
         el.setAttribute("aria-label", el.title);
     }
     for (const el of document.querySelectorAll("[data-i18n-placeholder]")) el.placeholder = t(el.dataset.i18nPlaceholder);
+    for (const el of document.querySelectorAll("[data-i18n-label]")) el.setAttribute("aria-label", t(el.dataset.i18nLabel));
 }
 
 export const getLanguage = () => lang;

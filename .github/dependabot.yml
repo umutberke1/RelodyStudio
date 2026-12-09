@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      build-tools:
+        patterns: ["electron-builder*", "app-builder-lib"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -1,11 +1,19 @@
-// Salt okunur piyano rulosu: notalar iz rengiyle, vuruş/ölçü ızgarası, oynatma çizgisi.
-// Zaman yatay; perde aralığı notalara göre sığdırılır (dikey kaydırma yok).
+// Piyano rulosu: notalar iz rengiyle, vuruş/ölçü ızgarası, oynatma çizgisi; nota seçme ve düzenleme.
+// Zaman yatay, perde dikey. Sağ (ya da orta) tuşla sürükleme görünümü kaydırır.
+// Seç aracı: notayı tıkla/sürükle (taşı), sağ kenarından sürükle (uzat), boşlukta sürükle (çoklu seçim),
+// boşlukta çift tıkla (nota ekle). Yakınlaştır aracı: sürükleyerek pencere seç, çift tıkla sığdır.
 
 const KEYS_W = 44;
 const RULER_H = 22;
+const MAX_PPS = 1200;
+const MIN_SPAN = 6;     // dikeyde en az görünen perde aralığı
+const EDGE = 6;         // notanın sağ kenarında uzatma tutamacı (piksel)
+const DRAG_MIN = 4;
 const NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const BLACK = new Set([1, 3, 6, 8, 10]);
 export const noteName = p => `${NAMES[p % 12]}${Math.floor(p / 12) - 1}`;
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 function cssVar(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -13,61 +21,160 @@ function cssVar(name) {
 
 /**
  * canvas: çizim yüzeyi; scroller: yatay kaydırma çubuğu (içinde genişlik veren bir div).
- * hooks: { onSeek(sec), onHover(note|null) }
+ * hooks: { onSeek(sec), onHover(hit|null), onEdit({ before: Map(key → notalar), label }), snap() → ızgara sn (0 = serbest),
+ *          onSelection(n) }
  */
 export function createPianoRoll(canvas, scroller, hooks = {}) {
     const ctx = canvas.getContext("2d");
     const spacer = scroller.firstElementChild;
     const colors = {
+        accent: cssVar("--accent"),
         bg: cssVar("--surface-0"), black: cssVar("--surface-1"), line: cssVar("--line"),
         strong: cssVar("--line-strong"), text: cssVar("--text-3"), text1: cssVar("--text-1"),
         keyW: cssVar("--surface-3"), keyB: cssVar("--surface-1")
     };
     let data = { tracks: [], duration: 1, bpm: null, firstBeat: 0 };
     let lo = 48, hi = 84;          // gösterilen perde aralığı (dahil)
+    let fullLo = 48, fullHi = 84;  // tüm notaları saran aralık
+    let rect = null;               // sürüklenen dikdörtgen: { kind: "zoom" | "select", x0, y0, x1, y1 }
     let pps = 50;                  // saniye başına piksel
     let scroll = 0;                // sol kenardaki saniye
     let playhead = 0;
     let fitted = true;             // boyut değişince sığdırmayı koru
     let hover = null;
+    let tool = "select";
     let raf = 0;
-    let syncing = false;
+    let expectedLeft = 0;          // kaydırma çubuğuna son yazılan değer (kendi olayımızı ayırt etmek için)
+    const selection = new Map();   // nota dizisi → iz
+    let activeKey = null;          // yeni notanın ekleneceği iz
 
     const width = () => canvas.clientWidth;
     const height = () => canvas.clientHeight;
     const laneW = () => Math.max(1, width() - KEYS_W);
     const rowH = () => (height() - RULER_H) / (hi - lo + 1);
     const visibleSec = () => laneW() / pps;
+    const minPps = () => laneW() / Math.max(1, data.duration);
     const maxScroll = () => Math.max(0, data.duration - visibleSec());
     const xOf = sec => KEYS_W + (sec - scroll) * pps;
     const yOf = pitch => RULER_H + (hi - pitch) * rowH();
+    const beatSec = () => 60 / (data.bpm || 120);
+    const isFitted = () => pps <= minPps() + 1e-6 && lo === fullLo && hi === fullHi;
 
-    function setRange() {
+    /* ---------- Görünüm ---------- */
+
+    function noteRange() {
         let min = Infinity, max = -Infinity;
         for (const tr of data.tracks) for (const n of tr.notes) { if (n[0] < min) min = n[0]; if (n[0] > max) max = n[0]; }
         if (!Number.isFinite(min)) { min = 48; max = 84; }
         min -= 2; max += 2;
         // En az iki oktav göster; aralığı ortadan genişlet.
         if (max - min < 24) { const c = (min + max) / 2; min = Math.round(c - 12); max = min + 24; }
-        lo = Math.max(0, min); hi = Math.min(127, max);
+        return [Math.max(0, min), Math.min(127, max)];
+    }
+
+    /** Dikey görünümü kaydırır/ölçekler; tam aralığın dışına taşmaz. */
+    function setPitch(newLo, span) {
+        const full = fullHi - fullLo;
+        span = clamp(Math.round(span), Math.min(MIN_SPAN, full), full);
+        lo = clamp(Math.round(newLo), fullLo, fullHi - span);
+        hi = lo + span;
+    }
+
+    /** Düzenlemeden sonra tam aralığı notaları kapsayacak biçimde genişletir (daraltmaz). */
+    function extendRange() {
+        const wasFull = lo === fullLo && hi === fullHi;
+        const [a, b] = noteRange();
+        fullLo = Math.min(fullLo, a);
+        fullHi = Math.max(fullHi, b);
+        if (wasFull) { lo = fullLo; hi = fullHi; }
     }
 
     function syncScroller() {
-        syncing = true;
         spacer.style.width = `${Math.ceil(data.duration * pps + KEYS_W)}px`;
-        scroller.scrollLeft = scroll * pps;
-        syncing = false;
+        expectedLeft = Math.round(scroll * pps);
+        if (Math.abs(scroller.scrollLeft - expectedLeft) > 0.5) scroller.scrollLeft = expectedLeft;
     }
     scroller.addEventListener("scroll", () => {
-        if (syncing) return;
-        scroll = Math.min(maxScroll(), scroller.scrollLeft / pps);
+        // Kendi yazdığımız değerin yankısı: yok say (yuvarlanmış değer görünümü titretmesin).
+        if (Math.abs(scroller.scrollLeft - expectedLeft) <= 1) return;
+        expectedLeft = scroller.scrollLeft;
+        scroll = clamp(scroller.scrollLeft / pps, 0, maxScroll());
         fitted = false;
         request();
     });
 
+    function changed() {
+        fitted = isFitted();
+        syncScroller();
+        request();
+    }
+
     function request() {
         if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); });
     }
+
+    function fit() {
+        pps = minPps();
+        scroll = 0;
+        lo = fullLo; hi = fullHi;
+        fitted = true;
+        syncScroller();
+        request();
+    }
+
+    /** Zamanda yakınlaştırır; odak saniyesi yerinde kalır. Uzaklaşırken perde aralığı da açılır. */
+    /** Seçilen pencere kadar uzaklaşır: şu anki görünüm dikdörtgenin içine sığar. */
+    function zoomOutTo(x0, y0, x1, y1) {
+        const rx = Math.min(x0, x1), rw = Math.abs(x1 - x0);
+        const ry = Math.min(y0, y1), rh = Math.abs(y1 - y0);
+        const laneH = height() - RULER_H;
+        const prevPps = pps, span = hi - lo, hi0 = hi;
+        pps = clamp(prevPps * rw / laneW(), minPps(), MAX_PPS);
+        scroll = clamp(scroll - (rx - KEYS_W) / pps, 0, maxScroll());
+        const nextSpan = span * laneH / Math.max(1, rh);
+        const nHi = hi0 + (ry - RULER_H) * nextSpan / laneH;
+        setPitch(nHi - nextSpan, nextSpan);
+        changed();
+    }
+    function zoom(factor, anchorSec = scroll + visibleSec() / 2, anchorPitch = (lo + hi) / 2) {
+        const prev = pps;
+        const anchorX = (anchorSec - scroll) * pps;
+        pps = clamp(pps * factor, minPps(), MAX_PPS);
+        scroll = clamp(anchorSec - anchorX / pps, 0, maxScroll());
+        if (factor < 1) {
+            if (pps <= minPps() + 1e-6) { lo = fullLo; hi = fullHi; scroll = 0; }
+            else zoomPitchBy(prev / pps, anchorPitch);
+        }
+        changed();
+    }
+
+    /** Perde ekseninde yakınlaştırır (f > 1 uzaklaşır). */
+    function zoomPitchBy(f, anchorPitch = (lo + hi) / 2) {
+        const span = hi - lo;
+        const next = clamp(span * f, MIN_SPAN, fullHi - fullLo);
+        const rel = span ? (anchorPitch - lo) / span : 0.5;
+        setPitch(anchorPitch - rel * next, next);
+    }
+
+    /** Seçilen zaman ve perde penceresine yakınlaştırır. */
+    function zoomTo(x0, y0, x1, y1) {
+        const t0 = scroll + (Math.min(x0, x1) - KEYS_W) / pps;
+        const t1 = scroll + (Math.max(x0, x1) - KEYS_W) / pps;
+        const pa = pitchAt(y0), pb = pitchAt(y1);
+        pps = clamp(laneW() / Math.max(0.05, t1 - Math.max(0, t0)), minPps(), MAX_PPS);
+        scroll = clamp(t0, 0, maxScroll());
+        const nLo = Math.min(pa, pb), nHi = Math.max(pa, pb);
+        const span = Math.max(MIN_SPAN, nHi - nLo);
+        setPitch((nLo + nHi) / 2 - span / 2, span);
+        changed();
+    }
+
+    function scrollBy(sec) {
+        scroll = clamp(scroll + sec, 0, maxScroll());
+        changed();
+    }
+
+    /* ---------- Çizim ---------- */
 
     function draw() {
         const dpr = window.devicePixelRatio || 1;
@@ -89,55 +196,81 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             if (p % 12 === 0) { ctx.fillStyle = colors.line; ctx.fillRect(KEYS_W, y + rh - 1, W - KEYS_W, 1); }
         }
 
-        // Zaman ızgarası: tempo varsa vuruş/ölçü, yoksa saniye
-        ctx.font = "11px 'Cascadia Mono', Consolas, monospace";
+        // Zaman ızgarası: tempo varsa vuruş/ölçü (ve sıkıysa alt bölümler), yoksa saniye
+        ctx.font = "11px 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace";
         ctx.textBaseline = "middle";
         const left = scroll, right = scroll + visibleSec();
         if (data.bpm) {
-            const beat = 60 / data.bpm;
+            const beat = beatSec();
+            const grid = hooks.snap?.() || 0;
+            if (grid && grid < beat && grid * pps >= 10) {
+                ctx.fillStyle = colors.line;
+                ctx.globalAlpha = 0.3;
+                for (let s = data.firstBeat + Math.floor((left - data.firstBeat) / grid) * grid; s <= right; s += grid) {
+                    const x = Math.round(xOf(s));
+                    if (x >= KEYS_W) ctx.fillRect(x, RULER_H, 1, H - RULER_H);
+                }
+                ctx.globalAlpha = 1;
+            }
             const showBeats = beat * pps >= 8;
             const showBars = beat * 4 * pps >= 6;
             const first = Math.floor((left - data.firstBeat) / beat);
             for (let b = first; data.firstBeat + b * beat <= right; b++) {
-                const x = Math.round(xOf(data.firstBeat + b * beat)) + 0.5;
+                const x = Math.round(xOf(data.firstBeat + b * beat));
                 if (x < KEYS_W) continue;
                 const isBar = ((b % 4) + 4) % 4 === 0;
                 if (isBar ? !showBars : !showBeats) continue;
                 ctx.fillStyle = isBar ? colors.strong : colors.line;
                 ctx.globalAlpha = isBar ? 0.9 : 0.6;
-                ctx.fillRect(x - 0.5, RULER_H, 1, H - RULER_H);
+                ctx.fillRect(x, RULER_H, 1, H - RULER_H);
                 ctx.globalAlpha = 1;
             }
         } else {
             let step = 1;
             while (step * pps < 64) step *= 2;
             for (let s = Math.floor(left / step) * step; s <= right; s += step) {
-                const x = Math.round(xOf(s)) + 0.5;
+                const x = Math.round(xOf(s));
                 if (x < KEYS_W) continue;
                 ctx.fillStyle = colors.line;
-                ctx.fillRect(x - 0.5, RULER_H, 1, H - RULER_H);
+                ctx.fillRect(x, RULER_H, 1, H - RULER_H);
             }
         }
 
         // Notalar
         const pad = rh > 6 ? 1 : 0;
+        const box = n => {
+            const x = xOf(n[1]), w = Math.max(2, (n[2] - n[1]) * pps - 1);
+            const x0 = Math.max(KEYS_W, x);
+            return [x0, yOf(n[0]) + pad, w - (x0 - x), Math.max(1, rh - pad * 2)];
+        };
         for (const tr of data.tracks) {
             if (!tr.visible) continue;
             ctx.fillStyle = tr.color;
             for (const n of tr.notes) {
                 if (n[2] < left || n[1] > right) continue;
                 if (n[0] < lo || n[0] > hi) continue;
-                const x = xOf(n[1]), w = Math.max(2, (n[2] - n[1]) * pps - 1);
-                ctx.globalAlpha = 0.45 + 0.55 * (n[3] / 127);
-                ctx.fillRect(Math.max(KEYS_W, x), yOf(n[0]) + pad, w - Math.max(0, KEYS_W - x), Math.max(1, rh - pad * 2));
+                ctx.globalAlpha = selection.has(n) ? 1 : 0.45 + 0.5 * (n[3] / 127);
+                const [x, y, w, h] = box(n);
+                if (w > 0) ctx.fillRect(x, y, w, h);
             }
         }
         ctx.globalAlpha = 1;
-        if (hover) {
+        if (selection.size) {
             ctx.strokeStyle = colors.text1;
             ctx.lineWidth = 1.5;
-            const x = xOf(hover.note[1]);
-            ctx.strokeRect(Math.max(KEYS_W, x) + 0.5, yOf(hover.note[0]) + 0.5, Math.max(2, (hover.note[2] - hover.note[1]) * pps - 1), rh - 1);
+            for (const n of selection.keys()) {
+                if (n[2] < left || n[1] > right || n[0] < lo || n[0] > hi) continue;
+                const [x, y, w, h] = box(n);
+                if (w > 0) ctx.strokeRect(x + 0.75, y + 0.75, Math.max(1, w - 1.5), Math.max(1, h - 1.5));
+            }
+        }
+        if (hover && !selection.has(hover.note) && hover.note[0] >= lo && hover.note[0] <= hi) {
+            ctx.strokeStyle = colors.text1;
+            ctx.globalAlpha = 0.6;
+            ctx.lineWidth = 1;
+            const [x, y, w, h] = box(hover.note);
+            if (w > 0) ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
+            ctx.globalAlpha = 1;
         }
 
         // Cetvel ve klavye şeridi (notaların üstünde kalır)
@@ -150,19 +283,37 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             const y = yOf(p);
             ctx.fillStyle = BLACK.has(p % 12) ? colors.keyB : colors.keyW;
             ctx.fillRect(0, y, KEYS_W - 1, rh - (rh > 4 ? 1 : 0));
-            if (p % 12 === 0 && rh >= 5) {
-                ctx.fillStyle = colors.text1;
+            if ((p % 12 === 0 && rh >= 5) || (rh >= 14 && !BLACK.has(p % 12))) {
+                ctx.fillStyle = p % 12 === 0 ? colors.text1 : colors.text;
                 ctx.fillText(noteName(p), 4, y + rh / 2);
             }
         }
         ctx.fillStyle = colors.line;
         ctx.fillRect(KEYS_W - 1, 0, 1, H);
 
+        if (rect) {
+            const x0 = Math.min(rect.x0, rect.x1), y0 = Math.min(rect.y0, rect.y1);
+            const w = Math.abs(rect.x1 - rect.x0), h = Math.abs(rect.y1 - rect.y0);
+            const c = rect.kind === "zoom" ? colors.accent : colors.text1;
+            ctx.fillStyle = c;
+            ctx.globalAlpha = rect.kind === "zoom" ? 0.18 : 0.08;
+            ctx.fillRect(x0, y0, w, h);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = c;
+            ctx.lineWidth = 1;
+            ctx.setLineDash(rect.kind === "zoom" && !rect.out ? [] : [4, 3]);
+            ctx.strokeRect(x0 + 0.5, y0 + 0.5, w, h);
+            ctx.setLineDash([]);
+        }
+
         // Oynatma çizgisi
         const px = xOf(playhead);
         if (px >= KEYS_W && px <= W) {
-            ctx.fillStyle = colors.text1;
-            ctx.fillRect(Math.round(px), 0, 1, H);
+            ctx.fillStyle = colors.accent;
+            ctx.fillRect(Math.round(px), 0, 1.5, H);
+            ctx.beginPath();
+            ctx.moveTo(Math.round(px) - 5, 0); ctx.lineTo(Math.round(px) + 6, 0); ctx.lineTo(Math.round(px) + 0.5, 7);
+            ctx.fill();
         }
     }
 
@@ -176,7 +327,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             ctx.fillText(text, x + 4, RULER_H / 2);
         };
         if (data.bpm) {
-            const bar = (60 / data.bpm) * 4;
+            const bar = beatSec() * 4;
             let step = 1;
             while (bar * step * pps < 56) step *= 2;
             for (let k = Math.max(0, Math.floor((left - data.firstBeat) / bar)); data.firstBeat + k * bar <= right; k++) {
@@ -189,87 +340,331 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         }
     }
 
-    function fit() {
-        pps = laneW() / Math.max(1, data.duration);
-        scroll = 0;
-        fitted = true;
-        syncScroller();
+    /* ---------- Düzenleme ---------- */
+
+    const snapSec = (sec, grid = hooks.snap?.() || 0) =>
+        grid ? data.firstBeat + Math.round((sec - data.firstBeat) / grid) * grid : sec;
+    const trackOf = key => data.tracks.find(tr => tr.key === key);
+    const sortNotes = tr => tr.notes.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    const snapshot = keys => new Map([...keys].map(k => [k, trackOf(k).notes.map(n => n.slice())]));
+
+    /** Düzenlenecek notalar: seçim varsa seçim, yoksa görünen izlerin tümü. */
+    function targets() {
+        if (selection.size) return [...selection].map(([note, tr]) => ({ note, tr }));
+        return data.tracks.filter(tr => tr.visible).flatMap(tr => tr.notes.map(note => ({ note, tr })));
+    }
+
+    function commit(before, label) {
+        for (const key of before.keys()) sortNotes(trackOf(key));
+        extendRange();
+        request();
+        hooks.onEdit?.({ before, label });
+    }
+
+    function selectionChanged() {
+        hooks.onSelection?.(selection.size);
         request();
     }
 
-    /** Odak saniyesi sabit kalacak biçimde yakınlaştırır. */
-    function zoom(factor, anchorSec = scroll + visibleSec() / 2) {
-        const minPps = laneW() / Math.max(1, data.duration);
-        const anchorX = (anchorSec - scroll) * pps;
-        pps = Math.min(800, Math.max(minPps, pps * factor));
-        scroll = Math.min(maxScroll(), Math.max(0, anchorSec - anchorX / pps));
-        fitted = pps <= minPps + 1e-6;
-        syncScroller();
-        request();
+    function transpose(semi) {
+        const list = targets();
+        if (!list.length || !semi) return;
+        let min = 127, max = 0;
+        for (const { note } of list) { min = Math.min(min, note[0]); max = Math.max(max, note[0]); }
+        semi = clamp(semi, -min, 127 - max);
+        if (!semi) return;
+        const before = snapshot(new Set(list.map(x => x.tr.key)));
+        for (const { note } of list) note[0] += semi;
+        commit(before, "transpose");
     }
 
-    function scrollBy(sec) {
-        scroll = Math.min(maxScroll(), Math.max(0, scroll + sec));
-        fitted = false;
-        syncScroller();
-        request();
+    /** Başlangıç ve bitişi ızgaraya oturtur; strength 0–1 (1 = tam). */
+    function quantize(grid, strength = 1) {
+        const list = targets();
+        if (!list.length || !(grid > 0)) return;
+        const before = snapshot(new Set(list.map(x => x.tr.key)));
+        for (const { note } of list) {
+            const s = note[1] + (snapSec(note[1], grid) - note[1]) * strength;
+            const e = note[2] + (snapSec(note[2], grid) - note[2]) * strength;
+            note[1] = clamp(+s.toFixed(4), 0, data.duration);
+            // Izgaraya oturunca sıfır uzunluğa inen nota en az bir ızgara karesi kadar kalır.
+            const end = Math.max(e, note[1] + Math.max(0.02, grid * strength));
+            note[2] = +clamp(end, note[1] + 0.01, data.duration).toFixed(4);
+        }
+        commit(before, "quantize");
     }
+
+    function removeSelected() {
+        if (!selection.size) return;
+        const before = snapshot(new Set([...selection.values()].map(tr => tr.key)));
+        for (const tr of new Set(selection.values())) {
+            const keep = tr.notes.filter(n => !selection.has(n));
+            tr.notes.length = 0;
+            tr.notes.push(...keep);
+        }
+        selection.clear();
+        hover = null;
+        commit(before, "delete");
+        selectionChanged();
+    }
+
+    function nudge(dt) {
+        if (!selection.size) return;
+        let min = Infinity, max = -Infinity;
+        for (const n of selection.keys()) { min = Math.min(min, n[1]); max = Math.max(max, n[2]); }
+        dt = clamp(dt, -min, data.duration - max);
+        if (!dt) return;
+        const before = snapshot(new Set([...selection.values()].map(tr => tr.key)));
+        for (const n of selection.keys()) { n[1] = +(n[1] + dt).toFixed(4); n[2] = +(n[2] + dt).toFixed(4); }
+        commit(before, "move");
+    }
+
+    function addNote(sec, pitch) {
+        const tr = trackOf(activeKey) && trackOf(activeKey).visible ? trackOf(activeKey) : data.tracks.find(x => x.visible);
+        if (!tr) return;
+        const len = hooks.snap?.() || beatSec() / 2;
+        const s = clamp(hooks.snap?.() ? snapSec(sec) : sec, 0, Math.max(0, data.duration - len));
+        const note = [clamp(pitch, 0, 127), +s.toFixed(4), +Math.min(data.duration, s + len).toFixed(4), 96];
+        const before = snapshot([tr.key]);
+        tr.notes.push(note);
+        selection.clear();
+        selection.set(note, tr);
+        commit(before, "add");
+        selectionChanged();
+    }
+
+    function selectAll() {
+        selection.clear();
+        for (const tr of data.tracks) if (tr.visible) for (const n of tr.notes) selection.set(n, tr);
+        selectionChanged();
+    }
+
+    function clearSelection() {
+        if (!selection.size) return;
+        selection.clear();
+        selectionChanged();
+    }
+
+    /* ---------- Fare ---------- */
+
+    const local = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const pitchAt = y => hi - Math.floor((clamp(y, RULER_H, height() - 1) - RULER_H) / rowH());
+    const secAt = x => clamp(scroll + (x - KEYS_W) / pps, 0, data.duration);
 
     function hitTest(x, y) {
         if (x < KEYS_W || y < RULER_H) return null;
         const sec = scroll + (x - KEYS_W) / pps;
-        const pitch = hi - Math.floor((y - RULER_H) / rowH());
+        const pitch = pitchAt(y);
+        const tol = 3 / pps;
         for (let i = data.tracks.length - 1; i >= 0; i--) {
             const tr = data.tracks[i];
             if (!tr.visible) continue;
-            for (const n of tr.notes) if (n[0] === pitch && n[1] <= sec && n[2] >= sec) return { note: n, track: tr };
+            for (const n of tr.notes) {
+                if (n[0] !== pitch || n[1] - tol > sec || n[2] + tol < sec) continue;
+                const edge = xOf(n[2]) - x <= EDGE && (n[2] - n[1]) * pps > EDGE * 1.5;
+                return { note: n, track: tr, edge };
+            }
         }
         return null;
     }
 
-    const secAt = clientX => {
-        const r = canvas.getBoundingClientRect();
-        return Math.min(data.duration, Math.max(0, scroll + (clientX - r.left - KEYS_W) / pps));
-    };
+    function setCursor(hit) {
+        let c = "";
+        if (tool === "zoom") c = "zoom-in";
+        else if (hit) c = hit.edge ? "ew-resize" : "grab";
+        else c = "crosshair";
+        if (canvas.style.cursor !== c) canvas.style.cursor = c;
+    }
 
+    /** Sürükleme oturumu: pointer yakalanır, Esc iptal eder. */
+    function drag(e, { move, up, cancel }) {
+        try { canvas.setPointerCapture(e.pointerId); } catch { /* sentetik olay */ }
+        const end = () => {
+            canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+            canvas.removeEventListener("keydown", esc, true);
+        };
+        const esc = ev => { if (ev.key === "Escape") { ev.stopPropagation(); ev.preventDefault(); end(); cancel?.(); request(); } };
+        canvas.addEventListener("keydown", esc, true);
+        canvas.onpointermove = move;
+        canvas.onpointerup = ev => { end(); up?.(ev); };
+        canvas.onpointercancel = () => { end(); cancel?.(); request(); };
+    }
+
+    function startPan(e) {
+        e.preventDefault();
+        const sx = e.clientX, sy = e.clientY, scroll0 = scroll, lo0 = lo, span = hi - lo, rh0 = rowH();
+        canvas.style.cursor = "grabbing";
+        drag(e, {
+            move: ev => {
+                scroll = clamp(scroll0 - (ev.clientX - sx) / pps, 0, maxScroll());
+                setPitch(lo0 + (ev.clientY - sy) / rh0, span);
+                changed();
+            },
+            up: () => setCursor(null)
+        });
+    }
+
+    function startRect(e, kind, x0, y0, rightBtn = false) {
+        const additive = e.shiftKey || e.ctrlKey;
+        drag(e, {
+            move: ev => {
+                const [x, y] = local(ev);
+                if (!rect && Math.hypot(x - x0, y - y0) < DRAG_MIN) return;
+                rect = { kind, out: kind === "zoom" && ev.shiftKey, x0, y0, x1: clamp(x, KEYS_W, width()), y1: clamp(y, RULER_H, height()) };
+                request();
+            },
+            cancel: () => { rect = null; },
+            up: ev => {
+                const r = rect;
+                rect = null;
+                if (!r) {
+                    if (rightBtn) { request(); return; }
+                    if (kind === "select" && !additive) clearSelection();
+                    hooks.onSeek?.(secAt(local(ev)[0]));
+                    request();
+                    return;
+                }
+                if (kind === "zoom") {
+                    if (Math.abs(r.x1 - r.x0) >= DRAG_MIN && Math.abs(r.y1 - r.y0) >= DRAG_MIN) (ev.shiftKey ? zoomOutTo : zoomTo)(r.x0, r.y0, r.x1, r.y1);
+                    else request();
+                    return;
+                }
+                const t0 = secAt(Math.min(r.x0, r.x1)), t1 = secAt(Math.max(r.x0, r.x1));
+                const pHi = pitchAt(Math.min(r.y0, r.y1)), pLo = pitchAt(Math.max(r.y0, r.y1));
+                if (!additive) selection.clear();
+                for (const tr of data.tracks) {
+                    if (!tr.visible) continue;
+                    for (const n of tr.notes) if (n[0] >= pLo && n[0] <= pHi && n[2] >= t0 && n[1] <= t1) selection.set(n, tr);
+                }
+                selectionChanged();
+            }
+        });
+    }
+
+    function startNoteDrag(e, hit, x0, y0) {
+        if (e.shiftKey || e.ctrlKey) {
+            if (selection.has(hit.note)) selection.delete(hit.note); else selection.set(hit.note, hit.track);
+            selectionChanged();
+            if (!selection.has(hit.note)) return;
+        } else if (!selection.has(hit.note)) {
+            selection.clear();
+            selection.set(hit.note, hit.track);
+            selectionChanged();
+        }
+        activeKey = hit.track.key;
+        const resize = hit.edge;
+        const orig = new Map([...selection.keys()].map(n => [n, n.slice()]));
+        const before = snapshot(new Set([...selection.values()].map(tr => tr.key)));
+        let minS = Infinity, maxE = -Infinity, minP = 127, maxP = 0;
+        for (const n of orig.values()) { minS = Math.min(minS, n[1]); maxE = Math.max(maxE, n[2]); minP = Math.min(minP, n[0]); maxP = Math.max(maxP, n[0]); }
+        const anchor = orig.get(hit.note);
+        const rh0 = rowH();
+        let moved = false;
+        canvas.style.cursor = resize ? "ew-resize" : "grabbing";
+        const restore = () => { for (const [n, o] of orig) { n[0] = o[0]; n[1] = o[1]; n[2] = o[2]; } };
+        drag(e, {
+            move: ev => {
+                const [x, y] = local(ev);
+                if (!moved && Math.hypot(x - x0, y - y0) < DRAG_MIN) return;
+                moved = true;
+                const raw = (x - x0) / pps;
+                if (resize) {
+                    const end = snapSec(anchor[2] + raw);
+                    const dt = end - anchor[2];
+                    for (const [n, o] of orig) n[2] = +clamp(o[2] + dt, o[1] + 0.02, data.duration).toFixed(4);
+                } else {
+                    const dt = clamp(snapSec(anchor[1] + raw) - anchor[1], -minS, data.duration - maxE);
+                    const dp = clamp(-Math.round((y - y0) / rh0), -minP, 127 - maxP);
+                    for (const [n, o] of orig) { n[0] = o[0] + dp; n[1] = +(o[1] + dt).toFixed(4); n[2] = +(o[2] + dt).toFixed(4); }
+                }
+                hooks.onHover?.({ note: hit.note, track: hit.track });
+                request();
+            },
+            cancel: restore,
+            up: () => {
+                setCursor(hit);
+                if (moved) commit(before, resize ? "resize" : "move");
+            }
+        });
+    }
+
+    canvas.addEventListener("contextmenu", e => e.preventDefault());
     canvas.addEventListener("pointerdown", e => {
-        if (e.button !== 0) return;
-        canvas.setPointerCapture(e.pointerId);
-        hooks.onSeek?.(secAt(e.clientX));
-        canvas.onpointermove = ev => hooks.onSeek?.(secAt(ev.clientX));
-        canvas.onpointerup = () => { canvas.onpointermove = null; canvas.onpointerup = null; };
+        canvas.focus({ preventScroll: true });
+        if (e.button === 1) { startPan(e); return; }
+        if (e.button !== 0 && e.button !== 2) return;
+        const [x0, y0] = local(e);
+        // Sağ tuş: sürükleyerek yakınlaştırma penceresi (Shift basılıysa uzaklaştırma).
+        if (e.button === 2) {
+            if (y0 >= RULER_H && x0 >= KEYS_W) startRect(e, "zoom", x0, y0, true);
+            return;
+        }
+        // Cetvelde ve klavye şeridinde sürükleme konumu ayarlar.
+        if (y0 < RULER_H || x0 < KEYS_W) {
+            hooks.onSeek?.(secAt(x0));
+            drag(e, { move: ev => hooks.onSeek?.(secAt(local(ev)[0])) });
+            return;
+        }
+        if (tool === "zoom") { startRect(e, "zoom", x0, y0); return; }
+        const hit = hitTest(x0, y0);
+        if (hit) startNoteDrag(e, hit, x0, y0);
+        else startRect(e, "select", x0, y0);
+    });
+    canvas.addEventListener("dblclick", e => {
+        const [x, y] = local(e);
+        if (y < RULER_H || x < KEYS_W) return;
+        if (tool === "zoom") fit();
+        else if (!hitTest(x, y)) addNote(secAt(x), pitchAt(y));
     });
     canvas.addEventListener("pointermove", e => {
         if (canvas.onpointermove) return;
-        const r = canvas.getBoundingClientRect();
-        const h = hitTest(e.clientX - r.left, e.clientY - r.top);
+        const h = hitTest(...local(e));
+        setCursor(h);
         if (h?.note !== hover?.note) { hover = h; hooks.onHover?.(h); request(); }
     });
     canvas.addEventListener("pointerleave", () => {
-        if (hover) { hover = null; hooks.onHover?.(null); request(); }
+        if (hover && !canvas.onpointermove) { hover = null; hooks.onHover?.(null); request(); }
     });
     canvas.addEventListener("wheel", e => {
-        if (e.ctrlKey) {
-            e.preventDefault();
-            zoom(Math.exp(-e.deltaY * 0.0025), secAt(e.clientX));
-        } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-            e.preventDefault();
-            scrollBy((e.shiftKey ? e.deltaY : e.deltaX) / pps);
-        }
+        e.preventDefault();
+        const [x, y] = local(e);
+        const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+        if (e.ctrlKey) zoom(Math.exp(-delta * 0.002), secAt(x), pitchAt(y));
+        else if (e.altKey) { zoomPitchBy(Math.exp(delta * 0.002), pitchAt(y)); changed(); }
+        else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) scrollBy((e.shiftKey ? delta : e.deltaX) / pps);
+        else if (hi - lo < fullHi - fullLo) { setPitch(lo - delta / 40, hi - lo); changed(); }
+        else scrollBy(delta / pps);
     }, { passive: false });
     canvas.addEventListener("keydown", e => {
         const page = visibleSec() * 0.25;
-        if (e.key === "ArrowLeft") scrollBy(-page);
-        else if (e.key === "ArrowRight") scrollBy(page);
-        else if (e.key === "+" || e.key === "=") zoom(1.5);
-        else if (e.key === "-") zoom(1 / 1.5);
-        else if (e.key === "0") fit();
-        else if (e.key === "Home") scrollBy(-data.duration);
-        else if (e.key === "End") scrollBy(data.duration);
+        const grid = hooks.snap?.() || beatSec() / 4;
+        const k = e.key;
+        if ((k === "Delete" || k === "Backspace") && selection.size) removeSelected();
+        else if (k === "ArrowUp" && selection.size) transpose(e.shiftKey ? 12 : 1);
+        else if (k === "ArrowDown" && selection.size) transpose(e.shiftKey ? -12 : -1);
+        else if (k === "ArrowLeft" && selection.size) nudge(-grid);
+        else if (k === "ArrowRight" && selection.size) nudge(grid);
+        else if (k === "ArrowUp") { setPitch(lo + 2, hi - lo); changed(); }
+        else if (k === "ArrowDown") { setPitch(lo - 2, hi - lo); changed(); }
+        else if (k === "ArrowLeft") scrollBy(-page);
+        else if (k === "ArrowRight") scrollBy(page);
+        else if (e.ctrlKey && k.toLowerCase() === "a") selectAll();
+        else if (k === "Escape" && selection.size) clearSelection();
+        else if (k === "+" || k === "=") zoom(1.5);
+        else if (k === "-") zoom(1 / 1.5);
+        else if (k === "0") fit();
+        else if (k === "Home") scrollBy(-data.duration);
+        else if (k === "End") scrollBy(data.duration);
+        else if (!e.ctrlKey && !e.altKey && (k === "v" || k === "z")) { setTool(k === "v" ? "select" : "zoom"); hooks.onTool?.(tool); }
         else return;
         e.preventDefault();
         e.stopPropagation();
     });
+
+    function setTool(next) {
+        tool = next === "zoom" ? "zoom" : "select";
+        setCursor(null);
+    }
 
     const resize = new ResizeObserver(() => {
         if (fitted) fit();
@@ -281,24 +676,44 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         setData(next) {
             const keepView = data.tracks.length && next.duration === data.duration;
             data = next;
-            setRange();
-            if (!keepView) fit(); else { syncScroller(); request(); }
+            selection.clear();
+            [fullLo, fullHi] = noteRange();
+            if (!keepView) fit();
+            else { setPitch(lo, hi - lo); syncScroller(); request(); }
+        },
+        /** Bir izin notalarını yerinde değiştirir (geri al/yinele). Dizi kimliği korunur. */
+        setNotes(key, notes) {
+            const tr = trackOf(key);
+            if (!tr) return;
+            tr.notes.length = 0;
+            tr.notes.push(...notes.map(n => n.slice()));
+            selection.clear();
+            hover = null;
+            extendRange();
+            selectionChanged();
         },
         setVisible(key, visible) {
-            const tr = data.tracks.find(x => x.key === key);
-            if (tr) { tr.visible = visible; request(); }
+            const tr = trackOf(key);
+            if (!tr) return;
+            tr.visible = visible;
+            if (!visible) for (const [n, t] of selection) if (t === tr) selection.delete(n);
+            selectionChanged();
         },
+        setColor(key, color) { const tr = trackOf(key); if (tr) { tr.color = color; request(); } },
         setTempo(bpm) { data.bpm = bpm; request(); },
+        setTool, get tool() { return tool; },
+        get selectionSize() { return selection.size; },
         setPlayhead(sec, follow) {
             playhead = sec;
             // Çalarken çizgi görünümün sağına yaklaşırsa sayfa çevir.
             if (follow && !fitted && (sec > scroll + visibleSec() * 0.92 || sec < scroll)) {
-                scroll = Math.min(maxScroll(), Math.max(0, sec - visibleSec() * 0.08));
+                scroll = clamp(sec - visibleSec() * 0.08, 0, maxScroll());
                 syncScroller();
             }
             request();
         },
-        zoom, fit, scrollBy,
+        redraw: request,
+        zoom, zoomTo, fit, scrollBy, transpose, quantize, removeSelected, selectAll, clearSelection,
         destroy() { resize.disconnect(); cancelAnimationFrame(raf); }
     };
 }

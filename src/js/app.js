@@ -1,10 +1,15 @@
-import { t, setLanguage, resolveLanguage, formatDuration, formatClock, formatBytes, formatDate, fold } from "./i18n.js";
-import { computePeaks, drawWaveform } from "./waveform.js";
-import { $, escapeHtml, ICONS, toast } from "./ui.js";
+import { t, setLanguage, resolveLanguage, formatDuration, formatBytes, formatDate, fold } from "./i18n.js";
+import { $, escapeHtml, ICONS, toast, setToastNavigator } from "./ui.js";
 import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
 import * as midi from "./midi.js";
+import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
+import * as settingsDialog from "./settingsDialog.js";
+import * as history from "./history.js";
+import * as help from "./help.js";
+import * as shortcuts from "./shortcuts.js";
+import { computePeaks } from "./waveform.js";
 
 const api = window.studio;
 
@@ -12,6 +17,8 @@ const state = {
     projects: [],
     selectedId: null,
     activeIndex: -1,      // klavye odağındaki liste öğesi
+    multi: new Set(),     // kitaplıkta çoklu seçim
+    anchorId: null,       // Shift ile aralık seçiminin başlangıcı
     query: "",
     settings: null,
     appInfo: null,
@@ -21,19 +28,93 @@ const state = {
 const peaksCache = new Map();     // proje id → Float32Array
 let view = null;                  // açık projenin oynatıcı durumu
 
-const mediaUrl = p => `media://lib/${p.id}/${encodeURIComponent(p.source.file)}`;
+const mediaUrl = p => `media://lib/${p.id}/source?v=${encodeURIComponent(p.source.mtimeMs || 0)}`;
 const selected = () => state.projects.find(p => p.id === state.selectedId) || null;
 
 function reportError(err) {
     console.error(err);
+    api.log("error", err?.stack || err?.message || String(err));
     toast(t("toast.error", { message: err?.message || String(err) }), { error: true });
 }
 
 /* ---------------- Kitaplık listesi ---------------- */
+// Şarkılar orijinal klasörlerine göre bir ağaçta gruplanır (tek çocuklu ara klasörler tek satırda birleşir).
+// Fareyle basılı tutup sürükleyerek, Ctrl ile tek tek, Shift ile aralık olarak çoklu seçim yapılır.
 
-function visibleProjects() {
+const UNKNOWN_FOLDER = "\u0000library";
+const lsSet = key => { try { return new Set(JSON.parse(localStorage.getItem(key) || "[]")); } catch { return new Set(); } };
+const collapsed = lsSet("library.collapsed");
+const saveCollapsed = () => localStorage.setItem("library.collapsed", JSON.stringify([...collapsed]));
+
+const SORTS = ["name", "nameDesc", "new", "old"];
+const sortMode = () => { const m = localStorage.getItem("library.sort"); return SORTS.includes(m) ? m : "name"; };
+const byNameAsc = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+const sortCmp = () => ({
+    name: byNameAsc,
+    nameDesc: (a, b) => byNameAsc(b, a),
+    new: (a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""),
+    old: (a, b) => (a.createdAt || "").localeCompare(b.createdAt || "")
+}[sortMode()]);
+
+function matchingProjects() {
     const q = fold(state.query.trim());
-    return q ? state.projects.filter(p => fold(p.name).includes(q)) : state.projects;
+    const list = q ? state.projects.filter(p => fold(p.name).includes(q) || fold(p.source.folder || "").includes(q)) : state.projects;
+    return [...list].sort(sortCmp());
+}
+
+/** Klasör ağacı: { label, path, children: [], items: [] } */
+function buildTree(projects) {
+    const root = { label: "", path: "", children: new Map(), items: [] };
+    const unknown = [];
+    for (const p of projects) {
+        const dir = p.source.folder;
+        if (!dir) { unknown.push(p); continue; }
+        let node = root;
+        let acc = "";
+        for (const seg of dir.split(/[\\/]+/).filter(Boolean)) {
+            acc = acc ? `${acc}\\${seg}` : seg;
+            const key = seg.toLowerCase();
+            if (!node.children.has(key)) node.children.set(key, { label: seg, path: acc, children: new Map(), items: [] });
+            node = node.children.get(key);
+        }
+        node.items.push(p);
+    }
+    const byName = sortCmp();
+    const finish = node => {
+        let kids = [...node.children.values()];
+        // Boş ve tek çocuklu ara klasörleri birleştir: "C:\Users\Umut\Music" tek satır olur.
+        kids = kids.map(k => {
+            while (!k.items.length && k.children.size === 1) {
+                const only = [...k.children.values()][0];
+                k = { ...only, label: `${k.label}\\${only.label}` };
+            }
+            return k;
+        });
+        return {
+            label: node.label, path: node.path, items: node.items.sort(byName),
+            children: kids.map(finish).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
+        };
+    };
+    const tree = finish(root);
+    if (unknown.length) tree.children.push({ label: t("library.folder.copied"), path: UNKNOWN_FOLDER, children: [], items: unknown.sort(byName), unknown: true });
+    return tree;
+}
+
+const grouped = () => localStorage.getItem("library.view") !== "flat";
+const folderOpen = path => Boolean(state.query.trim()) || !collapsed.has(path);
+const countIn = node => node.items.length + node.children.reduce((s, c) => s + countIn(c), 0);
+
+/** Klavye ve aralık seçimi için görünen sıra (kapalı klasörlerin içi hariç). */
+function visibleProjects() {
+    const projects = matchingProjects();
+    if (!grouped()) return projects;
+    const out = [];
+    const walk = node => {
+        for (const c of node.children) if (folderOpen(c.path)) walk(c);
+        out.push(...node.items);
+    };
+    walk(buildTree(projects));
+    return out;
 }
 
 function projectMeta(p) {
@@ -51,39 +132,133 @@ function itemBadges(p) {
         const label = stems.jobFor(p.id) ? "stems.running" : "midi.running";
         return `<span class="item-progress" title="${escapeHtml(t(label))}">${pct}%</span>`;
     }
+    if (p.source.available === false) {
+        return `<span class="item-missing" title="${escapeHtml(t("library.missing"))}">!</span>`;
+    }
+    if (!p.stems && !p.midi) return "";
     return `<span class="item-badges">
-        <i class="item-dot${p.stems ? " is-on" : ""}" data-kind="stems" title="${escapeHtml(t(p.stems ? "library.stems" : "library.noStems"))}"></i>
-        <i class="item-dot${p.midi ? " is-on" : ""}" data-kind="midi" title="${escapeHtml(t(p.midi ? "library.midi" : "library.noMidi"))}"></i>
+        ${p.stems ? `<span class="item-tag" data-kind="stems" title="${escapeHtml(t("library.stems"))}">${escapeHtml(t("tag.stems"))}</span>` : ""}
+        ${p.midi ? `<span class="item-tag" data-kind="midi" title="${escapeHtml(t("library.midi"))}">MIDI</span>` : ""}
     </span>`;
+}
+
+function itemHtml(p, depth, active) {
+    const multi = state.multi.has(p.id);
+    return `
+        <li class="library-item${active ? " is-active" : ""}${multi ? " is-multi" : ""}" role="option" id="item-${p.id}" data-id="${p.id}"
+            aria-selected="${p.id === state.selectedId || multi}" data-depth="${depth}">
+            <span class="item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+            <span class="item-meta">${escapeHtml(projectMeta(p))}</span>
+            ${itemBadges(p)}
+            <span class="item-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg></span>
+        </li>`;
+}
+
+function folderHtml(node, depth, activeId) {
+    const open = folderOpen(node.path);
+    const full = node.unknown ? t("library.folder.copiedHint") : node.path;
+    return `
+        <li class="lib-folder${open ? " is-open" : ""}" role="group" aria-label="${escapeHtml(node.label)}" data-depth="${depth}">
+            <div class="lib-folder-head" data-folder="${escapeHtml(node.path)}" title="${escapeHtml(full)}" aria-expanded="${open}">
+                <span class="lib-chevron">${ICONS.chevron}</span>
+                <span class="lib-folder-icon">${ICONS.folder}</span>
+                <span class="lib-folder-name">${escapeHtml(node.label)}</span>
+                <span class="lib-folder-count">${countIn(node)}</span>
+            </div>
+            ${open ? `<ul class="lib-folder-body" role="presentation">
+                ${node.children.map(c => folderHtml(c, depth + 1, activeId)).join("")}
+                ${node.items.map(p => itemHtml(p, depth + 1, p.id === activeId)).join("")}
+            </ul>` : ""}
+        </li>`;
 }
 
 function renderLibrary() {
     const list = $("#library-list");
     const items = visibleProjects();
+    const matching = matchingProjects();
     $("#library-count").textContent = state.projects.length ? t("library.count", { n: state.projects.length }) : "";
+    for (const id of state.multi) if (!state.projects.some(p => p.id === id)) state.multi.delete(id);
 
     const empty = $("#library-empty");
-    empty.hidden = items.length > 0;
+    empty.hidden = matching.length > 0;
     empty.textContent = state.projects.length ? t("library.noMatch", { query: state.query.trim() }) : t("library.empty");
 
     if (state.activeIndex >= items.length) state.activeIndex = items.length - 1;
-    list.innerHTML = items.map((p, i) => `
-        <li class="library-item${i === state.activeIndex ? " is-active" : ""}" role="option" id="item-${p.id}" data-id="${p.id}"
-            aria-selected="${p.id === state.selectedId}">
-            <span class="item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
-            <span class="item-meta">${escapeHtml(projectMeta(p))}</span>
-            ${itemBadges(p)}
-        </li>`).join("");
+    const activeId = items[state.activeIndex]?.id;
+    list.setAttribute("aria-multiselectable", "true");
+    list.classList.toggle("is-grouped", grouped());
+    if (grouped()) {
+        const tree = buildTree(matching);
+        list.innerHTML = tree.children.map(c => folderHtml(c, 0, activeId)).join("")
+            + tree.items.map(p => itemHtml(p, 0, p.id === activeId)).join("");
+    } else {
+        list.innerHTML = items.map((p, i) => itemHtml(p, 0, i === state.activeIndex)).join("");
+    }
+    // CSP satır içi style niteliğine izin vermez; girinti CSSOM ile verilir.
+    for (const el of list.querySelectorAll("[data-depth]")) el.style.setProperty("--depth", el.dataset.depth);
     list.tabIndex = items.length ? 0 : -1;
-    const active = items[state.activeIndex];
-    if (active) list.setAttribute("aria-activedescendant", `item-${active.id}`);
+    if (activeId) list.setAttribute("aria-activedescendant", `item-${activeId}`);
     else list.removeAttribute("aria-activedescendant");
+    renderSelectionBar();
+}
+
+function renderSelectionBar() {
+    const bar = $("#library-selbar");
+    if (!bar) return;
+    const n = state.multi.size;
+    bar.hidden = !state.projects.length;
+    bar.classList.toggle("has-selection", n > 0);
+    $("#library-list").classList.toggle("is-selecting", n > 0);
+    const mode = sortMode();
+    $("#library-sort-label").textContent = t(`library.sort.${mode}`);
+    $("#library-sort").title = t("library.sort.hint", { mode: t(`library.sort.${mode}`) });
+    $("#library-selcount").textContent = n ? t("library.selected", { n }) : "";
+    $("#library-select-all").hidden = !n;
+    $("#library-sort").hidden = n > 0;
+    $("#library-delete-sel").hidden = !n;
+    $("#library-clear-sel").hidden = !n;
+    const viewBtn = $("#library-view");
+    viewBtn.setAttribute("aria-pressed", String(grouped()));
+    viewBtn.title = t(grouped() ? "library.view.flat" : "library.view.folders");
+}
+
+/** Çoklu seçim değişince listeyi yeniden çizmeden sınıfları güncelle (fare basılıyken öğe kaybolmasın). */
+function paintMulti() {
+    for (const li of document.querySelectorAll("#library-list .library-item")) {
+        const on = state.multi.has(li.dataset.id);
+        li.classList.toggle("is-multi", on);
+        li.setAttribute("aria-selected", String(on || li.dataset.id === state.selectedId));
+    }
+    renderSelectionBar();
+}
+
+function rangeIds(fromId, toId) {
+    const ids = visibleProjects().map(p => p.id);
+    let a = ids.indexOf(fromId), b = ids.indexOf(toId);
+    if (a < 0) a = b;
+    if (a > b) [a, b] = [b, a];
+    return ids.slice(a, b + 1);
+}
+
+function toggleFolder(path) {
+    if (collapsed.has(path)) collapsed.delete(path); else collapsed.add(path);
+    saveCollapsed();
+    renderLibrary();
 }
 
 function select(id) {
     if (state.selectedId === id) return;
     state.selectedId = id;
     state.activeIndex = visibleProjects().findIndex(p => p.id === id);
+    if (state.activeIndex < 0 && grouped()) {
+        // Kapalı bir klasördeyse aç.
+        const p = state.projects.find(x => x.id === id);
+        const dir = p?.source.folder;
+        if (dir) for (const path of [...collapsed]) if (dir.toLowerCase().startsWith(path.toLowerCase())) collapsed.delete(path);
+        if (p && !dir) collapsed.delete(UNKNOWN_FOLDER);
+        saveCollapsed();
+        state.activeIndex = visibleProjects().findIndex(x => x.id === id);
+    }
     renderLibrary();
     renderMain();
     document.getElementById(`item-${id}`)?.scrollIntoView({ block: "nearest" });
@@ -95,6 +270,225 @@ async function refreshLibrary() {
     renderLibrary();
 }
 
+/* ---------------- Sağ tık menüsü ---------------- */
+
+function closeContextMenu() {
+    const menu = $("#ctx-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    menu.innerHTML = "";
+}
+
+function openContextMenu(p, x, y) {
+    const menu = $("#ctx-menu");
+    const many = state.multi.size > 1 && state.multi.has(p.id);
+    const missing = p.source.available === false;
+    const item = (action, label, { icon = "", disabled = false, danger = false } = {}) =>
+        `<button type="button" role="menuitem" class="ctx-item${danger ? " is-danger" : ""}" data-ctx="${action}"${disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(label)}</span></button>`;
+    menu.innerHTML = many
+        ? `<div class="ctx-label">${escapeHtml(t("library.selected", { n: state.multi.size }))}</div>
+           ${item("delete-many", t("ctx.deleteMany", { n: state.multi.size }), { icon: ICONS.trash, danger: true })}`
+        : `<div class="ctx-label" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
+           ${item("stems", t(p.stems ? "ctx.stems.redo" : "ctx.stems"), { icon: ICONS.split, disabled: missing || stems.isBusy() })}
+           ${item("midi", t(p.midi ? "ctx.midi.redo" : "ctx.midi"), { icon: ICONS.midi, disabled: missing || Boolean(midi.jobFor(p.id)) || midi.isBusy() })}
+           <hr>
+           ${item("reveal-source", t("ctx.revealSource"), { icon: ICONS.reveal, disabled: missing })}
+           ${item("reveal", t("ctx.revealProject"), { icon: ICONS.folder })}
+           ${item("rename", t("ctx.rename"), { icon: ICONS.rename })}
+           <hr>
+           ${item("delete", t("ctx.delete"), { icon: ICONS.trash, danger: true })}`;
+    menu.dataset.id = p.id;
+    menu.dataset.kind = "ctx";
+    menu.hidden = false;
+    const r = menu.getBoundingClientRect();
+    menu.style.left = `${Math.min(x, innerWidth - r.width - 8)}px`;
+    menu.style.top = `${Math.min(y, innerHeight - r.height - 8)}px`;
+    menu.querySelector(".ctx-item:not(:disabled)")?.focus();
+}
+
+async function runContextAction(action, id) {
+    closeContextMenu();
+    const p = state.projects.find(x => x.id === id);
+    if (!p) return;
+    if (action === "delete-many") return removeMany([...state.multi]);
+    if (action === "delete") return removeMany([id]);
+    if (action === "reveal-source") return api.library.revealSource(id).catch(reportError);
+    if (action === "reveal") return api.library.reveal(id).catch(reportError);
+    state.multi.clear();
+    select(id);
+    if (action === "rename") { requestAnimationFrame(startRename); return; }
+    if (action === "stems" || action === "midi") {
+        if (p.stems && action === "stems" || p.midi && action === "midi") {
+            const ok = await confirmDialog({
+                title: t(`ctx.${action}.replaceTitle`), body: t(`ctx.${action}.replaceBody`), ok: t(`ctx.${action}.replaceOk`)
+            });
+            if (!ok) return;
+        }
+        const current = selected();
+        if (!current || current.id !== id) return;
+        if (action === "stems") stems.startFor(current); else midi.startFor(current);
+        requestAnimationFrame(() => goToSection(action));
+    }
+}
+
+function setupLibraryInteractions() {
+    const list = $("#library-list");
+    let press = null;   // { id, x, y, dragging, long, base }
+    let holdTimer = 0;
+    list.addEventListener("pointerdown", e => {
+        if (e.button !== 0) return;
+        const head = e.target.closest(".lib-folder-head");
+        if (head) { toggleFolder(head.dataset.folder); return; }
+        const li = e.target.closest(".library-item");
+        if (!li) return;
+        press = { id: li.dataset.id, x: e.clientX, y: e.clientY, dragging: false, long: false, base: e.ctrlKey || state.multi.size ? new Set(state.multi) : new Set() };
+        const pr = press;
+        // Basılı tutma: seçim moduna gir ve bu şarkıyı seç; basılı tutarak sürükleyince çoklu seçim olur.
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => {
+            if (press !== pr || pr.dragging) return;
+            pr.long = true;
+            state.multi.add(pr.id);
+            pr.base = new Set(state.multi);
+            state.anchorId = pr.id;
+            paintMulti();
+        }, 450);
+        try { list.setPointerCapture(e.pointerId); } catch { /* sentetik olay */ }
+    });
+    list.addEventListener("pointermove", e => {
+        if (!press) return;
+        if (!press.dragging && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return;
+        clearTimeout(holdTimer);
+        const over = document.elementFromPoint(Math.min(Math.max(e.clientX, list.getBoundingClientRect().left + 4), list.getBoundingClientRect().right - 4), e.clientY)?.closest(".library-item");
+        press.dragging = true;
+        // Kenara yaklaşınca listeyi kaydır.
+        const r = list.getBoundingClientRect();
+        if (e.clientY < r.top + 24) list.scrollTop -= 12; else if (e.clientY > r.bottom - 24) list.scrollTop += 12;
+        if (!over) return;
+        state.multi = new Set([...press.base, ...rangeIds(press.id, over.dataset.id)]);
+        paintMulti();
+    });
+    const release = e => {
+        const pr = press;
+        press = null;
+        clearTimeout(holdTimer);
+        if (!pr) return;
+        if (pr.dragging) { state.anchorId = pr.id; return; }
+        if (pr.long) return;
+        if (e.type === "pointercancel") return;
+        const id = pr.id;
+        if (e.ctrlKey || (state.multi.size && !e.shiftKey)) {
+            if (!state.multi.size && state.selectedId && state.selectedId !== id) state.multi.add(state.selectedId);
+            if (state.multi.has(id)) state.multi.delete(id); else state.multi.add(id);
+            state.anchorId = id;
+            paintMulti();
+        } else if (e.shiftKey) {
+            state.multi = new Set(rangeIds(state.anchorId || state.selectedId || id, id));
+            paintMulti();
+        } else {
+            state.anchorId = id;
+            if (state.multi.size) { state.multi.clear(); paintMulti(); }
+            select(id);
+        }
+    };
+    list.addEventListener("pointerup", release);
+    list.addEventListener("pointercancel", release);
+    list.addEventListener("contextmenu", e => {
+        const li = e.target.closest(".library-item");
+        if (!li) return;
+        e.preventDefault();
+        const p = state.projects.find(x => x.id === li.dataset.id);
+        if (!p) return;
+        if (!state.multi.has(p.id) && state.multi.size) { state.multi.clear(); paintMulti(); }
+        openContextMenu(p, e.clientX, e.clientY);
+    });
+
+    const menu = $("#ctx-menu");
+    menu.addEventListener("click", e => {
+        const btn = e.target.closest("[data-ctx]");
+        if (!btn || btn.disabled) return;
+        if (btn.dataset.ctx.startsWith("sort:")) {
+            localStorage.setItem("library.sort", btn.dataset.ctx.slice(5));
+            closeContextMenu();
+            state.activeIndex = visibleProjects().findIndex(p => p.id === state.selectedId);
+            renderLibrary();
+            return;
+        }
+        runContextAction(btn.dataset.ctx, menu.dataset.id);
+    });
+    menu.addEventListener("keydown", e => {
+        const items = [...menu.querySelectorAll(".ctx-item:not(:disabled)")];
+        const i = items.indexOf(document.activeElement);
+        if (e.key === "ArrowDown") items[(i + 1) % items.length]?.focus();
+        else if (e.key === "ArrowUp") items[(i - 1 + items.length) % items.length]?.focus();
+        else if (e.key === "Escape" || e.key === "Tab") { closeContextMenu(); list.focus(); }
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+    });
+    document.addEventListener("pointerdown", e => { if (!e.target.closest("#ctx-menu, #library-sort")) closeContextMenu(); }, true);
+    window.addEventListener("blur", closeContextMenu);
+    window.addEventListener("resize", closeContextMenu);
+    $(".sidebar .library-list").addEventListener("scroll", closeContextMenu, { passive: true });
+
+    $("#library-select-all").addEventListener("click", () => { state.multi = new Set(visibleProjects().map(p => p.id)); paintMulti(); });
+    $("#library-sort").addEventListener("click", e => {
+        if (!menu.hidden && menu.dataset.kind === "sort") { closeContextMenu(); return; }
+        const cur = sortMode();
+        menu.innerHTML = SORTS.map(m => `<button type="button" role="menuitemradio" aria-checked="${m === cur}" class="ctx-item${m === cur ? " is-current" : ""}" data-ctx="sort:${m}"><span>${escapeHtml(t(`library.sort.${m}`))}</span></button>`).join("");
+        menu.dataset.kind = "sort";
+        menu.hidden = false;
+        const b = e.currentTarget.getBoundingClientRect(), r = menu.getBoundingClientRect();
+        menu.style.left = `${Math.max(8, Math.min(b.left, innerWidth - r.width - 8))}px`;
+        menu.style.top = `${b.bottom + 4}px`;
+        menu.querySelector(".is-current")?.focus();
+    });
+    $("#library-clear-sel").addEventListener("click", () => { state.multi.clear(); paintMulti(); });
+    $("#library-delete-sel").addEventListener("click", () => removeMany([...state.multi]));
+    $("#library-view").addEventListener("click", () => {
+        localStorage.setItem("library.view", grouped() ? "flat" : "folders");
+        state.activeIndex = visibleProjects().findIndex(p => p.id === state.selectedId);
+        renderLibrary();
+    });
+}
+
+/** Birden çok şarkıyı kaldırır (çalışan işi olanlar atlanır). */
+async function removeMany(ids) {
+    ids = ids.filter(id => state.projects.some(p => p.id === id));
+    if (!ids.length) return;
+    const busy = ids.filter(id => stems.jobFor(id) || midi.jobFor(id));
+    const targets = ids.filter(id => !busy.includes(id));
+    if (busy.length) toast(t("library.busySkipped", { n: busy.length }), { error: true });
+    if (!targets.length) return;
+    const one = targets.length === 1 ? state.projects.find(p => p.id === targets[0]) : null;
+    const ok = await confirmDialog({
+        title: one ? t("confirm.delete.title", { name: one.name }) : t("confirm.deleteMany.title", { n: targets.length }),
+        body: t("confirm.delete.body"),
+        ok: t("confirm.delete.ok")
+    });
+    if (!ok) return;
+    const order = visibleProjects();
+    const idx = order.findIndex(x => x.id === state.selectedId);
+    const next = order.slice(idx + 1).concat(order.slice(0, Math.max(0, idx)).reverse()).find(x => !targets.includes(x.id)) || null;
+    const removedSelected = targets.includes(state.selectedId);
+    if (removedSelected) teardownView();
+    let failed = 0;
+    for (const id of targets) {
+        try {
+            await api.library.remove(id);
+            peaksCache.delete(id);
+            history.forget(id);
+            state.multi.delete(id);
+        } catch (err) { failed++; console.error(err); }
+    }
+    if (removedSelected) state.selectedId = null;
+    await refreshLibrary();
+    const removed = targets.length - failed;
+    if (removed) toast(one ? one.name : t("toast.removedMany", { n: removed }), { title: t("toast.removed.title"), kind: "info" });
+    if (failed) toast(t("library.removeFailed", { n: failed }), { error: true });
+    if (removedSelected) { if (next) select(next.id); else renderMain(); }
+}
+
 /* ---------------- İçe aktarma ---------------- */
 
 async function handleImport(result) {
@@ -102,9 +496,10 @@ async function handleImport(result) {
     for (const r of rejected) toast(t("toast.rejected", { name: r.name, reason: t("reason." + r.reason) }), { error: true });
     if (!added.length) return;
     await refreshLibrary();
-    toast(added.length === 1 ? t("toast.added.one", { name: added[0].name }) : t("toast.added.many", { n: added.length }));
     state.selectedId = null;
     select(added[0].id);
+    toast(added.length === 1 ? added[0].name : t("toast.added.manyBody", { name: added[0].name, n: added.length - 1 }),
+        { title: added.length === 1 ? t("toast.added.title") : t("toast.added.manyTitle", { n: added.length }), key: "import" });
 }
 
 const pickFiles = () => handleImport(api.library.pick()).catch(reportError);
@@ -132,17 +527,27 @@ function setupDragAndDrop() {
         e.preventDefault();
         depth = 0;
         overlay.hidden = true;
-        const files = e.dataTransfer?.files;
-        if (files?.length) handleImport(api.library.importFiles(files)).catch(reportError);
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.length) handleImport(api.library.importFiles(files)).catch(reportError);
     });
 }
 
 /* ---------------- Ana alan ---------------- */
 
+let shownKey = null;
+
 function renderMain() {
     teardownView();
     const main = $("#main");
     const p = selected();
+    // Yalnızca proje değişince yumuşak giriş; aynı projenin yeniden çizimi titremesin.
+    const key = p ? p.id : state.projects.length ? "select" : "empty";
+    if (key !== shownKey) {
+        shownKey = key;
+        main.classList.remove("enter");
+        void main.offsetWidth;
+        main.classList.add("enter");
+    }
     if (!p) {
         main.innerHTML = state.projects.length ? `
             <div class="welcome"><p class="hint">${escapeHtml(t("welcome.select"))}</p></div>` : `
@@ -180,29 +585,32 @@ function renderMain() {
                     <div class="project-meta">${meta.map(m => `<span>${escapeHtml(m)}</span>`).join("")}</div>
                 </div>
                 <div class="project-actions">
+                    <div class="history-actions" role="group" aria-label="${escapeHtml(t("history.group"))}">
+                        ${iconButton("undo", "history.undo", ICONS.undo)}
+                        ${iconButton("redo", "history.redo", ICONS.redo)}
+                    </div>
                     ${iconButton("rename", "project.rename", ICONS.rename)}
                     ${iconButton("reveal", "project.reveal", ICONS.folder)}
                     ${iconButton("delete", "project.delete", ICONS.trash)}
                 </div>
+                <nav class="section-nav" aria-label="${escapeHtml(t("sections.label"))}">${sectionNav(p)}</nav>
             </header>
 
-            <section class="player" aria-label="${escapeHtml(p.name)}">
-                <button class="play-btn" type="button" data-action="toggle-play" disabled
-                    aria-label="${escapeHtml(t("player.play"))}" title="${escapeHtml(t("player.play"))}">${ICONS.play}</button>
-                <div class="wave-wrap">
-                    <canvas class="wave" role="slider" tabindex="0" aria-label="${escapeHtml(t("player.seek"))}"
-                        aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
-                    <div class="wave-status">${escapeHtml(t("project.decoding"))}</div>
-                </div>
-                <div class="player-time"><span class="now">${formatClock(0)}</span><span class="total">${formatDuration(p.durationSec)}</span></div>
-            </section>
+            ${p.source.available === false ? `
+            <div class="missing-banner" role="alert">
+                <div><strong>${escapeHtml(t("missing.title"))}</strong><p>${escapeHtml(t("missing.body", { path: p.source.location }))}</p></div>
+                <button class="btn btn-primary" type="button" data-action="relink">${escapeHtml(t("missing.relink"))}</button>
+            </div>` : ""}
+            ${playerMarkup(p)}
 
             <div id="stem-mount"></div>
             <div id="midi-mount"></div>
         </div>`;
     setupView(p);
+    renderHistoryButtons();
     stems.mount($("#stem-mount"), p);
     midi.mount($("#midi-mount"), p);
+    setupSectionNav();
 }
 
 /** Ayırma bitince ya da meta değişince projeyi günceller; oynatıcıyı bozmadan yalnızca ilgili bölümleri çizer. */
@@ -230,104 +638,55 @@ function iconButton(action, key, icon) {
 function waveColors() {
     const css = getComputedStyle(document.documentElement);
     const v = name => css.getPropertyValue(name).trim();
-    return { wave: v("--line-strong"), played: v("--accent"), head: v("--text-1"), axis: v("--line") };
+    return { wave: v("--line-strong"), played: v("--accent"), head: v("--text-1"), axis: v("--line"), grid: v("--grid-beat"), gridBar: v("--grid-bar") };
 }
 
 function setupView(project) {
-    const root = $("#main");
-    const audio = new Audio();
-    audio.preload = "metadata";
-    audio.src = mediaUrl(project);
-    const canvas = root.querySelector(".wave");
-    const playBtn = root.querySelector(".play-btn");
-    const status = root.querySelector(".wave-status");
-    const now = root.querySelector(".player-time .now");
-    const total = root.querySelector(".player-time .total");
-    const colors = waveColors();
-
-    view = { id: project.id, audio, canvas, raf: 0, resize: null, alive: true };
-
-    const progress = () => (audio.duration > 0 ? audio.currentTime / audio.duration : 0);
-    const draw = () => drawWaveform(canvas, peaksCache.get(project.id) || null, progress(), colors);
-    const updateTime = () => {
-        now.textContent = formatClock(audio.currentTime);
-        canvas.setAttribute("aria-valuenow", audio.currentTime.toFixed(1));
-        canvas.setAttribute("aria-valuetext", `${formatDuration(audio.currentTime)} / ${formatDuration(audio.duration)}`);
-        draw();
-    };
-    const tick = () => { updateTime(); if (!audio.paused) view.raf = requestAnimationFrame(tick); };
-    const setPlayingUi = playing => {
-        const key = playing ? "player.pause" : "player.play";
-        playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
-        playBtn.title = t(key);
-        playBtn.setAttribute("aria-label", t(key));
-    };
-
-    audio.addEventListener("loadedmetadata", () => {
-        if (!view?.alive) return;
-        playBtn.disabled = false;
-        total.textContent = formatDuration(Number.isFinite(audio.duration) ? audio.duration : project.durationSec);
-        canvas.setAttribute("aria-valuemax", audio.duration.toFixed(1));
-        if (project.durationSec == null && Number.isFinite(audio.duration)) saveMeta(project.id, { durationSec: audio.duration });
-        updateTime();
+    view = createSourcePlayer($("#main .player"), project, {
+        peaks: peaksCache,
+        mediaUrl,
+        colors: waveColors,
+        settings: () => state.settings,
+        saveSettings,
+        saveMeta,
+        replaceProject: updated => {
+            const i = state.projects.findIndex(p => p.id === updated.id);
+            if (i >= 0) state.projects[i] = updated;
+        },
+        reportError,
+        onPlay: () => { mixer.pause(); midi.pause(); },
+        commitRegion: (id, before, after) => {
+            saveRegion(id, after);
+            history.record({
+                projectId: id, label: t(after ? "history.region" : "history.regionClear"),
+                undo: () => applyRegion(id, before), redo: () => applyRegion(id, after)
+            });
+        }
     });
-    audio.addEventListener("play", () => { mixer.pause(); midi.pause(); setPlayingUi(true); cancelAnimationFrame(view.raf); tick(); });
-    audio.addEventListener("pause", () => { setPlayingUi(false); updateTime(); });
-    audio.addEventListener("ended", () => { audio.currentTime = 0; updateTime(); });
-
-    const seekTo = sec => {
-        if (!(audio.duration > 0)) return;
-        audio.currentTime = Math.min(audio.duration, Math.max(0, sec));
-        updateTime();
-    };
-    canvas.addEventListener("pointerdown", e => {
-        const seekFromEvent = ev => {
-            const r = canvas.getBoundingClientRect();
-            seekTo(((ev.clientX - r.left) / r.width) * audio.duration);
-        };
-        canvas.setPointerCapture(e.pointerId);
-        seekFromEvent(e);
-        canvas.onpointermove = seekFromEvent;
-        canvas.onpointerup = () => { canvas.onpointermove = null; canvas.onpointerup = null; };
-    });
-    canvas.addEventListener("keydown", e => {
-        const step = e.shiftKey ? 10 : 5;
-        if (e.key === "ArrowLeft") seekTo(audio.currentTime - step);
-        else if (e.key === "ArrowRight") seekTo(audio.currentTime + step);
-        else if (e.key === "Home") seekTo(0);
-        else if (e.key === "End") seekTo(audio.duration - 0.05);
-        else return;
-        e.preventDefault();
-    });
-
-    view.resize = new ResizeObserver(draw);
-    view.resize.observe(canvas);
-    draw();
-
-    if (peaksCache.has(project.id)) status.hidden = true;
-    else loadPeaks(project, status, draw);
 }
 
-async function loadPeaks(project, status, draw) {
-    try {
-        const res = await fetch(mediaUrl(project));
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.arrayBuffer();
-        // Örnekleme hızı yalnızca çözüm için; dalga formu ve süre ölçeğe duyarsız.
-        const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(data);
-        peaksCache.set(project.id, computePeaks(buffer));
-        const patch = { channels: buffer.numberOfChannels };
-        if (project.durationSec == null) patch.durationSec = buffer.duration;
-        if (project.channels !== buffer.numberOfChannels || patch.durationSec != null) saveMeta(project.id, patch);
-        if (view?.id !== project.id) return;
-        status.hidden = true;
-        draw();
-    } catch (err) {
-        console.error(err);
-        if (view?.id !== project.id) return;
-        status.textContent = t("project.decodeFailed");
-        status.classList.add("is-error");
+/** Geri al / yinele: bölgeyi açık görünüme ve diske uygular. */
+function applyRegion(id, region) {
+    if (view?.id === id) view.applyRegion(region);
+    saveRegion(id, region);
+}
+
+let regionTimer = 0;
+/** Bölgeyi kısa bir gecikmeyle kaydeder; açık formlar (ayırma, MIDI) yeni bölgeyi gösterir. */
+function saveRegion(id, region) {
+    const i = state.projects.findIndex(p => p.id === id);
+    if (i >= 0) {
+        state.projects[i] = { ...state.projects[i], region };
+        stems.refresh(state.projects[i]);
+        midi.refresh(state.projects[i]);
     }
+    clearTimeout(regionTimer);
+    regionTimer = setTimeout(() => {
+        api.library.updateRegion(id, region).then(updated => {
+            const j = state.projects.findIndex(p => p.id === id);
+            if (j >= 0) state.projects[j] = updated;
+        }).catch(reportError);
+    }, 250);
 }
 
 async function saveMeta(id, meta) {
@@ -344,7 +703,63 @@ async function saveMeta(id, meta) {
     }
 }
 
+/* ---------------- Bölüm gezintisi ---------------- */
+
+const SECTIONS = [
+    { id: "source", key: "sections.source", target: () => $("#main .player") },
+    { id: "stems", key: "sections.stems", target: () => $("#stem-section") },
+    { id: "midi", key: "sections.midi", target: () => $("#midi-section") }
+];
+
+function sectionNav(p) {
+    const done = { source: false, stems: Boolean(p.stems), midi: Boolean(p.midi) };
+    return SECTIONS.map(s => `
+        <button class="section-link" type="button" data-section="${s.id}">
+            <span>${escapeHtml(t(s.key))}</span>
+            ${done[s.id] ? `<span class="section-done" title="${escapeHtml(t(`library.${s.id}`))}">${ICONS.check}<span class="visually-hidden">${escapeHtml(t(`library.${s.id}`))}</span></span>` : ""}
+        </button>`).join("");
+}
+
+let sectionObserver = null;
+/** Başlık yapışkan; kaydırınca küçülür ve görünen bölümü işaretler. */
+function setupSectionNav() {
+    sectionObserver?.disconnect();
+    const main = $("#main"), head = $("#main .project-head");
+    if (!head) return;
+    // Histerezis: başlık küçülünce sayfa yüksekliği değişir; tek eşik olsaydı sınıf açılıp kapanarak titrerdi.
+    const onScroll = () => {
+        const y = main.scrollTop, stuck = head.classList.contains("is-stuck");
+        if (!stuck && y > 80) head.classList.add("is-stuck");
+        else if (stuck && y < 8) head.classList.remove("is-stuck");
+    };
+    main.onscroll = onScroll;
+    onScroll();
+    const visible = new Map();
+    sectionObserver = new IntersectionObserver(entries => {
+        for (const e of entries) visible.set(e.target, e.intersectionRatio);
+        // En çok görünen bölüm etkin sayılır.
+        let best = null, ratio = 0;
+        for (const s of SECTIONS) { const el = s.target(); const r = el ? visible.get(el) || 0 : 0; if (r > ratio) { ratio = r; best = s.id; } }
+        for (const b of head.querySelectorAll(".section-link")) b.classList.toggle("is-current", b.dataset.section === best);
+    }, { root: main, threshold: [0, 0.25, 0.5, 0.75, 1], rootMargin: `-${head.offsetHeight}px 0px 0px 0px` });
+    for (const s of SECTIONS) { const el = s.target(); if (el) sectionObserver.observe(el); }
+}
+
+/** keyboard: düğme klavyeyle etkinleştirildiyse odak da bölüme taşınır. */
+function goToSection(id, keyboard) {
+    const el = SECTIONS.find(s => s.id === id)?.target();
+    if (!el) return;
+    const head = $("#main .project-head"), main = $("#main");
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const top = id === "source" ? 0
+        : main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - head.offsetHeight - 12;
+    main.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+    if (keyboard) el.querySelector("button, input, [tabindex]")?.focus({ preventScroll: true });
+}
+
 function refreshProjectMeta(p) {
+    const nav = $("#main .section-nav");
+    if (nav) { nav.innerHTML = sectionNav(p); setupSectionNav(); }
     const metaEl = $("#main .project-meta");
     if (!metaEl) return;
     const meta = [];
@@ -359,13 +774,7 @@ function refreshProjectMeta(p) {
 function teardownView() {
     stems.unmount();
     midi.unmount();
-    if (!view) return;
-    view.alive = false;
-    cancelAnimationFrame(view.raf);
-    view.resize?.disconnect();
-    view.audio.pause();
-    view.audio.removeAttribute("src");
-    view.audio.load();
+    view?.destroy();
     view = null;
 }
 
@@ -377,13 +786,17 @@ function togglePlay(target) {
     toggleSourcePlay();
 }
 
-function toggleSourcePlay() {
-    if (!view || !(view.audio.duration > 0)) return;
-    if (view.audio.paused) view.audio.play().catch(reportError);
-    else view.audio.pause();
-}
+const toggleSourcePlay = () => view?.toggle();
 
 /* ---------------- Proje işlemleri ---------------- */
+
+async function applyName(id, name) {
+    const updated = await api.library.rename(id, name);
+    state.projects = state.projects.map(x => (x.id === id ? updated : x));
+    const title = $("#project-title");
+    if (state.selectedId === id && title) { title.textContent = updated.name; title.title = updated.name; }
+    renderLibrary();
+}
 
 function startRename() {
     const p = selected();
@@ -405,8 +818,12 @@ function startRename() {
         const name = input.value.trim();
         if (commit && name && name !== p.name) {
             try {
-                const updated = await api.library.rename(p.id, name);
-                state.projects = state.projects.map(x => (x.id === p.id ? updated : x));
+                await applyName(p.id, name);
+                const before = p.name;
+                history.record({
+                    projectId: p.id, label: t("history.rename"),
+                    undo: () => applyName(p.id, before), redo: () => applyName(p.id, name)
+                });
             } catch (err) { reportError(err); }
         }
         input.replaceWith(title);
@@ -435,10 +852,11 @@ function confirmDialog({ title, body, ok }) {
 }
 
 async function removeSelected() {
+    if (state.multi.size > 1) return removeMany([...state.multi]);
     const p = selected();
     if (!p) return;
-    if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true }); return; }
-    if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true }); return; }
+    if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "stems" }, goLabel: t("toast.go.progress") }); return; }
+    if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "midi" }, goLabel: t("toast.go.progress") }); return; }
     const ok = await confirmDialog({
         title: t("confirm.delete.title", { name: p.name }),
         body: t("confirm.delete.body"),
@@ -449,17 +867,75 @@ async function removeSelected() {
         teardownView();
         await api.library.remove(p.id);
         peaksCache.delete(p.id);
+        history.forget(p.id);
         const items = visibleProjects();
         const idx = items.findIndex(x => x.id === p.id);
         const next = items[idx + 1] || items[idx - 1] || null;
         state.selectedId = null;
         await refreshLibrary();
-        toast(t("toast.removed", { name: p.name }));
+        toast(p.name, { title: t("toast.removed.title"), kind: "info" });
         if (next) select(next.id); else renderMain();
     } catch (err) {
         reportError(err);
         renderMain();
     }
+}
+
+/** Geri al / yinele: adımın projesi açık değilse önce onu açar, sonra uygular. */
+async function runHistory(which) {
+    const entry = which === "undo" ? history.peekUndo() : history.peekRedo();
+    if (!entry || history.isApplying()) return;
+    if (entry.projectId !== state.selectedId && state.projects.some(p => p.id === entry.projectId)) select(entry.projectId);
+    try {
+        await history[which]();
+        const back = which === "undo" ? "redo" : "undo";
+        toast(t(which === "undo" ? "history.undone" : "history.redone", { action: entry.label }), {
+            kind: "undo", key: "history",
+            action: { label: t(back === "redo" ? "toast.redo" : "toast.undo"), run: () => runHistory(back) }
+        });
+    } catch (err) { reportError(err); }
+}
+
+/** Başlıktaki düğmeler: etkinlik ve hangi adımın geri alınacağını gösteren ipucu. */
+function renderHistoryButtons() {
+    for (const [action, peek, key] of [["undo", history.peekUndo, "history.undo"], ["redo", history.peekRedo, "history.redo"]]) {
+        const btn = document.querySelector(`.project-actions [data-action="${action}"]`);
+        if (!btn) continue;
+        const entry = peek();
+        btn.disabled = !entry;
+        const label = entry ? t(`${key}.named`, { action: entry.label }) : t(key);
+        btn.title = label;
+        btn.setAttribute("aria-label", label);
+    }
+}
+
+async function relocateLibrary() {
+    try {
+        const res = await api.library.relocate();
+        if (!res) return;
+        $("#library-root").textContent = res.root;
+        $("#library-root").title = res.root;
+        state.selectedId = null;
+        peaksCache.clear();
+        await refreshLibrary();
+        renderMain();
+        toast(t(res.mode === "moved" ? "toast.libraryMoved" : "toast.libraryOpened", { n: res.moved }), {
+            kind: "success", go: () => api.library.openRoot(), goLabel: t("toast.go.folder")
+        });
+    } catch (err) {
+        reportError(err?.message?.includes("BUSY") || err?.code === "BUSY" ? new Error(t("library.busy")) : err);
+    }
+}
+
+async function relinkSelected() {
+    try {
+        const project = await api.library.relink(state.selectedId);
+        if (!project) return;
+        peaksCache.delete(project.id);
+        await refreshLibrary();
+        renderMain();
+        toast(project.name, { title: t("toast.relinked.title") });
+    } catch (err) { reportError(err); }
 }
 
 /* ---------------- Ayarlar ---------------- */
@@ -468,7 +944,14 @@ function openSettings() {
     const dlg = $("#settings-dialog");
     for (const r of dlg.querySelectorAll('input[name="language"]')) r.checked = r.value === (state.settings.language ?? "");
     for (const r of dlg.querySelectorAll('input[name="device"]')) r.checked = r.value === state.settings.device;
-    $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
+    for (const r of dlg.querySelectorAll('input[name="importMode"]')) r.checked = r.value === state.settings.importMode;
+    for (const r of dlg.querySelectorAll('input[name="theme"]')) r.checked = r.value === state.settings.theme;
+    dlg.querySelector('input[name="autoUpdate"]').checked = state.settings.autoUpdate;
+    $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+    shortcuts.render();
+    settingsDialog.showTab("general");
+    api.library.info().then(info => { $("#library-root").textContent = `‎${info.root}‎`; $("#library-root").title = info.root; }).catch(reportError);
+    $("#settings-about").textContent = t("settings.about");
     stems.renderModelList($("#model-list"));
     dlg.showModal();
     stems.refreshModelStatus().then(() => stems.renderModelList($("#model-list")));
@@ -485,7 +968,9 @@ async function changeLanguage(value) {
     try {
         state.settings = await api.settings.set({ language: value || null });
         applyLanguage();
-        $("#settings-about").textContent = t("settings.about", { version: state.appInfo.version });
+        $("#settings-about").textContent = t("settings.about");
+        $("#settings-version").textContent = t("settings.version", { version: state.appInfo.version });
+        settingsDialog.refresh();
     } catch (err) { reportError(err); }
 }
 
@@ -501,7 +986,10 @@ function setupResizer() {
     const shell = $(".shell");
     const handle = $(".sidebar-resizer");
     const clamp = w => Math.min(480, Math.max(220, Math.round(w)));
-    const apply = w => shell.style.setProperty("--sidebar-w", `${clamp(w)}px`);
+    const apply = w => {
+        shell.style.setProperty("--sidebar-w", `${clamp(w)}px`);
+        handle.setAttribute("aria-valuenow", String(clamp(w)));
+    };
     const persist = () => api.settings.set({ sidebarWidth: clamp(parseFloat(shell.style.getPropertyValue("--sidebar-w"))) })
         .then(s => { state.settings = s; }).catch(reportError);
 
@@ -525,6 +1013,8 @@ function setupResizer() {
         const cur = parseFloat(shell.style.getPropertyValue("--sidebar-w"));
         if (e.key === "ArrowLeft") apply(cur - 16);
         else if (e.key === "ArrowRight") apply(cur + 16);
+        else if (e.key === "Home") apply(220);
+        else if (e.key === "End") apply(480);
         else return;
         e.preventDefault();
         persist();
@@ -536,8 +1026,41 @@ function setupResizer() {
 function bindEvents() {
     $("#add-btn").addEventListener("click", pickFiles);
     $("#settings-btn").addEventListener("click", openSettings);
+    $("#help-btn").addEventListener("click", help.openHelp);
+    // Tema değişince (ayar ya da Windows) tuvaller yeni renklerle yeniden çizilir. Çalan ses kesilmesin
+    // diye oynatma sürerken bekletilir; bir sonraki proje açılışında zaten yeni renkler okunur.
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+        const playing = (view && !view.audio.paused) || mixer.isPlaying() || midi.isPlaying();
+        if (!playing && !document.querySelector("dialog[open] .export-form")) renderMain();
+    });
+    // Bildirime tıklanınca: projeyi aç, ilgili bölüme kaydır.
+    setToastNavigator(({ projectId, section }) => {
+        if (!state.projects.some(p => p.id === projectId)) return;
+        document.querySelector("dialog[open]")?.close();
+        if (state.query && !visibleProjects().some(p => p.id === projectId)) { state.query = ""; $("#search").value = ""; renderLibrary(); }
+        select(projectId);
+        if (section) requestAnimationFrame(() => goToSection(section));
+    });
+    help.init({
+        settings: () => state.settings,
+        saveSettings,
+        changeLanguage,
+        libraryRoot: () => api.library.info().then(info => info.root),
+        openDiagnostics: () => { openSettings(); settingsDialog.showTab("about"); }
+    });
+    settingsDialog.init({ reportError });
+    shortcuts.init({ settings: () => state.settings, saveSettings });
+    history.onChange(renderHistoryButtons);
+    window.addEventListener("error", e => api.log("error", e.error?.stack || e.message));
+    window.addEventListener("unhandledrejection", e => api.log("error", e.reason?.stack || String(e.reason)));
+    $("#library-open").addEventListener("click", () => api.library.openRoot().catch(reportError));
+    $("#library-move").addEventListener("click", relocateLibrary);
+    $("#licenses-btn").addEventListener("click", () => api.openLicenses().then(err => { if (err) reportError(new Error(err)); }));
     $("#settings-dialog").addEventListener("change", e => {
         if (e.target.name === "language") changeLanguage(e.target.value);
+        else if (e.target.name === "importMode") saveSettings({ importMode: e.target.value });
+        else if (e.target.name === "theme") saveSettings({ theme: e.target.value });
+        else if (e.target.name === "autoUpdate") saveSettings({ autoUpdate: e.target.checked });
         else if (e.target.name === "device") saveSettings({ device: e.target.value }).then(() => {
             const p = selected();
             if (p && !stems.isBusy()) stems.mount($("#stem-mount"), p);
@@ -559,10 +1082,7 @@ function bindEvents() {
     });
 
     const list = $("#library-list");
-    list.addEventListener("click", e => {
-        const li = e.target.closest(".library-item");
-        if (li) select(li.dataset.id);
-    });
+    setupLibraryInteractions();
     list.addEventListener("keydown", e => {
         const n = visibleProjects().length;
         if (!n) return;
@@ -571,11 +1091,24 @@ function bindEvents() {
         else if (e.key === "Home") moveActive(0);
         else if (e.key === "End") moveActive(n - 1);
         else if (e.key === "Enter" || e.key === " ") { const p = visibleProjects()[state.activeIndex]; if (p) select(p.id); }
+        else if (e.ctrlKey && e.key.toLowerCase() === "a") { state.multi = new Set(visibleProjects().map(p => p.id)); paintMulti(); }
+        else if (e.key === "Escape" && state.multi.size) { state.multi.clear(); paintMulti(); }
+        else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+            const p = visibleProjects()[state.activeIndex];
+            const li = p && document.getElementById(`item-${p.id}`);
+            if (li) { const r = li.getBoundingClientRect(); openContextMenu(p, r.left + 24, r.bottom); }
+        }
         else return;
         e.preventDefault();
     });
     list.addEventListener("focus", () => {
-        if (state.activeIndex < 0 && visibleProjects().length) { state.activeIndex = 0; renderLibrary(); }
+        // Öğeleri yeniden çizme: fare basışı ile bırakışı arasında <li> değişirse ilk tıklama kaybolur.
+        const items = visibleProjects();
+        if (state.activeIndex < 0 && items.length) {
+            state.activeIndex = 0;
+            list.querySelector(".library-item")?.classList.add("is-active");
+            list.setAttribute("aria-activedescendant", `item-${items[0].id}`);
+        }
     });
 
     $("#main").addEventListener("change", e => {
@@ -590,19 +1123,76 @@ function bindEvents() {
         else if (action === "rename") startRename();
         else if (action === "reveal") api.library.reveal(state.selectedId).catch(reportError);
         else if (action === "delete") removeSelected();
+        else if (action === "relink") relinkSelected();
+        else if (action === "undo") runHistory("undo");
+        else if (e.target.closest("[data-section]")) goToSection(e.target.closest("[data-section]").dataset.section, e.detail === 0);
+        else if (action === "redo") runHistory("redo");
     });
 
     document.addEventListener("keydown", e => {
+        if (e.defaultPrevented) return;   // yerel işleyici (ör. dalga formu) tuşu zaten işledi
+        const custom = state.settings.shortcuts;
+        const act = shortcuts.actionFor(e, custom);
+        if (act === "help") { e.preventDefault(); help.openHelp(); return; }
         if (document.querySelector("dialog[open]")) return;
-        const typing = e.target.closest?.("input, textarea, [contenteditable]");
-        if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); pickFiles(); return; }
-        if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); return; }
+        const typing = e.target.closest?.("input, textarea, [contenteditable]");   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
+        if (act && typing && !shortcuts.worksWhileTyping(act, custom)) return;
+        // Eylem işlendiyse true döner; false ise tuş olduğu gibi (düğme, mikser vb.) kalır.
+        const handled = {
+            settings: () => { openSettings(); return true; },
+            add: () => { pickFiles(); return true; },
+            search: () => { $("#search").focus(); return true; },
+            undo: () => { runHistory("undo"); return true; },
+            redo: () => { runHistory("redo"); return true; },
+            play: () => !e.target.closest("button, [role=listbox]") && (togglePlay(e.target), true),
+            rename: () => { startRename(); return true; },
+            remove: () => (selected() || state.multi.size) && (removeSelected(), true),
+            regionStart: () => !!view && (view.setRegionEdge("start"), true),
+            regionEnd: () => !!view && (view.setRegionEdge("end"), true),
+            playRegion: () => !!view?.region && (view.playRegion(), true),
+            seekBack: () => seekBy(-5),
+            seekForward: () => seekBy(5),
+            seekStart: () => seekBy(-1e9),
+            zoomIn: () => !!view && (view.zoomIn(), true),
+            zoomOut: () => !!view && (view.zoomOut(), true),
+            zoomFit: () => !!view && (view.zoomFit(), true),
+            prevProject: () => stepProject(-1),
+            nextProject: () => stepProject(1),
+            goSource: () => goSection("source"),
+            goStems: () => goSection("stems"),
+            goMidi: () => goSection("midi"),
+            reveal: () => !!selected() && (api.library.reveal(state.selectedId).catch(reportError), true)
+        }[act]?.();
+        if (handled) { e.preventDefault(); return; }
         if (typing) return;
-        if (e.key === " " && !e.target.closest("button, [role=listbox]")) { e.preventDefault(); togglePlay(e.target); }
-        else if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
-        else if (e.key === "F2") { e.preventDefault(); startRename(); }
-        else if (e.key === "Delete" && selected()) { e.preventDefault(); removeSelected(); }
+        if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
+        else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
     });
+}
+
+/** Çalan kaynağa (orijinal ya da mikser) göre ileri/geri sarar. */
+function seekBy(sec) {
+    if (mixer.isMounted() && !(view && !view.audio.paused)) mixer.seekBy(sec);
+    else if (view) view.seekBy(sec);
+    else return false;
+    return true;
+}
+
+/** Kitaplıkta bir önceki/sonraki şarkıya geçer. */
+function stepProject(dir) {
+    const items = visibleProjects();
+    if (!items.length) return false;
+    const cur = items.findIndex(p => p.id === state.selectedId);
+    const next = cur < 0 ? (dir > 0 ? 0 : items.length - 1) : cur + dir;
+    if (next < 0 || next >= items.length) return true;
+    moveActive(next, true);
+    return true;
+}
+
+function goSection(id) {
+    if (!selected()) return false;
+    goToSection(id, false);
+    return true;
 }
 
 function moveActive(index, selectToo = true) {
@@ -649,6 +1239,45 @@ async function start() {
     setupDragAndDrop();
     await refreshLibrary();
     renderMain();
+    help.maybeOnboard();
+    api.ready();
+    setTimeout(warmUp, 300);
 }
 
-start().catch(reportError);
+/**
+ * İlk şarkı açılışı soğuk başlangıç maliyeti öderdi (ses aygıtı, ses çözücü, media:// yolu).
+ * Açılıştan hemen sonra, kullanıcı bir şey seçmeden bu yolları küçük bir işle bir kez çalıştırır.
+ */
+async function warmUp() {
+    mixer.warmUp();
+    try {
+        // 1 sn'lik sessiz WAV'ı çözmek Chromium'un ses çözme hattını başlatır.
+        const rate = 8000, n = rate, bytes = new DataView(new ArrayBuffer(44 + n * 2));
+        const tag = (o, s) => [...s].forEach((c, i) => bytes.setUint8(o + i, c.charCodeAt(0)));
+        tag(0, "RIFF"); bytes.setUint32(4, 36 + n * 2, true); tag(8, "WAVEfmt ");
+        bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+        bytes.setUint32(24, rate, true); bytes.setUint32(28, rate * 2, true); bytes.setUint16(32, 2, true);
+        bytes.setUint16(34, 16, true); tag(36, "data"); bytes.setUint32(40, n * 2, true);
+        const wav = bytes.buffer.slice(0);
+        const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(bytes.buffer);
+        computePeaks(buffer, 64);
+        // <audio> öğesinin ilk oluşturulması da medya hattını başlatır; oynatıcı bunu ilk şarkıda öderdi.
+        const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+        const el = new Audio();
+        el.preload = "metadata";
+        await new Promise(done => {
+            el.addEventListener("loadedmetadata", done, { once: true });
+            el.addEventListener("error", done, { once: true });
+            setTimeout(done, 2000);
+            el.src = url;
+        });
+        el.removeAttribute("src");
+        el.load();
+        URL.revokeObjectURL(url);
+        // media:// işleyicisi, proje okuma ve dosya erişimi: ilk projenin başından 1 bayt.
+        const first = state.projects.find(p => p.source.available !== false);
+        if (first) await fetch(mediaUrl(first), { headers: { Range: "bytes=0-0" } }).then(r => r.arrayBuffer());
+    } catch { /* yalnızca ısınma; sonucu önemsiz */ }
+}
+
+start().catch(err => { reportError(err); api.ready(); });

@@ -1,3 +1,4 @@
+import { t } from "./i18n.js";
 export const $ = sel => document.querySelector(sel);
 
 export const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -16,15 +17,91 @@ export const ICONS = {
     minus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>',
     fit: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"/></svg>',
     midi: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.2"/><path d="M5.5 3v6M8 3v6M10.5 3v6M4.25 9v4M6.75 9v4M9.25 9v4M11.75 9v4"/></svg>',
-    check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>'
+    undo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3 2.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 6h7a4 4 0 0 1 0 8H7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+    redo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10.5 3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.5 6h-7a4 4 0 0 0 0 8H9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+    close: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+    check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>',
+    cursor: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v10l2.8-2.6 1.9 4 1.6-.8-1.9-3.9H12z"/></svg>',
+    zoomRect: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5M5.5 7h3M7 5.5v3"/></svg>',
+    grid: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3v10M6.5 3v10M10.5 3v10M14 3v10"/><rect x="3.5" y="5" width="3" height="2" rx=".5"/><rect x="7.5" y="9" width="3" height="2" rx=".5"/></svg>',
+    follow: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M3 5l-1.5 3L3 11M13 5l1.5 3L13 11"/></svg>',
+    reveal: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.5h4.9A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.5 8.5 8 7l1.5 1.5"/></svg>',
+    chevron: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>',
+    volume: '<svg viewBox="0 0 16 16" aria-hidden="true" class="volume-icon"><path d="M2.5 6h2.5L8 3.5v9L5 10H2.5z"/><path d="M10.5 6a3 3 0 0 1 0 4M12.3 4.2a5.5 5.5 0 0 1 0 7.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
 };
 
 /* ---------------- Bildirimler ---------------- */
 
-export function toast(message, { error = false } = {}) {
+const TOAST_ICONS = {
+    success: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 8.5 2.5 2.5L12 5.5"/></svg>',
+    error: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.5v4.25"/><circle cx="8" cy="11.25" r="0.6" fill="currentColor" stroke="none"/></svg>',
+    info: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 7.25v4"/><circle cx="8" cy="4.9" r="0.6" fill="currentColor" stroke="none"/></svg>',
+    undo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5 3 6l2.5 2.5"/><path d="M3 6h6.5a3.5 3.5 0 0 1 0 7H7"/></svg>'
+};
+const MAX_TOASTS = 3;
+let navigate = null;
+
+/** Bildirime tıklanınca { projectId, section } hedefine gitmek için app.js'in verdiği işlev. */
+export function setToastNavigator(fn) { navigate = fn; }
+
+/**
+ * Sağ altta kısa bildirim.
+ * message: tek satırlık metin; title verilirse ikinci satır (genelde proje adı) olur.
+ * opts: { error, kind: "success"|"info"|"error"|"undo", title, go: işlev | { projectId, section },
+ *         goLabel, action: { label, run }, key (aynı anahtarlı eski bildirimin yerini alır) }
+ */
+export function toast(message, opts = {}) {
+    const kind = opts.error ? "error" : opts.kind || (opts.title ? "success" : "info");
+    const host = $("#toasts");
+    if (opts.key) for (const old of host.querySelectorAll(".toast")) if (old.dataset.key === opts.key) old.remove();
+
     const el = document.createElement("div");
-    el.className = "toast" + (error ? " is-error" : "");
-    el.textContent = message;
-    $("#toasts").append(el);
-    setTimeout(() => el.remove(), error ? 8000 : 4000);
+    el.className = `toast is-${kind}`;
+    el.setAttribute("role", kind === "error" ? "alert" : "status");
+    if (opts.key) el.dataset.key = opts.key;
+    const go = typeof opts.go === "function" ? opts.go : opts.go && navigate ? () => navigate(opts.go) : null;
+    if (go) el.classList.add("is-link");
+
+    el.innerHTML = `
+        <span class="toast-icon">${TOAST_ICONS[kind] || TOAST_ICONS.info}</span>
+        <div class="toast-text">
+            ${opts.title ? `<strong class="toast-title">${escapeHtml(opts.title)}</strong>` : ""}
+            <span class="${opts.title ? "toast-body" : "toast-title"}">${escapeHtml(message)}</span>
+        </div>
+        <div class="toast-buttons">
+            ${opts.action ? `<button class="toast-btn" type="button" data-toast="action">${escapeHtml(opts.action.label)}</button>` : ""}
+            ${go ? `<button class="toast-btn is-go" type="button" data-toast="go">${escapeHtml(opts.goLabel || t("toast.open"))}</button>` : ""}
+        </div>
+        <button class="toast-close" type="button" data-toast="close" title="${escapeHtml(t("common.close"))}" aria-label="${escapeHtml(t("common.close"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>`;
+
+    const dismiss = () => {
+        if (!el.isConnected || el.classList.contains("is-leaving")) return;
+        clearTimeout(timer);
+        el.classList.add("is-leaving");
+        el.addEventListener("animationend", () => el.remove(), { once: true });
+        setTimeout(() => el.remove(), 400);   // animasyon kapalıysa
+    };
+    el.addEventListener("click", e => {
+        const which = e.target.closest("[data-toast]")?.dataset.toast;
+        if (which === "close") return dismiss();
+        if (which === "action") { opts.action.run(); return dismiss(); }
+        // Bildirimin herhangi bir yeri hedefe götürür; metin seçimi tıklama sayılmaz.
+        if (go && (which === "go" || !getSelection().toString())) { go(); dismiss(); }
+    });
+
+    // Süre: hata ve eylem içerenler daha uzun; üzerine gelince ya da odaklanınca durur.
+    const duration = kind === "error" ? 9000 : opts.action || go ? 7000 : 4500;
+    let timer = 0, left = duration, started = 0;
+    const run = () => { started = Date.now(); timer = setTimeout(dismiss, left); };
+    const pause = () => { clearTimeout(timer); left = Math.max(1500, left - (Date.now() - started)); };
+    el.addEventListener("pointerenter", pause);
+    el.addEventListener("pointerleave", run);
+    el.addEventListener("focusin", pause);
+    el.addEventListener("focusout", e => { if (!el.contains(e.relatedTarget)) run(); });
+
+    host.append(el);
+    const shown = host.querySelectorAll(".toast:not(.is-leaving)");
+    for (let k = 0; k < shown.length - MAX_TOASTS; k++) shown[k].remove();
+    run();
+    return { dismiss };
 }

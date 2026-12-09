@@ -1,52 +1,138 @@
 const { test, before } = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs/promises");
+const fsSync = require("fs");
 const os = require("os");
 const path = require("path");
 const library = require("../electron/library");
 
-let tmp, trashed = [];
+let tmp, mode = "link", trashed = [];
 
 before(async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "relody-lib-"));
-    await library.init(path.join(tmp, "library"), { trash: async p => { trashed.push(p); await fs.rm(p, { recursive: true }); } });
-    await fs.writeFile(path.join(tmp, "Şarkı 1.mp3"), Buffer.from([1, 2, 3]));
-    await fs.writeFile(path.join(tmp, "notes.txt"), "x");
-    await fs.writeFile(path.join(tmp, "empty.wav"), "");
+    await library.init(path.join(tmp, "Relody Studio"), {
+        trash: async p => { trashed.push(p); await fs.rm(p, { recursive: true }); },
+        importMode: () => mode
+    });
+    await fs.mkdir(path.join(tmp, "in", "Albüm"), { recursive: true });
+    await fs.writeFile(path.join(tmp, "in", "Şarkı 1.mp3"), Buffer.from([1, 2, 3]));
+    await fs.writeFile(path.join(tmp, "in", "notes.txt"), "x");
+    await fs.writeFile(path.join(tmp, "in", "empty.wav"), "");
+    await fs.writeFile(path.join(tmp, "in", "Albüm", "01 Giriş.flac"), Buffer.from([4, 5]));
+    await fs.writeFile(path.join(tmp, "in", "Albüm", "02 Son.wav"), Buffer.from([6]));
 });
 
-test("imports supported files and rejects others", async () => {
+const projectsDir = () => path.join(tmp, "Relody Studio", "Projects");
+
+test("links files in place, expands folders and rejects others", async () => {
     const res = await library.importFiles([
-        path.join(tmp, "Şarkı 1.mp3"), path.join(tmp, "notes.txt"), path.join(tmp, "empty.wav"), path.join(tmp, "missing.flac")
+        path.join(tmp, "in", "Şarkı 1.mp3"), path.join(tmp, "in", "notes.txt"), path.join(tmp, "in", "empty.wav"),
+        path.join(tmp, "in", "missing.flac"), path.join(tmp, "in", "Albüm")
     ]);
-    assert.equal(res.added.length, 1);
-    assert.equal(res.added[0].name, "Şarkı 1");
-    assert.equal(res.added[0].source.size, 3);
+    assert.deepEqual(res.added.map(p => p.name), ["Şarkı 1", "01 Giriş", "02 Son"]);
     assert.deepEqual(res.rejected.map(r => r.reason), ["unsupported", "empty", "unreadable"]);
-    const copied = await fs.readFile(path.join(library.projectDir(res.added[0].id), "source.mp3"));
-    assert.deepEqual([...copied], [1, 2, 3]);
+    const p = res.added[0];
+    assert.equal(p.source.mode, "linked");
+    assert.equal(p.source.available, true);
+    assert.equal(library.sourcePath(p), path.join(tmp, "in", "Şarkı 1.mp3"));
+    assert.ok(fsSync.existsSync(path.join(projectsDir(), "Şarkı 1", "Project.relody")));
+    assert.ok(!fsSync.existsSync(path.join(projectsDir(), "Şarkı 1", "Source")));
+    const again = await library.importFiles([path.join(tmp, "in", "Şarkı 1.mp3")]);
+    assert.deepEqual(again.rejected.map(r => r.reason), ["duplicate"]);
 });
 
-test("rename and concurrent meta updates do not clobber each other", async () => {
-    const [p] = await library.list();
-    await Promise.all([library.rename(p.id, "  Yeni ad  "), library.updateMeta(p.id, { durationSec: 12.5, sampleRate: 44100, channels: 2 })]);
+test("copy mode copies into Source and names folders uniquely", async () => {
+    mode = "copy";
+    const res = await library.importFiles([path.join(tmp, "in", "Şarkı 1.mp3")]);
+    mode = "link";
+    const p = res.added[0];
+    assert.equal(p.source.mode, "copied");
+    assert.equal(path.basename(library.projectDir(p.id)), "Şarkı 1 (2)");
+    assert.deepEqual([...await fs.readFile(library.sourcePath(p))], [1, 2, 3]);
+});
+
+test("missing source is reported and can be relinked", async () => {
+    const [p] = (await library.list()).filter(x => x.name === "02 Son");
+    await fs.rename(path.join(tmp, "in", "Albüm", "02 Son.wav"), path.join(tmp, "in", "02 Son (moved).wav"));
+    assert.equal((await library.get(p.id)).source.available, false);
+    const fixed = await library.relink(p.id, path.join(tmp, "in", "02 Son (moved).wav"));
+    assert.equal(fixed.source.available, true);
+});
+
+test("rename updates the folder; concurrent meta updates do not clobber", async () => {
+    const [p] = (await library.list()).filter(x => x.name === "01 Giriş");
+    await Promise.all([library.rename(p.id, "  Yeni: ad  "), library.updateMeta(p.id, { durationSec: 12.5, channels: 2 })]);
     const got = await library.get(p.id);
-    assert.equal(got.name, "Yeni ad");
+    assert.equal(got.name, "Yeni: ad");
     assert.equal(got.durationSec, 12.5);
-    assert.equal(got.channels, 2);
-});
-
-test("rejects bad ids, empty names and out-of-range meta", async () => {
-    const [p] = await library.list();
+    assert.equal(path.basename(library.projectDir(p.id)), "Yeni_ ad");
     await assert.rejects(library.get("../../etc"));
     await assert.rejects(library.rename(p.id, "   "));
-    const got = await library.updateMeta(p.id, { durationSec: -1, sampleRate: "x" });
-    assert.equal(got.durationSec, 12.5);
 });
 
-test("remove sends the folder to trash", async () => {
+test("migrates the legacy uuid layout", async () => {
+    const old = path.join(tmp, "legacy");
+    const id = "11111111-2222-4333-8444-555555555555";
+    await fs.mkdir(path.join(old, id, "stems"), { recursive: true });
+    await fs.writeFile(path.join(old, id, "source.mp3"), Buffer.from([9]));
+    await fs.writeFile(path.join(old, id, "stems", "vocals.flac"), Buffer.from([7]));
+    await fs.writeFile(path.join(old, id, "midi.json"), "{}");
+    await fs.writeFile(path.join(old, id, "project.json"), JSON.stringify({
+        schema: 1, id, name: "Eski", source: { file: "source.mp3", originalName: "Eski.mp3", size: 1, format: "mp3" },
+        stems: { dir: "stems", order: ["vocals"], parts: { vocals: { file: "vocals.flac" } } }, midi: { bpm: 120 },
+        createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z"
+    }));
+    assert.equal(await library.migrateLegacy(old), 1);
+    const dir = path.join(projectsDir(), "Eski");
+    assert.ok(fsSync.existsSync(path.join(dir, "Source", "Eski.mp3")));
+    assert.ok(fsSync.existsSync(path.join(dir, "Stems", "Vocals.flac")));
+    assert.ok(fsSync.existsSync(path.join(dir, "MIDI", "notes.json")));
+    assert.ok(!fsSync.existsSync(old));
+    const p = await library.get(id);
+    assert.equal(p.source.available, true);
+    assert.equal(p.stems.parts.vocals.file, "Vocals.flac");
+});
+
+test("relocate moves projects; remove trashes the folder", async () => {
+    const before = (await library.list()).length;
+    const res = await library.relocate(path.join(tmp, "Elsewhere"));
+    assert.equal(res.mode, "moved");
+    assert.equal(res.moved, before);
+    assert.equal((await library.list()).length, before);
     const [p] = await library.list();
     await library.remove(p.id);
     assert.equal(trashed.length, 1);
-    assert.equal((await library.list()).length, 0);
+    assert.equal((await library.list()).length, before - 1);
+});
+
+test("region is clamped, rounded and cleared when too short", async () => {
+    const [p] = await library.list();
+    await library.updateMeta(p.id, { durationSec: 100 });
+    assert.deepEqual((await library.updateRegion(p.id, { start: -3, end: 12.34567 })).region, { start: 0, end: 12.346 });
+    assert.deepEqual((await library.updateRegion(p.id, { start: 90, end: 500 })).region, { start: 90, end: 100 });
+    assert.equal((await library.updateRegion(p.id, { start: 5, end: 5.5 })).region, null);
+    assert.equal((await library.updateRegion(p.id, null)).region, null);
+    assert.equal(library.cleanRegion({ start: "x", end: 3 }), null);
+});
+
+test("tempo analysis is stored and validated", async () => {
+    const [p] = await library.list();
+    assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: 120.5, firstBeat: 0.25 } })).tempo, { bpm: 120.5, firstBeat: 0.25 });
+    assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: null } })).tempo, { bpm: null, firstBeat: 0 });
+    assert.deepEqual((await library.updateMeta(p.id, { tempo: { bpm: 999, firstBeat: 1 } })).tempo, { bpm: null, firstBeat: 0 });
+});
+
+test("MIDI note edits and track instruments are validated and stored", async () => {
+    const [p] = await library.list();
+    await library.setMidi(p.id, {
+        version: 1, createdAt: new Date().toISOString(), bpm: 120, detectedBpm: 120, firstBeat: 0, region: null,
+        settings: {}, seconds: 1, tracks: [{ key: "mix", program: 0, notes: [[60, 0, 1, 90]] }]
+    });
+    const updated = await library.updateMidi(p.id, {
+        tracks: { mix: { notes: [[72, 1, 1.5, 200], [64, 0.25, 0.5, 80], [999, 0, 1, 80], [60, 2, 1, 80]], instrument: "strings" } }
+    });
+    assert.equal(updated.midi.tracks[0].count, 2);
+    const data = await library.readMidi(p.id);
+    assert.deepEqual(data.tracks[0].notes, [[64, 0.25, 0.5, 80], [72, 1, 1.5, 127]]);
+    assert.equal(data.tracks[0].instrument, "strings");
 });

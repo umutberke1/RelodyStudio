@@ -6,16 +6,23 @@ const path = require("path");
 const crypto = require("crypto");
 const library = require("./library");
 const { writeMidi } = require("./engine/midiFile");
-const { safeName } = require("./exporter");
+const { safeName } = require("./fsNames");
 
 const SR = 22050;
 const MAX_SAMPLES = 20 * 60 * SR;
 const SOURCE_KEYS = ["mix", "vocals", "drums", "bass", "other", "accompaniment", "instruments", "remaining"];
 // General MIDI program (0 tabanlı): vokal → Voice Oohs, bas → Fingered Bass, diğerleri → piyano.
 const PROGRAMS = { vocals: 53, bass: 33 };
-const MONO_KEYS = new Set(["vocals", "bass"]);
+// Önizlemede seçilen enstrüman → General MIDI programı (dışa aktarmada).
+const INSTRUMENT_PROGRAMS = { piano: 0, epiano: 4, organ: 16, guitar: 25, bass: 33, strings: 48, flute: 73, lead: 80, bell: 14 };
+const MONO_KEYS =new Set(["vocals", "bass"]);
 // Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
-const RANGES = { vocals: [70, 1400], bass: [30, 600] };
+const RANGES = { vocals: [75, 1100], bass: [30, 600] };
+// Ayrılmış stem'deki sızıntıyı ayıklayan enerji kapısı ve kaynak başına eşik sıkılaştırması.
+const GATES = { vocals: { db: -22, minAmp: 0.4 }, bass: { db: -30, minAmp: 0.28 } };
+// Diğer stem'ler için yalnızca sessiz bölüm kapısı: duyulmayan sızıntı nota üretmesin, kısık çalınan parça kalsın.
+const QUIET_GATE = { db: -45, minAmp: 0 };
+const STRICTER = { vocals: 0.08 };
 const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8];   // kapalı, 1/8, 1/16, 1/32 (vuruş cinsinden)
 
 let current = null;
@@ -30,9 +37,11 @@ function sourceOptions(key, settings) {
     const minNoteMs = Math.min(500, Math.max(30, Number(settings?.minNoteMs ?? 80)));
     const [minFreq, maxFreq] = RANGES[key] || [null, null];
     return {
-        onsetThresh: 0.7 - 0.4 * s,      // %50 → 0,5 (başvuru varsayılanı)
-        frameThresh: 0.4 - 0.2 * s,      // %50 → 0,3
-        minNoteMs, minFreq, maxFreq,
+        onsetThresh: 0.7 - 0.4 * s + (STRICTER[key] || 0),       // %50 → 0,5 (başvuru varsayılanı)
+        frameThresh: 0.4 - 0.2 * s + (STRICTER[key] || 0) / 2,   // %50 → 0,3
+        minNoteMs: key === "vocals" ? Math.max(minNoteMs, 60) : minNoteMs, minFreq, maxFreq,
+        // Tam şarkıda kapı yok: orada her ses kasıtlı.
+        gate: key === "mix" ? null : GATES[key] || QUIET_GATE,
         mono: settings?.mono !== false && MONO_KEYS.has(key),
         cleanHarmonics: settings?.cleanHarmonics !== false
     };
@@ -89,6 +98,7 @@ async function start(projectId, payload, send) {
                     bpm: r.tempo?.bpm ?? null,
                     detectedBpm: r.tempo?.bpm ?? null,
                     firstBeat: r.tempo?.firstBeat ?? 0,
+                    region: library.cleanRegion(payload.region),   // not zamanları bu bölgenin başına göre
                     settings: {
                         sensitivity: Number(settings.sensitivity ?? 50), minNoteMs: Number(settings.minNoteMs ?? 80),
                         mono: settings.mono !== false, cleanHarmonics: settings.cleanHarmonics !== false
@@ -145,7 +155,7 @@ async function exportFile(win, projectId, options) {
     if (testDir) file = path.join(testDir, `${safeName(project.name)}.mid`);
     else {
         const res = await dialog.showSaveDialog(win, {
-            defaultPath: `${safeName(project.name)}.mid`,
+            defaultPath: path.join(await library.exportsDir(projectId), `${safeName(project.name)}.mid`),
             filters: [{ name: "MIDI", extensions: ["mid"] }]
         });
         if (res.canceled || !res.filePath) return null;
@@ -154,7 +164,7 @@ async function exportFile(win, projectId, options) {
     }
     const bytes = writeMidi({
         name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize,
-        tracks: tracks.map(t => ({ name: label(t.key), program: t.program, notes: t.notes }))
+        tracks: tracks.map(t => ({ name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, notes: t.notes }))
     });
     await fs.writeFile(file, bytes);
     written.add(file);

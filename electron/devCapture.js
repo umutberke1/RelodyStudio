@@ -7,7 +7,13 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 
 async function run(win, app) {
     const out = path.resolve(process.env.RELODY_CAPTURE);
-    const steps = JSON.parse(process.env.RELODY_CAPTURE_STEPS || '[{"name":"home"}]');
+    let steps;
+    try {
+        steps = JSON.parse(process.env.RELODY_CAPTURE_STEPS || '[{"name":"home"}]');
+    } catch (err) {
+        console.error("capture: invalid RELODY_CAPTURE_STEPS:", err.message);
+        return app.exit(2);
+    }
     const errors = [];
     setTimeout(() => { console.error("capture timed out"); app.exit(2); }, Number(process.env.RELODY_CAPTURE_TIMEOUT) || 60000).unref();
     win.webContents.on("console-message", e => { if (e.level === "error" || e.level === "warning") errors.push(e.message); });

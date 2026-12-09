@@ -12,8 +12,8 @@ const HTDEMUCS_FFT_SCALE = Math.sqrt(FFT_SIZE);
 const fftTwiddles = new Map();
 const fftSwapPairs = new Map();
 
-/** Yerinde, 2'nin kuvveti uzunlukta karmaşık FFT. `inverse` 1/n ölçeklemesini içerir. */
-function fft(real, imag, inverse = false) {
+/** Yerinde, 2'nin kuvveti uzunlukta karmaşık FFT. `inverse` 1/n ölçeklemesini içerir (scale=false ile atlanır). */
+function fft(real, imag, inverse = false, scale = true) {
     const n = real.length;
     let swaps = fftSwapPairs.get(n);
     if (!swaps) {
@@ -60,7 +60,7 @@ function fft(real, imag, inverse = false) {
             }
         }
     }
-    if (inverse) for (let i = 0; i < n; i++) { real[i] /= n; imag[i] /= n; }
+    if (inverse && scale) for (let i = 0; i < n; i++) { real[i] /= n; imag[i] /= n; }
 }
 
 const hann = n => Float32Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
@@ -159,53 +159,68 @@ function applyMaskAndInvert(spec, mask, targetLength) {
 
 /* ---------------- HTDemucs ---------------- */
 
-/** mix [2*SEGMENT] → spectrum [4, 2048, FRAMES] (sol gerçek, sol sanal, sağ gerçek, sağ sanal). */
+/**
+ * Karışımın (sol + sağ, her biri HTDEMUCS_SEGMENT örnek) karmaşık STFT'si, modelin "mag" girdisi düzeninde:
+ * [kanal][gerçek|sanal][bin][kare]. İki gerçek kanal tek bir karmaşık FFT'de birlikte dönüştürülür
+ * (z = sol + i·sağ; X_sol[k] = (Z[k] + Z*[N-k]) / 2, X_sağ[k] = (Z[k] − Z*[N-k]) / 2i), FFT sayısı yarıya iner.
+ */
 function htdemucsSpectrogram(mix, window, real, imag, spectrum) {
     const bins = FFT_SIZE / 2;
     const plane = bins * HTDEMUCS_FRAMES;
-    for (let ch = 0; ch < 2; ch++) {
-        const input = mix.subarray(ch * HTDEMUCS_SEGMENT, (ch + 1) * HTDEMUCS_SEGMENT);
-        for (let frame = 0; frame < HTDEMUCS_FRAMES; frame++) {
-            const start = frame * HOP - (3 * HOP) / 2;
-            imag.fill(0);
-            for (let i = 0; i < FFT_SIZE; i++) {
-                const index = start + i;
-                const reflected = index < 0 ? -index : Math.min(index, 2 * input.length - 2 - index);
-                real[i] = input[reflected] * window[i];
-            }
-            fft(real, imag);
-            const base = ch * 2 * plane + frame;
-            for (let bin = 0; bin < bins; bin++) {
-                const index = base + bin * HTDEMUCS_FRAMES;
-                spectrum[index] = real[bin] / HTDEMUCS_FFT_SCALE;
-                spectrum[index + plane] = imag[bin] / HTDEMUCS_FFT_SCALE;
-            }
+    const left = mix.subarray(0, HTDEMUCS_SEGMENT), right = mix.subarray(HTDEMUCS_SEGMENT, 2 * HTDEMUCS_SEGMENT);
+    const last = 2 * HTDEMUCS_SEGMENT - 2;
+    const k = 0.5 / HTDEMUCS_FFT_SCALE;
+    for (let frame = 0; frame < HTDEMUCS_FRAMES; frame++) {
+        const start = frame * HOP - (3 * HOP) / 2;
+        for (let i = 0; i < FFT_SIZE; i++) {
+            const index = start + i;
+            const r = index < 0 ? -index : Math.min(index, last - index);   // yansıtmalı dolgu
+            real[i] = left[r] * window[i];
+            imag[i] = right[r] * window[i];
+        }
+        fft(real, imag);
+        for (let bin = 0; bin < bins; bin++) {
+            const m = bin === 0 ? 0 : FFT_SIZE - bin;
+            const zr = real[bin], zi = imag[bin], wr = real[m], wi = imag[m];
+            const index = frame + bin * HTDEMUCS_FRAMES;
+            spectrum[index] = (zr + wr) * k;                  // sol, gerçek
+            spectrum[index + plane] = (zi - wi) * k;          // sol, sanal
+            spectrum[index + 2 * plane] = (zi + wi) * k;      // sağ, gerçek
+            spectrum[index + 3 * plane] = (wr - zr) * k;      // sağ, sanal
         }
     }
 }
 
-/** Modelin spektrum çıktısını ters STFT ile zaman alanı çıktısının üzerine ekler. */
-function addHTDemucsSpectrum(spectrum, channel, waveform, window, real, imag) {
+/**
+ * Modelin spektrum çıktısındaki iki kanalı (a, b) ters STFT ile dalga formlarının üzerine ekler.
+ * İki gerçek sonuç tek ters FFT'den çıkar: Z = X_a + i·X_b → gerçek kısım a, sanal kısım b.
+ * spectrum: kanal düzlemleri [gerçek|sanal][bin][kare]; chA/chB kanal sırası.
+ */
+function addHTDemucsSpectrumPair(spectrum, chA, chB, waveA, waveB, window, real, imag) {
     const bins = FFT_SIZE / 2;
     const plane = bins * HTDEMUCS_FRAMES;
+    const baseA = chA * 2 * plane, baseB = chB * 2 * plane;
+    // Dört örtüşen periyodik Hann penceresinin kare toplamı sabit 1,5; ters FFT'nin 1/N'si de burada.
+    const gain = HTDEMUCS_FFT_SCALE / 1.5 / FFT_SIZE;
+    const length = Math.min(waveA.length, waveB.length);
     for (let frame = 0; frame < HTDEMUCS_FRAMES; frame++) {
-        const base = channel * 2 * plane + frame;
-        for (let bin = 0; bin < bins; bin++) {
-            const index = base + bin * HTDEMUCS_FRAMES;
-            real[bin] = spectrum[index];
-            imag[bin] = spectrum[index + plane];
-        }
-        imag[0] = 0;
-        real[bins] = imag[bins] = 0;
+        const ar0 = spectrum[baseA + frame], br0 = spectrum[baseB + frame];
+        real[0] = ar0; imag[0] = br0;                         // DC'nin sanal kısmı yok sayılır
+        real[bins] = imag[bins] = 0;                          // Nyquist bini modelde yok
         for (let bin = 1; bin < bins; bin++) {
-            real[FFT_SIZE - bin] = real[bin];
-            imag[FFT_SIZE - bin] = -imag[bin];
+            const index = frame + bin * HTDEMUCS_FRAMES;
+            const ar = spectrum[baseA + index], ai = spectrum[baseA + index + plane];
+            const br = spectrum[baseB + index], bi = spectrum[baseB + index + plane];
+            real[bin] = ar - bi; imag[bin] = ai + br;
+            real[FFT_SIZE - bin] = ar + bi; imag[FFT_SIZE - bin] = br - ai;
         }
-        fft(real, imag, true);
+        fft(real, imag, true, false);
         const start = frame * HOP - (3 * HOP) / 2;
-        // Dört örtüşen periyodik Hann penceresinin kare toplamı sabit 1,5'tir.
-        for (let i = Math.max(0, -start); i < Math.min(FFT_SIZE, waveform.length - start); i++) {
-            waveform[start + i] += real[i] * window[i] * (HTDEMUCS_FFT_SCALE / 1.5);
+        const from = Math.max(0, -start), to = Math.min(FFT_SIZE, length - start);
+        for (let i = from; i < to; i++) {
+            const w = window[i] * gain;
+            waveA[start + i] += real[i] * w;
+            waveB[start + i] += imag[i] * w;
         }
     }
 }
@@ -253,5 +268,5 @@ function isValidMode(mode) {
 module.exports = {
     MODEL_RATE, FFT_SIZE, HOP, HTDEMUCS_SEGMENT, HTDEMUCS_FRAMES,
     fft, hann, makeSpectrogram, spleeterInput, ratioMasks, applyMaskAndInvert,
-    htdemucsSpectrogram, addHTDemucsSpectrum, sumStems, arrangeStems, isValidMode, SOURCE_KEYS
+    htdemucsSpectrogram, addHTDemucsSpectrumPair, sumStems, arrangeStems, isValidMode, SOURCE_KEYS
 };
