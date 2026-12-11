@@ -4,6 +4,10 @@
 // Ana iş parçacığı kısa süre meşgul kalsa da (çizim, çöp toplama) notalar zamanında kurulsun diye geniş pencere.
 const LOOKAHEAD = 0.6;
 const TICK_MS = 60;
+// Velocity → genlik: synth/DAW'ların yaygın (v/127)² eğrisi (≈ 40 dB aralık). Dönüştürücü velocity'yi
+// bu eğrinin tersiyle seviyeden hesaplar (electron/engine/velocity.js); önizlemede dinamik kaynaktaki gibi duyulur.
+// 112 (dönüştürücünün tipik yüksek notası) eski eğrideki ses düzeyine yakın kalsın diye 1,1 kat.
+const velocityGain = v => Math.min(1.25, 1.1 * (v / 127) ** 2);
 // İz başına tını: bas alçak geçiren testere, vokal sinüs, diğerleri üçgen.
 const TIMBRE = {
     bass: { type: "sawtooth", cutoff: 900, level: 0.22 },
@@ -123,7 +127,7 @@ export function createPreview({ onEnded } = {}) {
     function voiceDrum(tr, n, t0) {
         const v = drumVoice(n[0], tr.kit);
         const dest = noteOut(tr, n);
-        const amp = (v.level ?? 0.9) * (0.2 + 0.8 * (n[3] / 127) ** 1.3);
+        const amp = (v.level ?? 0.9) * velocityGain(n[3]);
         const attack = v.attack || 0;
         const env = level => {
             const g = ctx.createGain();
@@ -211,7 +215,7 @@ export function createPreview({ onEnded } = {}) {
         if (tr.drum) return voiceDrum(tr, n, t0);
         const inst = tr.inst;
         if (!inst) return voiceBasic(tr, n, t0, t1);
-        const amp = inst.level * (0.25 + 0.75 * (n[3] / 127) ** 1.4);
+        const amp = inst.level * velocityGain(n[3]);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0, t0);
         g.gain.linearRampToValueAtTime(amp, t0 + inst.attack);
@@ -260,7 +264,7 @@ export function createPreview({ onEnded } = {}) {
 
     function voiceBasic(tr, n, t0, t1) {
         const timbre = TIMBRE[tr.key] || TIMBRE.default;
-        const amp = timbre.level * (0.25 + 0.75 * (n[3] / 127) ** 1.4);
+        const amp = timbre.level * velocityGain(n[3]);
         const osc = ctx.createOscillator();
         osc.type = timbre.type;
         osc.frequency.value = hz(n[0]);

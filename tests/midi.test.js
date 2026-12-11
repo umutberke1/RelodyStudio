@@ -276,7 +276,7 @@ test("sourceOptions: tam şarkıda kapı yok, diğer stem'lerde sessiz bölüm k
     const { sourceOptions } = require("../electron/midi");
     assert.equal(sourceOptions("mix", {}).gate, null);
     for (const key of ["other", "accompaniment", "instruments", "remaining"]) {
-        assert.deepEqual(sourceOptions(key, {}).gate, { db: -45, minAmp: 0 }, key);
+        assert.deepEqual(sourceOptions(key, {}).gate, { db: -45, minAmp: 0, absDb: -55 }, key);
     }
     // Davul perde modeline gitmez: vuruş algılayıcıya duyarlılıkla gider.
     assert.deepEqual(sourceOptions("drums", { sensitivity: 70 }), { drums: true, sensitivity: 70 });
@@ -320,13 +320,14 @@ test("writeMidi: nota ayarları notadan önce pan, modülasyon, vibrato hızı v
     assert.equal(plain.filter(e => e.kind === 0xb0 || e.kind === 0xe0).length, 0);
 });
 
-test("transcribeDrums: sentetik kick, snare, hi-hat ve zil doğru sınıf ve zamanla çıkar", () => {
-    const { transcribeDrums, GM, SR } = require("../electron/engine/drums");
+/** Sentetik davul kalıbı: 16 vuruş kick/snare, aralarda hi-hat, 8,6 sn'de zil. gain: vuruş genliği. */
+function drumPattern(gain = 0.5, kickGain = () => 1) {
+    const { SR } = require("../electron/engine/drums");
     let seed = 7;
     const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
     const a = new Float32Array(SR * 10);
     let prev = 0;
-    const hit = (kind, t) => {
+    const hit = (kind, t, g = 1) => {
         const i0 = Math.round(t * SR);
         for (let i = 0; i < SR * 0.6 && i0 + i < a.length; i++) {
             const x = i / SR;
@@ -334,16 +335,22 @@ test("transcribeDrums: sentetik kick, snare, hi-hat ve zil doğru sınıf ve zam
             if (kind === "k") v = Math.sin(2 * Math.PI * (55 + 90 * Math.exp(-x * 40)) * x) * Math.exp(-x * 12);
             else if (kind === "s") v = (0.6 * rnd() + 0.4 * Math.sin(2 * Math.PI * 190 * x)) * Math.exp(-x * 22);
             else { const n = rnd(); v = (n - prev) * (kind === "h" ? 0.7 * Math.exp(-x * 60) : 0.5 * Math.exp(-x * 3)); prev = n; }
-            a[i0 + i] += 0.5 * v;
+            a[i0 + i] += gain * g * v;
         }
     };
     const expect = { kick: [], snare: [], hat: [] };
     for (let b = 0; b < 16; b++) {
         const t = 0.5 + b * 0.5;
-        if (b % 2 === 0) { hit("k", t); expect.kick.push(t); } else { hit("s", t); expect.snare.push(t); }
+        if (b % 2 === 0) { hit("k", t, kickGain(b)); expect.kick.push(t); } else { hit("s", t); expect.snare.push(t); }
         hit("h", t + 0.25); expect.hat.push(t + 0.25);
     }
     hit("c", 8.6);
+    return { audio: a, expect };
+}
+
+test("transcribeDrums: sentetik kick, snare, hi-hat ve zil doğru sınıf ve zamanla çıkar", () => {
+    const { transcribeDrums, GM } = require("../electron/engine/drums");
+    const { audio: a, expect } = drumPattern();
     const notes = transcribeDrums(a, { sensitivity: 50 });
     const times = pitch => notes.filter(n => n[0] === pitch).map(n => n[1]);
     const close = (got, want) => {
@@ -360,4 +367,54 @@ test("transcribeDrums: sentetik kick, snare, hi-hat ve zil doğru sınıf ve zam
 test("transcribeDrums: sessizlik nota üretmez", () => {
     const { transcribeDrums, SR } = require("../electron/engine/drums");
     assert.deepEqual(transcribeDrums(new Float32Array(SR * 3), {}), []);
+});
+
+test("levelsToVelocities: 6 dB kısık nota ≈ 0,71 kat velocity, referans 112, sınırlar 1–127", () => {
+    const { levelsToVelocities } = require("../electron/engine/velocity");
+    assert.deepEqual(levelsToVelocities([-10, -16, -50, 20], { ref: -10 }), [112, 79, 11, 127]);
+    assert.deepEqual(levelsToVelocities([-200], { ref: 0 }), [1]);
+    assert.deepEqual(levelsToVelocities([]), []);
+});
+
+test("transcribeDrums: velocity vuruş seviyesini izler, başka sınıfın seviyesinden etkilenmez", () => {
+    const { transcribeDrums, GM } = require("../electron/engine/drums");
+    // Kick'ler sırayla tam ve yarım genlikte (-6 dB); hi-hat ve snare sabit.
+    const { audio } = drumPattern(0.5, b => (b % 4 === 0 ? 1 : 0.5));
+    const notes = transcribeDrums(audio, { sensitivity: 50 });
+    const vel = p => notes.filter(n => n[0] === p).map(n => n[3]);
+    const kicks = vel(GM.kick);
+    assert.equal(kicks.length, 8);
+    for (let i = 0; i < kicks.length; i += 2) {
+        const r = kicks[i + 1] / kicks[i];
+        assert.ok(r > 0.6 && r < 0.82, `-6 dB kick oranı ${r.toFixed(2)} (${kicks})`);
+    }
+    for (const p of [GM.snare, GM.hatClosed]) {
+        const v = vel(p);
+        // Aynı şiddetteki vuruşlar arasında < 2 dB (velocity oranı < 10^(2/40)); -6 dB kick farkı ≈ 0,71 kat.
+        assert.ok(Math.max(...v) / Math.min(...v) < 1.12, `sabit vuruşlar ≈ sabit velocity: ${v}`);
+    }
+});
+
+test("transcribeDrums: davulsuz şarkının boş stem'indeki ayırma artığı nota üretmez, kısık gerçek davul kalır", () => {
+    const { transcribeDrums } = require("../electron/engine/drums");
+    // Gerçek bir davulsuz şarkıda (MFÖ) stem ≈ -75 dBFS'de 3341 nota veriyordu: aynı kalıp -60 dB'de.
+    assert.deepEqual(transcribeDrums(drumPattern(0.0005).audio, { sensitivity: 50 }), []);
+    assert.deepEqual(transcribeDrums(drumPattern(0.0005).audio, { sensitivity: 100 }), []);
+    // -26 dB kısık ama duyulur davul: tüm vuruşlar kalır.
+    assert.equal(transcribeDrums(drumPattern(0.025).audio, { sensitivity: 50 }).length, 16 + 16 + 1);
+});
+
+test("transcribe: mutlak kapı neredeyse sessiz stem'de nota bırakmaz, kapı yokken aynı ses nota verir", async () => {
+    const session = await ort.InferenceSession.create(bp.MODEL_PATH, { executionProviders: ["cpu"] });
+    const loud = synthVoice([[45, 0.3, 0.5], [48, 0.9, 0.5], [50, 1.5, 0.5]], 2.5, { harm: 5 });
+    let peak = 0;
+    for (const v of loud) peak = Math.max(peak, Math.abs(v));
+    const faint = loud.map(v => v * 0.002 / peak);   // tepe -54 dBFS
+    const opts = { mono: true, minNoteMs: 60, minFreq: 30, maxFreq: 600, gate: { db: -30, minAmp: 0.28 } };
+    assert.ok((await bp.transcribe(session, faint, opts, { ort })).length > 0, "kapısız artık nota veriyor");
+    assert.deepEqual(await bp.transcribe(session, faint, { ...opts, gate: { ...opts.gate, absDb: -55 } }, { ort }), []);
+    assert.equal((await bp.transcribe(session, loud, { ...opts, gate: { ...opts.gate, absDb: -55 } }, { ort })).length, 3);
+    const { sourceOptions } = require("../electron/midi");
+    assert.equal(sourceOptions("bass", {}).gate.absDb, -55);
+    assert.equal(sourceOptions("mix", {}).gate, null);
 });

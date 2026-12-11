@@ -10,6 +10,7 @@
 // geçişle yapılır (başvurudaki her turda tam tarama uzun şarkıda dakikalar sürer).
 const path = require("path");
 const { pyin } = require("./pyin");
+const { levelsToVelocities } = require("./velocity");
 
 const SR = 22050;
 const HOP = 256;
@@ -328,9 +329,10 @@ function removeGhostHarmonics(notes, { startTol = 4, ratio = 0.7 } = {}) {
 /**
  * Ayrılmış stem'deki sızıntı (davul, enstrüman artığı, nefes, yankı kuyruğu) için enerji kapısı:
  * stem'in kendi yüksek bölümlerine göre çok sessiz kalan ya da modelin pek emin olmadığı notaları atar.
- * gate: { db (referansa göre eşik, negatif), minAmp (ortalama nota olasılığı alt sınırı) }
+ * gate: { db (referansa göre eşik, negatif), minAmp (ortalama nota olasılığı alt sınırı),
+ *   absFloor (mutlak alt sınır, `audio` ölçeğinde doğrusal RMS) }
  */
-function gateNotes(notes, audio, { db = -30, minAmp = 0.3 } = {}) {
+function gateNotes(notes, audio, { db = -30, minAmp = 0.3, absFloor = 0 } = {}) {
     const BLOCK = Math.round(SR * 0.05);
     const nb = Math.floor(audio.length / BLOCK);
     if (nb < 4) return notes;
@@ -344,7 +346,7 @@ function gateNotes(notes, audio, { db = -30, minAmp = 0.3 } = {}) {
     const sorted = Float32Array.from(rms).sort();
     const ref = sorted[Math.floor(sorted.length * 0.95)];
     if (!(ref > 0)) return notes;
-    const floor = ref * 10 ** (db / 20);
+    const floor = Math.max(ref * 10 ** (db / 20), absFloor);
     return notes.filter(nt => {
         if (nt.amp < minAmp) return false;
         const b0 = Math.max(0, Math.floor(frameTime(nt.start) * SR / BLOCK));
@@ -551,6 +553,7 @@ function trackMono(frames, onsets, f0, n, {
  * belirler (trackMono'nun oktav denetimi sonra nota olasılıklarıyla yapılır); pYIN yalnızca eğriyle
  * aynı yarım ses komşuluğunda anlaşıyorsa kesin değeri verir, anlaşmazlıkta eğri kalır.
  * Ölçülen hiza: Basic Pitch karesi t, pYIN karesi frameTime(t)·SR/hop + 0,5'e denk gelir.
+ * track.quiet (isteğe bağlı): pYIN karesi başına "kısık" bayrağı (quietFrames).
  * Döner: inceltilen kare sayısı.
  */
 function refineF0(f0, n, track, { tol = 0.6, unvoicedProb = 0.1 } = {}) {
@@ -558,14 +561,33 @@ function refineF0(f0, n, track, { tol = 0.6, unvoicedProb = 0.1 } = {}) {
     for (let t = 0; t < n; t++) {
         const k = Math.round(frameTime(t) * SR / track.hop + 0.5);
         if (k < 0 || k >= track.f0.length || !Number.isFinite(f0[t])) continue;
-        // Periyodiklik hiç yoksa (notalar arası boşluk, nefes, ünsüz) kare sessiz: model olasılığı
-        // sesin bitişinden sonra da yüksek kalıp boşlukta kısa ara nota üretiyordu.
-        if (!track.voiced[k]) { if (track.voicedProb[k] < unvoicedProb) f0[t] = NaN; continue; }
+        // Periyodiklik yok ve ses kısık (notalar arası boşluk, yankı kuyruğu): kare sessiz. Model olasılığı
+        // sesin bitişinden sonra da yüksek kalıp boşlukta kısa ara nota üretiyordu. Kısıklık şartı şart:
+        // armonili/çok sesli ya da efektli vokalde pYIN söylenen kareyi de periyodik bulmaz.
+        if (!track.voiced[k]) { if (track.quiet?.[k] && track.voicedProb[k] < unvoicedProb) f0[t] = NaN; continue; }
         const p = track.f0[k], c = f0[t];
         const q = p + 12 * Math.round((c - p) / 12);
         if (Math.abs(q - c) < tol) { f0[t] = q; used++; }
     }
     return used;
+}
+
+/**
+ * Kare başına (k·hop merkezli, 2·hop pencere) seviye, kaynağın yüksek bölümlerinin (%95) gapDb altındaysa 1.
+ */
+function quietFrames(audio, hop, gapDb = 30) {
+    const n = Math.max(1, Math.ceil(audio.length / hop));
+    const lv = new Float32Array(n);
+    for (let k = 0; k < n; k++) {
+        let e = 0;
+        const a = Math.max(0, k * hop - hop), b = Math.min(audio.length, k * hop + hop);
+        for (let i = a; i < b; i++) e += audio[i] * audio[i];
+        lv[k] = 10 * Math.log10(e / (2 * hop) + 1e-20);
+    }
+    const ref = Float32Array.from(lv).sort()[Math.floor(0.95 * (n - 1))];
+    const out = new Uint8Array(n);
+    for (let k = 0; k < n; k++) out[k] = lv[k] < ref - gapDb ? 1 : 0;
+    return out;
 }
 
 /**
@@ -582,13 +604,13 @@ function onsetOffset(onsets, n, t, p) {
 }
 
 /**
- * Velocity: nota başındaki (ilk 100 ms) gerçek ses seviyesinden. Göreli: kaynağın tipik notası ~88,
- * her dB ~2,5 velocity; mikslenmiş vokal gibi sıkıştırılmış kaynakta da dinamik farkı duyulur.
- * Modelin nota olasılığı küçük bir pay alır (aynı anda çalan akorda notaları ayırır).
+ * Velocity: nota başındaki (ilk 100 ms) gerçek ses seviyesinden, velocity.js eşlemesiyle (synth'in
+ * (v/127)² eğrisinin tersi: çalınan MIDI'de notalar arası dB farkı kaynaktakiyle aynı kalır).
+ * Çok seste aynı anda çalan akor notaları aynı seviyeyi okur: modelin nota olasılığı ±3 dB pay alır.
  */
 const FIXED_VELOCITY = 100;
 
-function velocities(notes, audio, { perDb = 2.5, center = 88 } = {}) {
+function velocities(notes, audio, { poly = false } = {}) {
     const BLOCK = Math.round(SR * 0.01);
     const nb = Math.floor(audio.length / BLOCK);
     if (nb < 4 || !notes.length) return notes.map(nt => Math.max(1, Math.min(127, Math.round(nt.amp * 127))));
@@ -605,11 +627,8 @@ function velocities(notes, audio, { perDb = 2.5, center = 88 } = {}) {
         for (let b = b0; b < b1; b++) if (rms[b] > peak) peak = rms[b];
         return 20 * Math.log10(Math.max(peak, 1e-6));
     });
-    const mid = [...db].sort((x, y) => x - y)[db.length >> 1];
-    return notes.map((nt, i) => {
-        const conf = Math.max(0, Math.min(1, (nt.amp - 0.2) / 0.6));
-        return Math.max(1, Math.min(127, Math.round(center + perDb * (db[i] - mid) + 16 * (conf - 0.5))));
-    });
+    if (poly) notes.forEach((nt, i) => { db[i] += 6 * (Math.max(0, Math.min(1, (nt.amp - 0.2) / 0.6)) - 0.5); });
+    return levelsToVelocities(db);
 }
 
 /**
@@ -622,6 +641,17 @@ function velocities(notes, audio, { perDb = 2.5, center = 88 } = {}) {
 async function transcribe(session, audio, opts = {}, hooks = {}) {
     const input = normalize(audio);
     if (!input) return [];
+    // Mutlak kapı (gate.absDb, dBFS, nota ortalaması): normalize her stem'i tam ölçeğe çıkardığı için
+    // neredeyse sessiz stem'in ayırma artığı da nota üretiyordu. Kapı normalize ölçeğine çevrilir;
+    // stem'in tepesi bile altındaysa model hiç çalışmaz.
+    let gate = opts.gate;
+    if (gate?.absDb != null) {
+        let peak = 0;
+        for (let i = 0; i < audio.length; i++) { const v = Math.abs(audio[i]); if (v > peak) peak = v; }
+        const abs = 10 ** (gate.absDb / 20);
+        if (peak < abs) return [];
+        gate = { ...gate, absFloor: abs * 0.85 / peak };
+    }
     const minFreq = opts.minFreq ?? null, maxFreq = opts.maxFreq ?? null;
     const f0Range = opts.mono ? [minFreq ? hzToMidi(minFreq) : MIDI_OFFSET, maxFreq ? hzToMidi(maxFreq) : MIDI_OFFSET + N_PITCH - 1] : null;
     const { frames, onsets, f0, n } = await infer(session, input, { ...hooks, f0Range });
@@ -631,20 +661,22 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
     let notes;
     if (f0) {
         if (opts.pyin !== false) {
-            refineF0(f0, n, pyin(input, SR, { fmin: minFreq ?? 65, fmax: maxFreq ?? 1100, hop: HOP, isCancelled: hooks.isCancelled }));
+            const track = pyin(input, SR, { fmin: minFreq ?? 65, fmax: maxFreq ?? 1100, hop: HOP, isCancelled: hooks.isCancelled });
+            track.quiet = quietFrames(input, HOP, opts.pyinGapDb ?? 30);
+            refineF0(f0, n, track);
         }
         notes = mergeBlips(trackMono(frames, onsets, f0, n, { frameThresh, onsetThresh, minNoteLen }));
-        if (opts.gate) notes = gateNotes(notes, input, opts.gate);
+        if (gate) notes = gateNotes(notes, input, gate);
     } else {
         notes = decodeNotes(frames, onsets, n, { onsetThresh, frameThresh, minNoteLen, minFreq, maxFreq, melodiaMinAmp: frameThresh + 0.2 });
         notes = joinHeldNotes(notes, frames, onsets, n, { frameThresh, restrike: onsetThresh + 0.1 });
         notes = dropTailFragments(notes, { minAmp: frameThresh + 0.15 });
         if (opts.cleanHarmonics !== false) notes = removeGhostHarmonics(notes);
-        if (opts.gate) notes = gateNotes(notes, input, opts.gate);
+        if (gate) notes = gateNotes(notes, input, gate);
     }
     notes = notes.filter(nt => nt.end - nt.start > minNoteLen).sort((a, b) => a.start - b.start || a.pitch - b.pitch);
     // Kapalıysa tüm notalar sabit şiddette (kullanıcı sonradan düzenler).
-    const vel = opts.velocityFromLevel === false ? notes.map(() => FIXED_VELOCITY) : velocities(notes, input);
+    const vel = opts.velocityFromLevel === false ? notes.map(() => FIXED_VELOCITY) : velocities(notes, input, { poly: !f0 });
     const frameSec = HOP / SR;
     const out = notes.map((nt, i) => {
         const start = Math.max(0, frameTime(nt.start) + onsetOffset(onsets, n, nt.start, nt.pitch - MIDI_OFFSET) * frameSec);
@@ -663,5 +695,5 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
 
 module.exports = {
     SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, dropTailFragments, monophonic,
-    removeGhostHarmonics, gateNotes, normalize, trackMono, refineF0, mergeBlips, onsetOffset, velocities, transcribe
+    removeGhostHarmonics, gateNotes, normalize, trackMono, refineF0, quietFrames, mergeBlips, onsetOffset, velocities, transcribe
 };
