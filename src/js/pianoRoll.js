@@ -994,7 +994,18 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         e.stopPropagation();
     });
 
-    /** Sağ tık menüsü: seçili olmayan notaya tıklandıysa önce o seçilir; menüyü midi.js çizer. */
+    /** Nokta, birden çok seçili notayı saran dikdörtgenin içinde mi? */
+    function inSelectionBox(x, y) {
+        if (selection.size < 2 || x < KEYS_W || y < RULER_H || inVelLane(y)) return false;
+        const notes = [...selection.keys()], sec = secAt(x), pitch = pitchAt(y);
+        return notes.some(n => n[1] <= sec) && notes.some(n => n[2] >= sec)
+            && notes.some(n => n[0] <= pitch) && notes.some(n => n[0] >= pitch);
+    }
+
+    /**
+     * Sağ tık menüsü: seçili olmayan notaya tıklandıysa önce o seçilir; menüyü midi.js çizer.
+     * Çoklu seçimin içindeki boşluğa tıklamak da notaya tıklamak sayılır (ince ayar paneli açılır).
+     */
     function openContextMenu(ev, x, y) {
         const hit = hitTest(x, y);
         if (hit && !selection.has(hit.note)) {
@@ -1003,7 +1014,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             selectionChanged();
             request();
         }
-        hooks.onContextMenu?.({ clientX: ev.clientX, clientY: ev.clientY, sec: secAt(x), onNote: Boolean(hit) });
+        hooks.onContextMenu?.({ clientX: ev.clientX, clientY: ev.clientY, sec: secAt(x), onNote: Boolean(hit) || inSelectionBox(x, y) });
     }
 
     function setTool(next) {
