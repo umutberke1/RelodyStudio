@@ -9,6 +9,7 @@
 // sadık kalır; matrisler düz Float32Array olarak tutulur ve "melodia" adımı tek sıralı
 // geçişle yapılır (başvurudaki her turda tam tarama uzun şarkıda dakikalar sürer).
 const path = require("path");
+const { pyin } = require("./pyin");
 
 const SR = 22050;
 const HOP = 256;
@@ -546,6 +547,28 @@ function trackMono(frames, onsets, f0, n, {
 }
 
 /**
+ * Basic Pitch perde eğrisini (yarım ses başına 3 kutu) pYIN ile sent düzeyine inceltir. Oktavı eğri
+ * belirler (trackMono'nun oktav denetimi sonra nota olasılıklarıyla yapılır); pYIN yalnızca eğriyle
+ * aynı yarım ses komşuluğunda anlaşıyorsa kesin değeri verir, anlaşmazlıkta eğri kalır.
+ * Ölçülen hiza: Basic Pitch karesi t, pYIN karesi frameTime(t)·SR/hop + 0,5'e denk gelir.
+ * Döner: inceltilen kare sayısı.
+ */
+function refineF0(f0, n, track, { tol = 0.6, unvoicedProb = 0.1 } = {}) {
+    let used = 0;
+    for (let t = 0; t < n; t++) {
+        const k = Math.round(frameTime(t) * SR / track.hop + 0.5);
+        if (k < 0 || k >= track.f0.length || !Number.isFinite(f0[t])) continue;
+        // Periyodiklik hiç yoksa (notalar arası boşluk, nefes, ünsüz) kare sessiz: model olasılığı
+        // sesin bitişinden sonra da yüksek kalıp boşlukta kısa ara nota üretiyordu.
+        if (!track.voiced[k]) { if (track.voicedProb[k] < unvoicedProb) f0[t] = NaN; continue; }
+        const p = track.f0[k], c = f0[t];
+        const q = p + 12 * Math.round((c - p) / 12);
+        if (Math.abs(q - c) < tol) { f0[t] = q; used++; }
+    }
+    return used;
+}
+
+/**
  * Başlangıç karesinin kare altı düzeltmesi (kare cinsinden, ±0,5): başlangıç olasılığının tepesine
  * parabol oturtulur. Tepe değilse ya da zayıfsa 0.
  */
@@ -592,7 +615,8 @@ function velocities(notes, audio, { perDb = 2.5, center = 88 } = {}) {
 /**
  * Tüm hat: normalize → model → nota çözümü (tek seste perde eğrisiyle izleme) → temizlik →
  * kare altı başlangıç ve ses seviyesinden velocity.
- * opts: { onsetThresh, frameThresh, minNoteMs, minFreq, maxFreq, mono, cleanHarmonics, velocityFromLevel, gate }
+ * opts: { onsetThresh, frameThresh, minNoteMs, minFreq, maxFreq, mono, pyin, cleanHarmonics, velocityFromLevel, gate }
+ * mono: perde eğrisiyle tek ses izleme; pyin (varsayılan açık): eğri pYIN ile sent düzeyinde inceltilir.
  * Döner: [[pitch, startSec, endSec, velocity]] başlangıca göre sıralı.
  */
 async function transcribe(session, audio, opts = {}, hooks = {}) {
@@ -606,6 +630,9 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
     const frameThresh = opts.frameThresh ?? 0.3, onsetThresh = opts.onsetThresh ?? 0.5;
     let notes;
     if (f0) {
+        if (opts.pyin !== false) {
+            refineF0(f0, n, pyin(input, SR, { fmin: minFreq ?? 65, fmax: maxFreq ?? 1100, hop: HOP, isCancelled: hooks.isCancelled }));
+        }
         notes = mergeBlips(trackMono(frames, onsets, f0, n, { frameThresh, onsetThresh, minNoteLen }));
         if (opts.gate) notes = gateNotes(notes, input, opts.gate);
     } else {
@@ -636,5 +663,5 @@ async function transcribe(session, audio, opts = {}, hooks = {}) {
 
 module.exports = {
     SR, MODEL_PATH, N_PITCH, MIDI_OFFSET, frameTime, msToFrames, infer, decodeNotes, joinHeldNotes, dropTailFragments, monophonic,
-    removeGhostHarmonics, gateNotes, normalize, trackMono, mergeBlips, onsetOffset, velocities, transcribe
+    removeGhostHarmonics, gateNotes, normalize, trackMono, refineF0, mergeBlips, onsetOffset, velocities, transcribe
 };
