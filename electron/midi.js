@@ -32,7 +32,8 @@ const QUIET_GATE = { db: -45, minAmp: 0 };
 // Mutlak alt sınır (dBFS, nota ortalaması): gerçek notalar ≈ -40…-15 dBFS; davulsuz/bassız şarkıda
 // boş kalan stem'in ayırma artığı ≈ -80 dBFS ve stem kendi tepesine göre ölçeklenince nota üretiyordu.
 const ABS_GATE_DB = -55;
-const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8];   // kapalı, 1/8, 1/16, 1/32 (vuruş cinsinden)
+// Vuruş cinsinden: kapalı, 1/8, 1/16, 1/32, 1/4, 1/2, 1/1. Dizin arayüzde saklanır; yenileri sona ekleyin.
+const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8, 1, 2, 4];
 
 let current = null;
 const written = new Set();
