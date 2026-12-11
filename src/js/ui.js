@@ -67,11 +67,12 @@ export function closeMenu() {
  * title: menünün üstündeki soluk başlık.
  * Kaydırıcı satırı: { label, slider: { value, min, max, format(v), onInput(v) } }
  */
-export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null }) {
+export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null, stem = "" }) {
     closeMenu();
     const win = doc.defaultView;
     const el = doc.createElement("div");
     el.className = "ctx-menu";
+    if (stem) el.dataset.stem = stem;   // kanal rengi (--c) → hafif gradyan
     el.setAttribute("role", "menu");
     el.innerHTML = (title ? `<div class="ctx-label" title="${escapeHtml(title)}">${escapeHtml(title)}</div>` : "")
         + items.map((it, i) => it === "-" ? "<hr>" : it.slider ? `<label class="ctx-slider"><span>${escapeHtml(it.label)}</span><input type="range" data-slider="${i}" min="${it.slider.min}" max="${it.slider.max}" step="1" value="${it.slider.value}" aria-valuetext="${escapeHtml(it.slider.format(it.slider.value))}"><output>${escapeHtml(it.slider.format(it.slider.value))}</output></label>` : `<button type="button" role="${it.current !== undefined ? "menuitemradio" : "menuitem"}" class="ctx-item${it.danger ? " is-danger" : ""}${it.current ? " is-current" : ""}" data-i="${i}"${it.current !== undefined ? ` aria-checked="${Boolean(it.current)}"` : ""}${it.disabled ? " disabled" : ""}>${it.icon || (items.some(x => x.icon) ? '<span class="ctx-noicon"></span>' : "")}<span>${escapeHtml(it.label)}</span>${it.shortcut ? `<kbd class="ctx-kbd">${escapeHtml(it.shortcut)}</kbd>` : ""}</button>`).join("");

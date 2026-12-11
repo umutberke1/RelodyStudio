@@ -87,8 +87,16 @@ const fullscreenButton = () => {
 
 export const jobFor = projectId => (job && job.projectId === projectId ? job : null);
 export const isBusy = () => Boolean(job);
-/** Kitaplık menüsünden hızlı başlatma: kaydedilmiş kaynak seçimi ve ayarlarla dönüştürür. */
-export const startFor = project => { formOpenFor = null; return requestStart(project); };
+/**
+ * Sağ tık menüsünden hızlı başlatma: kaydedilmiş kaynak seçimi ve ayarlarla dönüştürür.
+ * scope: "song" (kaynakta kırpılan kısım) | "all" doğrudan başlatır; verilmezse kırpma varsa sorulur.
+ */
+export const startFor = (project, scope) => {
+    formOpenFor = null;
+    const choice = scope && scopeChoices(project, pickedSources(project)).find(c => c.id === scope);
+    // Kırpılan kısım stem'lerin dışındaysa pencere açılır; nedeni orada yazar.
+    return choice && !choice.disabled ? start(project, choice.region) : requestStart(project);
+};
 
 const section = () => $("#midi-section") || detached?.doc.getElementById("midi-section") || null;
 /** Diyalogların ve menülerin açılacağı belge: düzenleyici ayrıysa o pencere. */
@@ -1268,6 +1276,7 @@ function closeNoteFx() {
     const p = noteFxPanel;
     if (!p) return;
     noteFxPanel = null;
+    p.audition.close();
     p.el.remove();
     p.doc.removeEventListener("pointerdown", p.onDown, true);
     p.win.removeEventListener("resize", closeNoteFx);
@@ -1283,6 +1292,7 @@ const FX_ROWS = [
     ["rate", 2, 10, 0.5],
     ["tune", -100, 100, 1]
 ];
+const FX_DEFAULTS = { velocity: 100, pan: 0, vib: 0, rate: 5.5, tune: 0 };
 const fxText = (k, v) => k === "pan" ? (v === 0 ? t("midi.fx.panC") : t(v < 0 ? "midi.fx.panL" : "midi.fx.panR", { n: Math.abs(v) }))
     : k === "vib" ? `${v}%` : k === "rate" ? `${v.toFixed(1)} Hz` : k === "tune" ? `${v > 0 ? "+" : ""}${v} cent` : String(v);
 const fxPatch = (k, v) => ({ velocity: { velocity: v }, pan: { pan: v / 100 }, vib: { vib: v / 100 }, rate: { rate: v }, tune: { tune: v } }[k]);
@@ -1314,6 +1324,7 @@ function openNoteFx(r, info) {
                 <output data-fx-out="${k}">${escapeHtml(fxText(k, values[k]))}</output>
             </label>`).join("")}
         <div class="note-fx-foot">
+            <button class="btn btn-ghost btn-small" type="button" data-fx="listen"></button>
             <button class="btn btn-ghost btn-small" type="button" data-fx="reset">${ICONS.reset}<span>${escapeHtml(t("midi.fx.reset"))}</span></button>
             <button class="btn btn-ghost btn-small" type="button" data-fx="more">${escapeHtml(t("midi.fx.more"))}</button>
         </div>`;
@@ -1321,6 +1332,28 @@ function openNoteFx(r, info) {
     const box = el.getBoundingClientRect();
     el.style.left = `${Math.max(8, Math.min(info.clientX, w.innerWidth - box.width - 8))}px`;
     el.style.top = `${Math.max(8, Math.min(info.clientY, w.innerHeight - box.height - 8))}px`;
+    // Yalnızca seçili notaları çalar; ana önizlemenin konumu değişmesin diye ayrı bir çalıcı.
+    const listenBtn = el.querySelector('[data-fx="listen"]');
+    const setListening = on => { listenBtn.innerHTML = `${on ? ICONS.pause : ICONS.play}<span>${escapeHtml(t(on ? "midi.fx.stop" : "midi.fx.listen"))}</span>`; };
+    const audition = createPreview({ onEnded: () => setListening(false) });
+    const toggleListen = () => {
+        if (audition.playing) { audition.stop(); setListening(false); return; }
+        const picked = r.roll.selectionNotes();
+        if (!picked.length) return;
+        pause();
+        host.onPreviewPlay?.();
+        const all = picked.flatMap(p => p.notes);
+        audition.play({
+            tracks: picked.map(({ key, notes }) => {
+                const track = r.data.tracks.find(x => x.key === key);
+                return { key, notes, enabled: true, volume: trackVolume(r.projectId, key) / 100, instrument: trackInstrument(track), drum: isDrumTrack(track) };
+            }),
+            offset: all.reduce((min, n) => Math.min(min, n[1]), Infinity),
+            duration: all.reduce((max, n) => Math.max(max, n[2]), 0) + 0.8   // sönme kuyruğu kesilmesin
+        });
+        setListening(true);
+    };
+    setListening(false);
     const set = (k, v) => {
         el.querySelector(`[data-fx-out="${k}"]`).textContent = fxText(k, v);
         if (k === "vib") el.querySelector('input[name="rate"]').disabled = !v;
@@ -1331,10 +1364,18 @@ function openNoteFx(r, info) {
         set(k, v);
         r.roll.applyNoteFx(fxPatch(k, v));
     });
+    // Kaydırıcıya çift tık yalnızca o ayarı varsayılana döndürür.
+    el.addEventListener("dblclick", e => {
+        const k = e.target.name;
+        if (!Object.hasOwn(FX_DEFAULTS, k)) return;
+        e.target.value = FX_DEFAULTS[k];
+        e.target.dispatchEvent(new w.Event("input", { bubbles: true }));
+    });
     el.addEventListener("click", e => {
         const b = e.target.closest("[data-fx]");
         if (!b) return;
-        if (b.dataset.fx === "reset") {
+        if (b.dataset.fx === "listen") toggleListen();
+        else if (b.dataset.fx === "reset") {
             for (const [k, v] of Object.entries({ pan: 0, vib: 0, rate: 5.5, tune: 0 })) {
                 el.querySelector(`input[name="${k}"]`).value = v;
                 set(k, v);
@@ -1352,7 +1393,7 @@ function openNoteFx(r, info) {
     const onDown = e => { if (!el.contains(e.target)) closeNoteFx(); };
     d.addEventListener("pointerdown", onDown, true);
     w.addEventListener("resize", closeNoteFx);
-    noteFxPanel = { el, doc: d, win: w, r, onDown };
+    noteFxPanel = { el, doc: d, win: w, r, onDown, audition };
     el.querySelector("input")?.focus();
 }
 
@@ -1408,7 +1449,7 @@ function openTrackMenu(r, row, e) {
     const setVolume = v => { setPref(`vol.${r.projectId}.${key}`, v); r.preview.setTrackVolume(key, v / 100); };
     const rect = row.getBoundingClientRect();
     openMenu({
-        x: e.clientX || rect.left, y: e.clientY || rect.bottom, title: trackLabel(tr),
+        x: e.clientX || rect.left, y: e.clientY || rect.bottom, stem: key, title: trackLabel(tr),
         doc: row.ownerDocument, restoreFocus: row.querySelector('input[name="midi-track"]'),
         items: [
             { label: t("midi.track.volume"), slider: { value: volume, min: 0, max: 150, format: v => `${v}%`, onInput: setVolume } },

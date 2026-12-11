@@ -10,7 +10,7 @@ const RULER_H = 22;
 const MAX_PPS = 1200;
 const MIN_SPAN = 6;     // dikeyde en az görünen perde aralığı
 const PITCH_MIN = 0, PITCH_MAX = 127;   // dikey kaydırma sınırları: tüm MIDI aralığı
-const EDGE = 6;         // notanın sağ kenarında uzatma tutamacı (piksel)
+const EDGE = 6;         // notanın iki kenarında uzatma tutamacı (piksel)
 const DRAG_MIN = 4;
 const VEL_H = 72;       // velocity şeridi yüksekliği
 const TOOLS = ["select", "draw", "erase", "zoom"];
@@ -589,6 +589,16 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         return { count: selection.size, pitch: first[0], start: first[1], length: first[2] - first[1], velocity: first[3], fx: { ...(first[4] || {}) }, track: selection.get(first).key };
     }
 
+    /** Seçili notalar iz iz, başlangıca göre sıralı (önizlemede dinlemek için). */
+    function selectionNotes() {
+        const byTrack = new Map();
+        for (const [note, tr] of selection) {
+            if (!byTrack.has(tr.key)) byTrack.set(tr.key, []);
+            byTrack.get(tr.key).push(note);
+        }
+        return [...byTrack].map(([key, notes]) => ({ key, notes: notes.sort((a, b) => a[1] - b[1]) }));
+    }
+
     /*
      * Nota ayarları (sağ tık paneli): şiddet ve n[4] = { pan -1..1, vib 0..1, rate Hz, tune cent }.
      * Kaydırıcı oynarken canlı uygulanır; panel kapanınca tek geri alma adımı olarak kaydedilir.
@@ -680,15 +690,16 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     function hitTest(x, y) {
         if (x < KEYS_W || y < RULER_H || inVelLane(y)) return null;
-        const sec = scroll + (x - KEYS_W) / pps;
         const pitch = pitchAt(y);
-        const tol = 3 / pps;
         for (let i = data.tracks.length - 1; i >= 0; i--) {
             const tr = data.tracks[i];
             if (!tr.visible) continue;
             for (const n of tr.notes) {
-                if (n[0] !== pitch || n[1] - tol > sec || n[2] + tol < sec) continue;
-                const edge = xOf(n[2]) - x <= EDGE && (n[2] - n[1]) * pps > EDGE * 1.5;
+                if (n[0] !== pitch) continue;
+                const x1 = xOf(n[1]), x2 = xOf(n[2]);
+                if (x < x1 - 3 || x > x2 + 3) continue;
+                // Uzun notada iki kenar da tutamaç: "start" sol, "end" sağ.
+                const edge = (x2 - x1) > EDGE * 1.5 ? (x2 - x <= EDGE ? "end" : x - x1 <= EDGE ? "start" : null) : null;
                 return { note: n, track: tr, edge };
             }
         }
@@ -797,10 +808,14 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 if (!moved && Math.hypot(x - x0, y - y0) < DRAG_MIN) return;
                 moved = true;
                 const raw = (x - x0) / pps;
-                if (resize) {
+                if (resize === "end") {
                     const end = snapSec(anchor[2] + raw);
                     const dt = end - anchor[2];
                     for (const [n, o] of orig) n[2] = +clamp(o[2] + dt, o[1] + 0.02, data.duration).toFixed(4);
+                } else if (resize === "start") {
+                    const start = snapSec(anchor[1] + raw);
+                    const dt = start - anchor[1];
+                    for (const [n, o] of orig) n[1] = +clamp(o[1] + dt, 0, o[2] - 0.02).toFixed(4);
                 } else {
                     const dt = clamp(snapSec(anchor[1] + raw) - anchor[1], -minS, data.duration - maxE);
                     const dp = clamp(-Math.round((y - y0) / rh0), -minP, 127 - maxP);
@@ -1078,7 +1093,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
         zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, quantize, removeSelected, selectAll, selectTrack, clearSelection,
-        applyNoteFx, endNoteFx,
+        applyNoteFx, endNoteFx, selectionNotes,
         copy: copySelection, cut, paste: () => pasteAt(playhead), pasteAt: sec => pasteAt(sec ?? playhead), duplicate, legato, selectionInfo, editSelection,
         get hasClipboard() { return Boolean(clipboard?.length); },
         setVelocityLane(on) { velLane = Boolean(on); request(); },
