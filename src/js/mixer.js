@@ -729,7 +729,7 @@ function openStemMenu(key, x, y) {
         remember(t(field === "mute" ? "history.mute" : "history.solo", { stem: stemLabel(key) }), before);
     };
     openMenu({
-        x, y, title: stemLabel(key), doc: m.container.ownerDocument,
+        x, y, stem: key, title: stemLabel(key), doc: m.container.ownerDocument,
         items: [
             { label: t("mixer.menu.export"), icon: ICONS.download, disabled: !m.buffers, run: () => { flushSave(); exportDialog.open(m.project, m.mix, { keys: [key] }); } },
             ...(m.crop ? [{ label: t("mixer.menu.exportRegion"), icon: ICONS.crop, disabled: !m.buffers, run: () => { flushSave(); exportDialog.open(m.project, m.mix, { keys: [key], region: m.crop }); } }] : []),

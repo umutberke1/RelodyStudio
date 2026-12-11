@@ -161,6 +161,7 @@ input[type="range"]:hover::-webkit-slider-thumb { background: #8055ff; }
     animation: ctx-in 140ms var(--ease-out);
 }
 .ctx-menu[hidden] { display: none; }
+.ctx-menu[data-stem] { background: linear-gradient(165deg, color-mix(in oklch, var(--c) 22%, transparent), transparent 75%), var(--lcd-bg); }
 .ctx-menu[data-kind="sort"] { min-width: 0; width: max-content; }
 @keyframes ctx-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 .ctx-label { padding: 6px 10px 8px; font-size: var(--fs-xs); font-weight: 700; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

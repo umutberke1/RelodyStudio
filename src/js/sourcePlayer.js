@@ -384,7 +384,7 @@ export function createSourcePlayer(root, project, host) {
 
     regionEl.addEventListener("pointerdown", e => {
         const edge = e.target.closest(".region-handle")?.dataset.edge;
-        if (!edge || !player.region) return;
+        if (e.button !== 0 || !edge || !player.region) return;
         e.preventDefault();
         e.stopPropagation();
         const handle = e.target;

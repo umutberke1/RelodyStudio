@@ -1,5 +1,6 @@
 import { t, setLanguage, resolveLanguage, formatDuration, formatBytes, formatDate, fold } from "./i18n.js";
-import { $, escapeHtml, ICONS, toast, setToastNavigator } from "./ui.js";
+import { $, escapeHtml, ICONS, toast, setToastNavigator, openMenu } from "./ui.js";
+import { regionText } from "./region.js";
 import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
@@ -316,18 +317,54 @@ async function runContextAction(action, id) {
     state.multi.clear();
     select(id);
     if (action === "rename") { requestAnimationFrame(startRename); return; }
-    if (action === "stems" || action === "midi") {
-        if (p.stems && action === "stems" || p.midi && action === "midi") {
-            const ok = await confirmDialog({
-                title: t(`ctx.${action}.replaceTitle`), body: t(`ctx.${action}.replaceBody`), ok: t(`ctx.${action}.replaceOk`)
-            });
-            if (!ok) return;
-        }
-        const current = selected();
-        if (!current || current.id !== id) return;
-        if (action === "stems") stems.startFor(current); else midi.startFor(current);
-        requestAnimationFrame(() => goToSection(action));
+    if (action === "stems" || action === "midi") await startProcess(action, id);
+}
+
+/** Seçili şarkıda ayırma ya da MIDI başlatır; eski sonuç varsa önce onay ister. */
+async function startProcess(action, id, scope) {
+    const p = selected();
+    if (!p || p.id !== id) return;
+    if (p[action]) {
+        const ok = await confirmDialog({
+            title: t(`ctx.${action}.replaceTitle`), body: t(`ctx.${action}.replaceBody`), ok: t(`ctx.${action}.replaceOk`)
+        });
+        if (!ok) return;
     }
+    const current = selected();
+    if (!current || current.id !== id) return;
+    if (action === "stems") stems.startFor(current, scope); else midi.startFor(current, scope);
+    requestAnimationFrame(() => goToSection(action));
+}
+
+/** Kaynak dalga formunun sağ tık menüsü; kırpma varsa kırpılan kısım ve tüm şarkı ayrı seçeneklerdir. */
+function openWaveMenu(x, y) {
+    const p = selected();
+    if (!p || view?.id !== p.id) return;
+    const missing = p.source.available === false;
+    const region = view.region;
+    const item = (action, key, scope) => ({
+        label: t(key), icon: action === "stems" ? ICONS.split : ICONS.midi,
+        disabled: missing || (action === "stems" ? stems.isBusy() : midi.isBusy()),
+        run: () => startProcess(action, p.id, scope)
+    });
+    openMenu({
+        x, y,
+        title: region ? regionText(region) : p.name,
+        items: region ? [
+            item("stems", "wave.menu.stemsCrop", "crop"),
+            item("midi", "wave.menu.midiCrop", "song"),
+            "-",
+            item("stems", "wave.menu.stemsAll", "all"),
+            item("midi", "wave.menu.midiAll", "all"),
+            "-",
+            { label: t("wave.menu.playRegion"), icon: ICONS.play, run: view.playRegion },
+            { label: t("zoom.region"), icon: ICONS.zoomRegion, run: view.zoomRegion },
+            { label: t("wave.menu.clearRegion"), icon: ICONS.close, run: view.clearRegion }
+        ] : [
+            item("stems", p.stems ? "ctx.stems.redo" : "ctx.stems"),
+            item("midi", p.midi ? "ctx.midi.redo" : "ctx.midi")
+        ]
+    });
 }
 
 function setupLibraryInteractions() {
@@ -661,6 +698,10 @@ function setupView(project) {
                 undo: () => applyRegion(id, before), redo: () => applyRegion(id, after)
             });
         }
+    });
+    $("#main .wave-wrap").addEventListener("contextmenu", e => {
+        e.preventDefault();
+        openWaveMenu(e.clientX, e.clientY);
     });
 }
 

@@ -25,8 +25,11 @@ export function init(h) {
 
 export const jobFor = projectId => (job && job.projectId === projectId ? job : null);
 export const isBusy = () => Boolean(job);
-/** Kitaplık menüsünden hızlı başlatma: geçerli ayarlarla ayırır. */
-export const startFor = project => requestStart(project);
+/**
+ * Sağ tık menüsünden hızlı başlatma: geçerli ayarlarla ayırır.
+ * scope: "crop" | "all" doğrudan başlatır; verilmezse kırpma varsa sorulur.
+ */
+export const startFor = (project, scope) => scope ? start(project, scope === "crop" ? regionOf(project) : null) : requestStart(project);
 
 export async function refreshModelStatus() {
     try { modelStatus = await api.models.status(); } catch (err) { console.error(err); }
