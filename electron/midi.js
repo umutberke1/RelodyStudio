@@ -21,10 +21,14 @@ const MONO_KEYS =new Set(["vocals", "bass"]);
 // Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
 const RANGES = { vocals: [75, 1100], bass: [30, 600] };
 // Ayrılmış stem'deki sızıntıyı ayıklayan enerji kapısı ve kaynak başına eşik sıkılaştırması.
-const GATES = { vocals: { db: -22, minAmp: 0.4 }, bass: { db: -30, minAmp: 0.28 } };
+// Vokalde güven alt sınırı 0,3: armonili/efektli vokalde (MFÖ) model notaları 0,3–0,4 güvenle görüyor;
+// 0,4 söylenen bölümlerin üçte birini notasız bırakıyordu (perde doğruluğu 0,3'te aynı).
+const GATES = { vocals: { db: -22, minAmp: 0.3 }, bass: { db: -30, minAmp: 0.28 } };
 // Diğer stem'ler için yalnızca sessiz bölüm kapısı: duyulmayan sızıntı nota üretmesin, kısık çalınan parça kalsın.
 const QUIET_GATE = { db: -45, minAmp: 0 };
-const STRICTER = { vocals: 0.08 };
+// Mutlak alt sınır (dBFS, nota ortalaması): gerçek notalar ≈ -40…-15 dBFS; davulsuz/bassız şarkıda
+// boş kalan stem'in ayırma artığı ≈ -80 dBFS ve stem kendi tepesine göre ölçeklenince nota üretiyordu.
+const ABS_GATE_DB = -55;
 const QUANTIZE = [0, 1 / 2, 1 / 4, 1 / 8];   // kapalı, 1/8, 1/16, 1/32 (vuruş cinsinden)
 
 let current = null;
@@ -41,11 +45,11 @@ function sourceOptions(key, settings) {
     const minNoteMs = Math.min(500, Math.max(30, Number(settings?.minNoteMs ?? 80)));
     const [minFreq, maxFreq] = RANGES[key] || [null, null];
     return {
-        onsetThresh: 0.7 - 0.4 * s + (STRICTER[key] || 0),       // %50 → 0,5 (başvuru varsayılanı)
-        frameThresh: 0.4 - 0.2 * s + (STRICTER[key] || 0) / 2,   // %50 → 0,3
+        onsetThresh: 0.7 - 0.4 * s,       // %50 → 0,5 (başvuru varsayılanı)
+        frameThresh: 0.4 - 0.2 * s,       // %50 → 0,3
         minNoteMs: key === "vocals" ? Math.max(minNoteMs, 60) : minNoteMs, minFreq, maxFreq,
         // Tam şarkıda kapı yok: orada her ses kasıtlı.
-        gate: key === "mix" ? null : GATES[key] || QUIET_GATE,
+        gate: key === "mix" ? null : { ...(GATES[key] || QUIET_GATE), absDb: ABS_GATE_DB },
         mono: settings?.mono !== false && MONO_KEYS.has(key),
         cleanHarmonics: settings?.cleanHarmonics !== false,
         velocityFromLevel: settings?.velocityFromLevel !== false

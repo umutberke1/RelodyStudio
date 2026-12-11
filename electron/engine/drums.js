@@ -6,6 +6,7 @@
 //      açık hi-hat / crash ayrımını verir. Snare'in tize, kick'in ortaya taşan payı ayıklanır.
 // Not biçimi: [perde, başlangıç sn, bitiş sn, şiddet 1–127] (Basic Pitch ile aynı).
 const { fft, hann } = require("./dsp");
+const { levelsToVelocities } = require("./velocity");
 
 const SR = 22050;
 const N = 1024;
@@ -130,8 +131,30 @@ function pickPeaks(f, { thresh, minGap, energy, floorDb }) {
 
 const near = (list, t, tol) => list.find(p => Math.abs(p.t - t) <= tol);
 
-/** Şiddet: akının parçanın %98'lik değerine oranı (sıkıştırılmış), 30–127. */
-const velocityOf = norm => Math.max(1, Math.min(127, Math.round(30 + 97 * Math.min(1, norm) ** 0.6)));
+// Vuruşun duyulma sınırı (dBFS, 20 ms RMS). Gerçek davul stem'lerinde vuruşlar ≈ -30…-7 dBFS,
+// davulsuz şarkının davul stem'inde kalan ayırma artığı ≈ -80…-65 dBFS.
+const ABS_GATE_DB = -50;
+// Velocity için seviye penceresi (kare, ≈ 5,8 ms).
+const VEL_FRAMES = 6;
+
+/** Kare t'deki vuruşun seviyesi (dBFS): [-20 ms, +60 ms] içinde en yüksek 20 ms RMS. */
+function hitLevels(audio) {
+    const B = Math.round(SR * 0.01);
+    const nb = Math.ceil(audio.length / B);
+    const e = new Float64Array(nb);
+    for (let b = 0; b < nb; b++) {
+        let s = 0;
+        for (let i = b * B, end = Math.min(audio.length, i + B); i < end; i++) s += audio[i] * audio[i];
+        e[b] = s / B;
+    }
+    return t => {
+        const c = Math.floor(t * HOP / B);
+        let best = 0;
+        for (let b = Math.max(0, c - 2); b <= Math.min(nb - 2, c + 5); b++) best = Math.max(best, (e[b] + e[b + 1]) / 2);
+        return 10 * Math.log10(best + 1e-20);
+    };
+}
+
 
 /**
  * audio: 22 050 Hz mono Float32Array. opts: { sensitivity 0–100 }
@@ -141,6 +164,11 @@ const velocityOf = norm => Math.max(1, Math.min(127, Math.round(30 + 97 * Math.m
 function transcribeDrums(audio, opts = {}, hooks = {}) {
     if (hooks.isCancelled?.()) throw Object.assign(new Error("Cancelled"), { code: "CANCELLED" });
     const s = Math.min(100, Math.max(0, Number(opts.sensitivity ?? 50))) / 100;
+    const absFloor = ABS_GATE_DB - 12 * (s - 0.5);   // %50 → -50 dBFS, %100 → -56
+    let peak = 0;
+    for (let i = 0; i < audio.length; i++) { const v = Math.abs(audio[i]); if (v > peak) peak = v; }
+    if (20 * Math.log10(peak + 1e-12) < absFloor) { hooks.onProgress?.(1); return []; }
+    const level = hitLevels(audio);
     const { frames, bands } = bandEnergies(audio);
     hooks.onProgress?.(0.6);
     const thresh = 0.42 - 0.3 * s;   // %50 → 0,27
@@ -180,13 +208,32 @@ function transcribeDrums(audio, opts = {}, hooks = {}) {
         return !sn || h.v > 1.15 * sn.v;
     });
 
-    const notes = [];
-    const push = (kind, t, v) => {
+    // Mutlak seviye kapısı: yukarıdaki eşiklerin hepsi stem'in kendi ölçeğine göre; davulu olmayan
+    // şarkıda ayırma artığı (≈ -75 dBFS) tam ölçekli davul gibi okunuyordu.
+    const loud = p => level(p.t) >= absFloor;
+    kicks = kicks.filter(loud); snares = snares.filter(loud); hats = hats.filter(loud);
+
+    // Şiddet: vuruşun kendi bandındaki seviyeden (aynı anda çalan kick, hi-hat'in şiddetini taşımasın),
+    // sınıfın kendi yüksek vuruşlarına göre; hi-hat doğası gereği kick'ten kısıktır.
+    const hits = { low: [], upper: [], high: [] };
+    const push = (kind, t) => {
+        const group = kind === "kick" ? "low" : kind === "snare" ? "upper" : "high";
+        // Snare: gövde (orta) + tel (tiz) gücü; tek bant sınıf içi seviyeyi zayıf izliyordu.
+        const power = group === "upper" ? k => 10 ** (bands.mid[k] / 10) + 10 ** (bands.upper[k] / 10) : k => 10 ** (bands[group][k] / 10);
+        // Atağın ilk ≈ 35 ms'inde ortalama güç: tek karenin tepesi gürültülü seste (snare, hi-hat) ±1,5 dB oynar.
+        // Pencere kare ızgarasına değil inceltilmiş atağa hizalanır (kare arası ara değerle): ızgaraya göre
+        // fazı vuruştan vuruşa kayan hızlı sönen ses, aynı şiddette çalınsa da ±1–2 dB farklı okunuyordu.
         const start = refineOnset(audio, t);
-        notes.push([GM[kind], +start.toFixed(4), +(start + LENGTH[kind]).toFixed(4), velocityOf(v)]);
+        let sum = 0;
+        for (let j = 0; j < VEL_FRAMES; j++) {
+            const x = Math.min(frames - 1, start * SR / HOP + j), k = Math.floor(x), f = x - k;
+            sum += (1 - f) * power(k) + f * power(Math.min(frames - 1, k + 1));
+        }
+        const db = 10 * Math.log10(sum / VEL_FRAMES + 1e-20);
+        hits[group].push({ kind, start, db });
     };
-    for (const k of kicks) push("kick", k.t, k.v);
-    for (const sn of snares) push("snare", sn.t, sn.v);
+    for (const k of kicks) push("kick", k.t);
+    for (const sn of snares) push("snare", sn.t);
     const at = sec => Math.round(sec / FRAME_SEC);
     for (const h of hats) {
         // Tizin sönmesi: 200 ms sonra hâlâ yüksekse zil (crash), 120 ms sonra yüksekse açık hi-hat.
@@ -197,7 +244,12 @@ function transcribeDrums(audio, opts = {}, hooks = {}) {
             return m;
         };
         const kind = e0 - later(0.2) < 6 ? "crash" : e0 - later(0.12) < 10 ? "hatOpen" : "hatClosed";
-        push(kind, h.t, h.v);
+        push(kind, h.t);
+    }
+    const notes = [];
+    for (const list of Object.values(hits)) {
+        const vel = levelsToVelocities(list.map(h => h.db));
+        list.forEach((h, i) => notes.push([GM[h.kind], +h.start.toFixed(4), +(h.start + LENGTH[h.kind]).toFixed(4), vel[i]]));
     }
     notes.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
     hooks.onProgress?.(1);

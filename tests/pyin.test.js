@@ -50,22 +50,25 @@ test("pyin: iptal edilince CANCELLED atar", () => {
     assert.throws(() => pyin(voice([[60, 0, 1]], 1), SR, { isCancelled: () => true }), { code: "CANCELLED" });
 });
 
-test("refineF0: eğriyi yakınsa pYIN değerine çeker, oktavı eğriden alır, periyodiksiz kareyi boşaltır", () => {
+test("refineF0: eğriyi yakınsa pYIN değerine çeker, oktavı eğriden alır, yalnızca periyodiksiz ve kısık kareyi boşaltır", () => {
     const hop = 256;
     const at = t => Math.round(bp.frameTime(t) * SR / hop + 0.5);
-    const len = at(10) + 1;
-    const track = { hop, f0: new Float32Array(len).fill(NaN), voiced: new Uint8Array(len), voicedProb: new Float32Array(len) };
+    const len = at(12) + 1;
+    const track = { hop, f0: new Float32Array(len).fill(NaN), voiced: new Uint8Array(len), voicedProb: new Float32Array(len), quiet: new Uint8Array(len) };
     const set = (t, f, v, p) => { const k = at(t); track.f0[k] = f; track.voiced[k] = v; track.voicedProb[k] = p; };
     set(0, 60.4, 1, 0.9);     // yakın → 60,4
     set(1, 48.4, 1, 0.9);     // oktav aşağıda → eğrinin oktavında 60,4
     set(2, 63, 1, 0.9);       // uzak → eğri kalır
-    set(3, NaN, 0, 0.02);     // periyodiklik yok → boşalır
+    set(3, NaN, 0, 0.02);     // periyodiklik yok + kısık → boşalır
+    track.quiet[at(3)] = 1;
     set(4, NaN, 0, 0.5);      // belirsiz → eğri kalır
-    const f0 = Float32Array.from([60.2, 60.2, 60.2, 60.2, 60.2]);
-    bp.refineF0(f0, 5, track);
+    set(5, NaN, 0, 0.02);     // periyodiklik yok ama yüksek (armonili vokal) → eğri kalır
+    const f0 = Float32Array.from([60.2, 60.2, 60.2, 60.2, 60.2, 60.2]);
+    bp.refineF0(f0, 6, track);
     assert.ok(Math.abs(f0[0] - 60.4) < 1e-4 && Math.abs(f0[1] - 60.4) < 1e-4);
     assert.ok(Math.abs(f0[2] - 60.2) < 1e-4 && Math.abs(f0[4] - 60.2) < 1e-4);
     assert.ok(Number.isNaN(f0[3]));
+    assert.ok(Math.abs(f0[5] - 60.2) < 1e-4, "yüksek ama periyodiksiz kare silinmez");
 });
 
 test("transcribe (mono + pYIN): yarım sese yakın detone notalar ve boşluklar ara nota üretmez", async () => {
