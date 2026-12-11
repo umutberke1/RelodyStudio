@@ -194,7 +194,7 @@ mark { background: var(--accent-wash); color: var(--accent-strong); border-radiu
 
 /* Oynatıcı ve dalga formu */
 .player {
-    display: grid; grid-template-columns: auto 1fr; gap: var(--sp-3) var(--sp-4); align-items: center;
+    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-3) var(--sp-4); align-items: center;
     padding: var(--sp-4); background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-lg);
     box-shadow: var(--shadow-card);
     margin-bottom: var(--sp-5);
@@ -564,8 +564,11 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wave-wrap .wave-status { z-index: 2; }
 .region-bar { display: flex; align-items: center; gap: var(--sp-2); min-height: 28px; font-size: var(--fs-sm); color: var(--text-3); }
 .region-label { font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-text); }
-.player-tools { grid-column: 2; display: flex; align-items: center; gap: var(--sp-3); min-height: 30px; }
-.player-tools .region-bar { flex: 1; min-width: 0; }
+.player-tools { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); min-height: 30px; }
+/* Yer yetmezse ses ve araç düğmeleri alt satıra iner; bölge alanları da kendi içinde sarar. */
+.player-tools .region-bar { flex: 1 1 auto; flex-wrap: wrap; min-width: 0; }
+.player-tools .region-bar:has(.region-hint) { flex-basis: 200px; }
+.player-tools .view-tools { margin-left: auto; }
 .player-volume { display: flex; align-items: center; gap: var(--sp-2); flex: 0 0 auto; width: 128px; color: var(--text-3); cursor: pointer; }
 .player-volume .volume-icon { width: 16px; height: 16px; flex: 0 0 auto; fill: currentColor; }
 .player-volume input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent); }
