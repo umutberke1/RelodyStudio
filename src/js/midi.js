@@ -13,7 +13,8 @@ import * as history from "./history.js";
 const api = window.studio;
 const RATE = 22050;
 const MAX_SECONDS = 20 * 60;
-const QUANTIZE_KEYS = ["off", "8", "16", "32"];
+// Dışa aktarma seçenekleri: [anahtar, electron/midi.js QUANTIZE dizini ya da "auto"].
+const QUANTIZE_OPTIONS = [["off", "0"], ["auto", "auto"], ["1", "6"], ["2", "5"], ["4", "4"], ["8", "1"], ["16", "2"], ["32", "3"]];
 
 let host = null;      // { getProject, onProjectUpdated, settings, saveSettings, rerenderLibrary, onPreviewPlay }
 let job = null;       // { projectId, jobId, phase, fraction, source, startedAt, cancelled }
@@ -669,9 +670,12 @@ async function cancel() {
 
 /* ---------------- Sonuç: piyano rulosu ---------------- */
 
-// Yakalama ızgarası (vuruş cinsinden): kapalı, 1/4, 1/8, 1/16, 1/32, 1/64, 1/128.
-const SNAP_KEYS = ["off", "4", "8", "16", "32", "64", "128"];
-const SNAP_BEATS = { off: 0, 4: 1, 8: 0.5, 16: 0.25, 32: 0.125, 64: 0.0625, 128: 0.03125 };
+// Yakalama ızgarası (vuruş cinsinden): kapalı, otomatik (tempoya göre), 1/1 … 1/128.
+const SNAP_KEYS = ["off", "auto", "1", "2", "4", "8", "16", "32", "64", "128"];
+const SNAP_BEATS = { off: 0, 1: 4, 2: 2, 4: 1, 8: 0.5, 16: 0.25, 32: 0.125, 64: 0.0625, 128: 0.03125 };
+/** "Otomatik": bu tempoda en az 100 ms süren en ince değer (1/32, 1/16 ya da 1/8). */
+const autoDivision = bpm => ["32", "16"].find(k => SNAP_BEATS[k] * 60 / (bpm || 120) >= 0.1) ?? "8";
+const autoLabel = bpm => t("midi.auto", { value: `1/${autoDivision(bpm)}` });
 const TRANSPOSE_STEPS = [-12, -1, 1, 12];
 
 const pref = (key, fallback) => localStorage.getItem(`midi.${key}`) ?? fallback;
@@ -795,7 +799,7 @@ function resultView(project, data) {
                 <span class="tool-sep" aria-hidden="true"></span>
                 <label class="bpm-field" title="${escapeHtml(t("midi.snap.hint"))}">
                     <span class="field-label">${escapeHtml(t("midi.snap"))}</span>
-                    <select name="midi-snap">${SNAP_KEYS.map(k => `<option value="${k}"${k === snap ? " selected" : ""}>${escapeHtml(t(`midi.snap.${k}`))}</option>`).join("")}</select>
+                    <select name="midi-snap">${SNAP_KEYS.map(k => `<option value="${k}"${k === snap ? " selected" : ""}>${escapeHtml(k === "auto" ? autoLabel(data.bpm) : t(`midi.snap.${k}`))}</option>`).join("")}</select>
                 </label>
                 <button class="btn btn-ghost btn-small" type="button" data-midi-action="quantize" title="${escapeHtml(t("midi.quantize.hint"))}">${ICONS.grid}<span>${escapeHtml(t("midi.quantize"))}</span></button>
                 <div class="toolbar-end">
@@ -931,7 +935,8 @@ async function mountResult(el, project) {
 
 /** Yakalama ızgarası saniye cinsinden (kapalıysa 0). */
 function snapSeconds(r) {
-    const beats = SNAP_BEATS[snapPref()] || 0;
+    const key = snapPref();
+    const beats = SNAP_BEATS[key === "auto" ? autoDivision(r.data.bpm) : key] || 0;
     return beats ? beats * 60 / (r.data.bpm || 120) : 0;
 }
 
@@ -1151,7 +1156,7 @@ function openExport(project, only = null) {
     const r = res;
     if (!r) return;
     const dlg = doc().getElementById("midi-export-dialog");
-    const saved = Number(localStorage.getItem("midi.quantize") || 0);
+    const saved = localStorage.getItem("midi.quantize") || "0";
     dlg.innerHTML = `
         <form method="dialog" class="export-form">
             <h2 id="midi-export-title" class="dialog-title">${escapeHtml(t("midi.export.title"))}</h2>
@@ -1164,7 +1169,7 @@ function openExport(project, only = null) {
             <label class="select-field">
                 <span class="field-label">${escapeHtml(t("midi.export.quantize"))}</span>
                 <select name="quantize">
-                    ${QUANTIZE_KEYS.map((k, i) => `<option value="${i}"${i === saved ? " selected" : ""}>${escapeHtml(t(`midi.quantize.${k}`))}</option>`).join("")}
+                    ${QUANTIZE_OPTIONS.map(([k, v]) => `<option value="${v}"${v === saved ? " selected" : ""}>${escapeHtml(k === "auto" ? autoLabel(r.data.bpm) : t(`midi.quantize.${k}`))}</option>`).join("")}
                 </select>
                 <span class="field-hint">${escapeHtml(t(r.data.bpm ? "midi.export.quantizeHint" : "midi.export.noTempo"))}</span>
             </label>
@@ -1186,8 +1191,11 @@ function openExport(project, only = null) {
         if (dlg.returnValue !== "ok") return;
         await flushSave(r);
         const keys = [...form.querySelectorAll('input[name="track"]:checked')].map(i => i.value);
-        const quantize = Number(form.quantize.value);
-        localStorage.setItem("midi.quantize", String(quantize));
+        const choice = form.quantize.value;
+        localStorage.setItem("midi.quantize", choice);
+        const quantize = Number(choice === "auto"
+            ? QUANTIZE_OPTIONS.find(([k]) => k === autoDivision(r.data.bpm))[1]
+            : choice);
         const labels = Object.fromEntries(r.data.tracks.map(tr => [tr.key, trackLabel(tr)]));
         try {
             const out = await api.midi.exportFile(project.id, { keys, quantize, labels });
@@ -1558,6 +1566,8 @@ async function applyBpm(projectId, bpm) {
         res.roll.setTempo(res.data.bpm);
         const input = res.el.querySelector('input[name="midi-bpm"]');
         if (input) input.value = String(res.data.bpm);
+        const auto = res.el.querySelector('select[name="midi-snap"] option[value="auto"]');
+        if (auto) auto.textContent = autoLabel(res.data.bpm);
     }
     host.onProjectUpdated(updated);
 }
