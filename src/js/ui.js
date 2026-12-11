@@ -4,6 +4,10 @@ export const $ = sel => document.querySelector(sel);
 export const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 export const ICONS = {
+    scissors: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4.5" r="2"/><circle cx="4" cy="11.5" r="2"/><path d="M5.6 5.7 14 12M5.6 10.3 14 4"/></svg>',
+    glue: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="5.5" width="5" height="5" rx="1"/><rect x="9.5" y="5.5" width="5" height="5" rx="1"/><path d="M6.5 8h3"/></svg>',
+    loop: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4.5h8a2 2 0 0 1 2 2v1M12 11.5H4a2 2 0 0 1-2-2v-1"/><path d="m10.5 2.5 2 2-2 2M5.5 9.5l-2 2 2 2"/></svg>',
+    metronome: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4l2.5 11h-9zM8 10.5 12 4"/></svg>',
     play: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4a.6.6 0 0 0 .9.5l8.2-5.2a.6.6 0 0 0 0-1L5.4 2.3a.6.6 0 0 0-.9.5Z"/></svg>',
     pause: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="0.8"/><rect x="9.5" y="2.5" width="3" height="11" rx="0.8"/></svg>',
     rename: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>',
@@ -67,7 +71,7 @@ export function closeMenu() {
  * title: menünün üstündeki soluk başlık.
  * Kaydırıcı satırı: { label, slider: { value, min, max, format(v), onInput(v) } }
  */
-export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null, stem = "" }) {
+export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null, stem = "", onSpace = null }) {
     closeMenu();
     const win = doc.defaultView;
     const el = doc.createElement("div");
@@ -98,6 +102,8 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
     });
     el.addEventListener("keydown", e => {
         if (e.target.type === "range") e.stopPropagation();   // sol/sağ ok kaydırıcıda kalsın
+        // onSpace verildiyse boşluk odaktaki öğeye basmaz: menü kapanıp oynat/duraklat çalışır (öğe Enter ile seçilir).
+        if (e.key === " " && onSpace) { e.preventDefault(); e.stopPropagation(); closeMenu(); onSpace(); return; }
         const i = buttons.indexOf(doc.activeElement);
         const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
         if (to !== undefined) buttons[(to + buttons.length) % buttons.length]?.focus();

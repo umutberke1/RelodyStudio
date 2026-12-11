@@ -339,3 +339,13 @@ body.has-midi-fullscreen #midi-section { transform: none !important; animation: 
 .ctx-kbd { margin-left: auto; padding-left: var(--sp-4); font: var(--fs-xs) var(--font-mono); color: var(--text-3); }
 .ctx-item.is-current svg { color: var(--accent-text); }
 .midi-window .roll { height: max(320px, calc(100vh - 470px)); }
+
+/* ---------- MIDI: transport anahtarları, konum sayacı, gam ---------- */
+.midi-position {
+    min-width: 9.5ch; padding: 3px var(--sp-2); border-radius: 8px; border: 1px solid var(--card-line);
+    background: var(--card); color: var(--value); font: 600 var(--fs-sm) var(--font-mono); text-align: right; font-variant-numeric: tabular-nums;
+}
+.midi-toggle[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.midi-toolbar .midi-caret { min-width: 24px; padding-inline: 4px; }
+.midi-scale select + select { margin-left: 2px; }
+.midi-toolbar select { width: auto; min-width: 0; height: 30px; padding-block: 0; }

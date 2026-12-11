@@ -9,6 +9,7 @@ import { createPianoRoll, noteName } from "./pianoRoll.js";
 import { createPreview, INSTRUMENT_KEYS, DRUM_KIT_KEYS } from "./midiPreview.js";
 import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
 import * as history from "./history.js";
+import * as ops from "./midiOps.js";
 
 const api = window.studio;
 const RATE = 22050;
@@ -756,6 +757,8 @@ function resultView(project, data) {
         <span class="stem-chip" data-stem="${k}"><i></i>${escapeHtml(sourceLabel(k))}</span></label>`).join("");
     const midiLevel = levelPref("midiLevel", 100), origLevel = levelPref("origLevel", 55);
     const snap = snapPref();
+    const gridType = gridTypePref();
+    const scale = scalePref();
     const follow = pref("follow", "0") === "1";
     return `
         <div class="panel-head">
@@ -778,7 +781,10 @@ function resultView(project, data) {
             <span class="transport-time"><span class="now" data-midi="now">${formatClock(0)}</span></span>
             <input class="seek-slider" type="range" name="midi-seek" min="0" max="${data.duration.toFixed(2)}" step="0.01" value="0"
                 aria-label="${escapeHtml(t("player.seek"))}">
-            <span class="transport-time"><span>${formatDuration(data.duration)}</span></span>
+            <span class="transport-time"><span data-midi="total">${formatDuration(data.duration)}</span></span>
+            <span class="midi-position" data-midi="bars" title="${escapeHtml(t("midi.position"))}">${ops.formatPosition(0, data.bpm, data.firstBeat)}</span>
+            <button class="btn btn-ghost btn-icon midi-toggle" type="button" data-midi-action="loop" aria-pressed="false" title="${escapeHtml(t("midi.loop.hint"))}" aria-label="${escapeHtml(t("midi.loop"))}">${ICONS.loop}</button>
+            <button class="btn btn-ghost btn-icon midi-toggle" type="button" data-midi-action="metronome" aria-pressed="${pref("metronome", "0") === "1"}" title="${escapeHtml(t("midi.metronome"))}" aria-label="${escapeHtml(t("midi.metronome"))}">${ICONS.metronome}</button>
             <label class="check midi-orig"><input type="checkbox" name="midi-original">
                 <span>${escapeHtml(t("midi.preview.original"))}</span></label>
             <label class="bpm-field" title="${escapeHtml(tempoHint)}">
@@ -801,7 +807,7 @@ function resultView(project, data) {
         <div class="midi-toolbar" role="toolbar" aria-label="${escapeHtml(t("midi.edit.toolbar"))}">
             <div class="toolbar-row">
                 <div class="tool-seg" role="group" aria-label="${escapeHtml(t("midi.tool"))}">
-                    ${[["select", ICONS.cursor, "V"], ["draw", ICONS.pencil, "D"], ["erase", ICONS.eraser, "E"], ["zoom", ICONS.zoomRect, "Z"]].map(([tool, icon, key]) =>
+                    ${[["select", ICONS.cursor, "V"], ["draw", ICONS.pencil, "D"], ["erase", ICONS.eraser, "E"], ["split", ICONS.scissors, "S"], ["glue", ICONS.glue, "G"], ["zoom", ICONS.zoomRect, "Z"]].map(([tool, icon, key]) =>
                         `<button class="seg-btn" type="button" data-midi-action="tool" data-tool="${tool}" aria-pressed="${tool === "select"}" title="${escapeHtml(t(`midi.tool.${tool}`))} (${key})">${icon}<span>${escapeHtml(t(`midi.tool.${tool}Short`))}</span></button>`).join("")}
                 </div>
                 <span class="tool-sep" aria-hidden="true"></span>
@@ -809,7 +815,12 @@ function resultView(project, data) {
                     <span class="field-label">${escapeHtml(t("midi.snap"))}</span>
                     <select name="midi-snap">${SNAP_KEYS.map(k => `<option value="${k}"${k === snap ? " selected" : ""}>${escapeHtml(k === "auto" ? autoLabel(data.bpm) : t(`midi.snap.${k}`))}</option>`).join("")}</select>
                 </label>
-                <button class="btn btn-ghost btn-small" type="button" data-midi-action="quantize" title="${escapeHtml(t("midi.quantize.hint"))}">${ICONS.grid}<span>${escapeHtml(t("midi.quantize"))}</span></button>
+                <select name="midi-grid-type" aria-label="${escapeHtml(t("midi.gridType"))}" title="${escapeHtml(t("midi.gridType"))}">${Object.keys(GRID_TYPES).map(k => `<option value="${k}"${k === gridType ? " selected" : ""}>${escapeHtml(t(`midi.gridType.${k}`))}</option>`).join("")}</select>
+                <div class="tool-group">
+                    <button class="btn btn-ghost btn-small" type="button" data-midi-action="quantize" title="${escapeHtml(t("midi.quantize.hint"))} (Q)">${ICONS.grid}<span>${escapeHtml(t("midi.quantize"))}</span></button>
+                    <button class="btn btn-ghost btn-small midi-caret" type="button" data-midi-action="quantize-settings" aria-haspopup="menu" title="${escapeHtml(t("midi.quantize.settings"))}" aria-label="${escapeHtml(t("midi.quantize.settings"))}">▾</button>
+                </div>
+                <button class="btn btn-ghost btn-small" type="button" data-midi-action="functions" aria-haspopup="menu" title="${escapeHtml(t("midi.fn.hint"))}">${escapeHtml(t("midi.fn"))} ▾</button>
                 <div class="toolbar-end">
                     <button class="btn btn-ghost btn-small" type="button" data-midi-action="follow" aria-pressed="${follow}" title="${escapeHtml(t("midi.follow.hint"))}">${ICONS.follow}<span>${escapeHtml(t("midi.follow"))}</span></button>
                     <div class="zoom-group" role="group" aria-label="${escapeHtml(t("midi.zoom"))}">
@@ -841,6 +852,11 @@ function resultView(project, data) {
                     <button class="btn btn-ghost btn-small" type="button" data-midi-action="delete-notes" data-needs-sel disabled title="${escapeHtml(t("midi.delete.hint"))}">${ICONS.trash}<span>${escapeHtml(t("midi.delete"))}</span></button>
                 </div>
                 <div class="toolbar-end">
+                    <div class="tool-group midi-scale" role="group" aria-label="${escapeHtml(t("midi.scale"))}" title="${escapeHtml(t("midi.scale.hint"))}">
+                        <span class="field-label">${escapeHtml(t("midi.scale"))}</span>
+                        <select name="midi-scale-root" aria-label="${escapeHtml(t("midi.scale.root"))}"${scale ? "" : " disabled"}>${SCALE_ROOTS.map((n, i) => `<option value="${i}"${i === scaleRootPref() ? " selected" : ""}>${n}</option>`).join("")}</select>
+                        <select name="midi-scale-type" aria-label="${escapeHtml(t("midi.scale"))}">${["off", ...Object.keys(ops.SCALES)].map(k => `<option value="${k}"${k === (scale?.type ?? "off") ? " selected" : ""}>${escapeHtml(t(`midi.scale.${k}`))}</option>`).join("")}</select>
+                    </div>
                     <button class="btn btn-ghost btn-small" type="button" data-midi-action="vel-lane" aria-pressed="${pref("velLane", "1") === "1"}" title="${escapeHtml(t("midi.velLane.hint"))}">${escapeHtml(t("midi.velLane"))}</button>
                 </div>
             </div>
@@ -892,19 +908,22 @@ async function mountResult(el, project) {
     const slider = el.querySelector('input[name="midi-seek"]');
     const readout = el.querySelector('[data-midi="readout"]');
     const preview = createPreview({ onEnded: () => { setPlayingUi(false); seek(0); } });
+    const auditioner = createPreview();   // tek nota dinletme; çalan önizlemeyi kesmesin
+    const bars = el.querySelector('[data-midi="bars"]');
     const r = res = {
-        projectId: project.id, createdAt, data, el, preview, position: 0, raf: 0, win: el.ownerDocument.defaultView || window,
+        projectId: project.id, createdAt, data, el, preview, auditioner, position: 0, raf: 0, win: el.ownerDocument.defaultView || window,
         enabled: new Set(data.tracks.map(tr => tr.key)), originalWanted: false,
         origPicked: originalPicks(project), originals: new Map(), scrubbing: false,
         dirty: new Set(), saveTimer: 0
     };
     const showPosition = sec => {
         now.textContent = formatClock(sec);
+        bars.textContent = ops.formatPosition(sec, data.bpm, data.firstBeat);
         if (!r.scrubbing) slider.value = String(sec);
-        slider.style.setProperty("--p", `${(sec / duration) * 100}%`);
+        slider.style.setProperty("--p", `${Math.min(100, (sec / data.duration) * 100)}%`);
     };
     const seek = sec => {
-        r.position = Math.max(0, Math.min(duration, sec));
+        r.position = Math.max(0, Math.min(r.roll.end, sec));
         showPosition(r.position);
         r.roll.setPlayhead(r.position, false);
         if (preview.playing) startPreview();
@@ -923,7 +942,15 @@ async function mountResult(el, project) {
         onEdit: e => onNotesEdited(r, e),
         onSelection: n => updateSelectionUi(r, n),
         onTool: tool => updateToolUi(r, tool),
-        onContextMenu: info => openRollMenu(r, info)
+        onContextMenu: info => openRollMenu(r, info),
+        scale: scalePref,
+        onLoop: () => syncLoop(r),
+        onQuantize: () => quantizeNow(r),
+        onCommand: name => runCommand(r, name),
+        onAudition: (key, pitch, velocity, fx) => {
+            const tr = data.tracks.find(x => x.key === key);
+            if (tr) auditioner.audition({ key, volume: trackVolume(r.projectId, key) / 100, instrument: trackInstrument(tr), drum: isDrumTrack(tr) }, pitch, velocity, fx);
+        }
     });
     r.roll.setData({
         duration, bpm: data.bpm, firstBeat: data.firstBeat,
@@ -937,15 +964,123 @@ async function mountResult(el, project) {
     });
     r.seek = seek;
     r.showPosition = showPosition;
+    syncDuration(r);
     r.roll.setFollow(pref("follow", "0") === "1");
     syncVelocityUi(r);
 }
 
-/** Yakalama ızgarası saniye cinsinden (kapalıysa 0). */
+/** Parça süresi: sesin süresi, notalar onu aşıyorsa son notanın sonu. */
+function syncDuration(r) {
+    r.data.duration = r.roll.contentEnd;
+    const slider = r.el.querySelector('input[name="midi-seek"]');
+    if (slider) slider.max = r.data.duration.toFixed(2);
+    const total = r.el.querySelector('[data-midi="total"]');
+    if (total) total.textContent = formatDuration(r.data.duration);
+}
+
+/** Yakalama ızgarası saniye cinsinden (kapalıysa 0). Üçleme 2/3, noktalı 3/2 uzunluktadır. */
 function snapSeconds(r) {
     const key = snapPref();
     const beats = SNAP_BEATS[key === "auto" ? autoDivision(r.data.bpm) : key] || 0;
-    return beats ? beats * 60 / (r.data.bpm || 120) : 0;
+    return beats ? beats * GRID_TYPES[gridTypePref()] * 60 / (r.data.bpm || 120) : 0;
+}
+
+/* ---------------- Kuantize, MIDI fonksiyonları, gam, döngü ---------------- */
+
+const GRID_TYPES = { straight: 1, triplet: 2 / 3, dotted: 1.5 };
+const gridTypePref = () => (Object.hasOwn(GRID_TYPES, pref("gridType", "")) ? pref("gridType", "") : "straight");
+const SCALE_ROOTS = Array.from({ length: 12 }, (_, i) => noteName(i).replace(/-?\d+$/, ""));
+const scaleRootPref = () => { const v = Number(pref("scaleRoot", 0)); return v >= 0 && v < 12 ? Math.floor(v) : 0; };
+/** Gam yardımcısı kapalıysa null. */
+const scalePref = () => {
+    const type = pref("scaleType", "off");
+    return Object.hasOwn(ops.SCALES, type) ? { root: scaleRootPref(), type } : null;
+};
+const metronomeFor = r => (pref("metronome", "0") === "1" ? { bpm: r.data.bpm || 120, firstBeat: r.data.firstBeat || 0 } : null);
+const gridOrSixteenth = r => snapSeconds(r) || 60 / (r.data.bpm || 120) / 4;
+
+function quantizeNow(r) {
+    const options = {
+        grid: gridOrSixteenth(r), firstBeat: r.data.firstBeat || 0, duration: r.roll.end,
+        strength: levelPref("qStrength", 100) / 100, swing: levelPref("qSwing", 0) / 100, ends: pref("qEnds", "0") === "1"
+    };
+    r.roll.transform("quantize", notes => ops.quantize(notes, options));
+}
+
+function openQuantizeMenu(r, btn) {
+    const rect = btn.getBoundingClientRect();
+    const percent = (key, def, label) => ({ label: t(label), slider: { value: levelPref(key, def), min: 0, max: 100, format: v => `${v}%`, onInput: v => setPref(key, v) } });
+    const ends = pref("qEnds", "0") === "1";
+    openMenu({
+        x: rect.left, y: rect.bottom + 4, doc: btn.ownerDocument, restoreFocus: btn, title: t("midi.quantize.settings"),
+        items: [
+            percent("qStrength", 100, "midi.quantize.strength"),
+            percent("qSwing", 0, "midi.quantize.swing"),
+            { label: t("midi.quantize.ends"), current: ends, run: () => setPref("qEnds", ends ? "0" : "1") },
+            "-",
+            { label: t("midi.quantize"), icon: ICONS.grid, shortcut: "Q", run: () => { quantizeNow(r); r.roll.focus(); } }
+        ]
+    });
+}
+
+function openFunctionsMenu(r, btn) {
+    const rect = btn.getBoundingClientRect();
+    const duration = r.roll.end;
+    const scale = scalePref();
+    const item = (id, fn, extra = {}) => ({ label: t(`midi.fn.${id}`), run: () => { r.roll.transform(id, fn); r.roll.focus(); }, ...extra });
+    openMenu({
+        x: rect.left, y: rect.bottom + 4, doc: btn.ownerDocument, restoreFocus: btn,
+        title: r.roll.selectionSize ? t("midi.selection.count", { n: r.roll.selectionSize }) : t("midi.fn.allVisible"),
+        items: [
+            item("humanize", notes => ops.humanize(notes, { duration })),
+            item("fixedLength", notes => ops.fixedLength(notes, { length: gridOrSixteenth(r), duration })),
+            item("overlaps", (notes, all) => ops.removeOverlaps(notes, all)),
+            item("short", (notes, all) => ops.removeShort(notes, all, { min: 0.06 })),
+            "-",
+            item("compress", notes => ops.scaleDynamics(notes, 0.7)),
+            item("expand", notes => ops.scaleDynamics(notes, 1.3)),
+            item("crescendo", notes => ops.velocityRamp(notes, 50, 115)),
+            item("decrescendo", notes => ops.velocityRamp(notes, 115, 50)),
+            "-",
+            item("reverse", notes => ops.reverse(notes)),
+            item("double", notes => ops.stretch(notes, 2, { duration })),
+            item("half", notes => ops.stretch(notes, 0.5, { duration })),
+            item("scale", (notes, _all, tr) => { if (!tr.drum) ops.snapToScale(notes, scale); }, { disabled: !scale })
+        ]
+    });
+}
+
+/** Piyano rulosundan gelen klavye komutları. */
+function runCommand(r, name) {
+    if (name === "follow" || name === "metronome") r.el.querySelector(`[data-midi-action="${name}"]`)?.click();
+    else if (name === "loop") toggleLoop(r);
+    else if (name === "seekBack" || name === "seekForward") r.seek(r.position + (name === "seekBack" ? -5 : 5));
+    else if (name === "snap") {
+        const current = snapPref();
+        if (current !== "off") setPref("snapLast", current);
+        const next = current === "off" ? pref("snapLast", "16") : "off";
+        setPref("snap", next);
+        const select = r.el.querySelector('select[name="midi-snap"]');
+        if (select) select.value = snapPref();
+        r.roll.redraw();
+    }
+}
+
+function toggleLoop(r) {
+    const loop = r.roll.loop;
+    if (loop) r.roll.setLoop({ ...loop, on: !loop.on });
+    else if (!r.roll.loopSelection()) {
+        // Seçim yoksa oynatma konumundaki ölçüden başlayan dört ölçü.
+        const bar = 240 / (r.data.bpm || 120), first = r.data.firstBeat || 0;
+        const start = Math.max(0, first + Math.floor((r.position - first) / bar) * bar);
+        r.roll.setLoop({ start, end: Math.min(r.roll.end, start + bar * 4), on: true });
+    }
+    syncLoop(r);
+}
+
+function syncLoop(r) {
+    r.el.querySelector('[data-midi-action="loop"]')?.setAttribute("aria-pressed", String(Boolean(r.roll.loop?.on)));
+    if (r.preview.playing) startPreview();
 }
 
 /** Şiddet kaydırıcısını düzenlenecek notaların (seçim ya da görünen izler) ortalamasına getirir. */
@@ -1027,6 +1162,7 @@ function onNotesEdited(r, { before, label }) {
     });
     for (const k of before.keys()) r.dirty.add(k);
     scheduleSave(r);
+    syncDuration(r);
     updateCounts(r);
     syncVelocityUi(r);
     syncInfoLine(r);
@@ -1057,6 +1193,7 @@ async function applyNotes(projectId, map) {
     const r = res?.projectId === projectId ? res : null;
     if (r) {
         for (const [k, notes] of map) { r.roll.setNotes(k, notes); r.dirty.delete(k); }
+        syncDuration(r);
         updateCounts(r);
         syncVelocityUi(r);
         if (r.preview.playing) startPreview();
@@ -1078,6 +1215,8 @@ function startPreview() {
     const r = res;
     if (!r) return;
     host.onPreviewPlay?.();
+    const loop = r.roll.loop?.on ? r.roll.loop : null;
+    if (loop && (r.position < loop.start - 0.05 || r.position >= loop.end - 0.05)) r.position = loop.start;
     const originals = r.originalWanted
         ? [...r.originals].filter(([, o]) => o.buffer).map(([key, o]) => ({ key, buffer: o.buffer, at: o.at, enabled: r.origPicked.has(key) }))
         : [];
@@ -1088,7 +1227,10 @@ function startPreview() {
         originalLevel: levelPref("origLevel", 55) / 100,
         // MIDI seviyesi yalnızca orijinalle karışım içindir; kaydırıcı gizliyken MIDI tam sesle çalar.
         midiLevel: r.originalWanted ? levelPref("midiLevel", 100) / 100 : 1,
-        duration: r.data.duration
+        // Konum içeriğin ötesindeyse hemen durmasın.
+        duration: r.position < r.data.duration - 0.05 ? r.data.duration : r.roll.end,
+        loop: loop && { start: loop.start, end: loop.end },
+        metronome: metronomeFor(r)
     });
     setPlayingUi(true);
     r.win.cancelAnimationFrame(r.raf);
@@ -1126,6 +1268,7 @@ function closeResult() {
     flushSave(r);
     r.win.cancelAnimationFrame(r.raf);
     r.preview.close();
+    r.auditioner.close();
     r.roll?.destroy();
     res = null;
 }
@@ -1388,6 +1531,11 @@ function openNoteFx(r, info) {
     });
     el.addEventListener("keydown", e => {
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeNoteFx(); }
+        else if (e.key === " " && e.target.type === "range") {
+            e.preventDefault(); e.stopPropagation();
+            audition.stop(); setListening(false);
+            togglePreview();
+        }
         else e.stopPropagation();   // ok tuşları kaydırıcıda kalsın, düzenleyici kısayollarına gitmesin
     });
     const onDown = e => { if (!el.contains(e.target)) closeNoteFx(); };
@@ -1408,9 +1556,10 @@ function openRollMenu(r, info) {
         run: () => { roll.setTool(id); updateToolUi(r, roll.tool); roll.focus(); }
     });
     openMenu({
-        x: info.clientX, y: info.clientY, doc: canvas.ownerDocument, restoreFocus: canvas,
+        x: info.clientX, y: info.clientY, doc: canvas.ownerDocument, restoreFocus: canvas, onSpace: togglePreview,
         items: [
-            tool("select", ICONS.cursor, "V"), tool("draw", ICONS.pencil, "D"), tool("erase", ICONS.eraser, "E"), tool("zoom", ICONS.zoomRect, "Z"),
+            tool("select", ICONS.cursor, "V"), tool("draw", ICONS.pencil, "D"), tool("erase", ICONS.eraser, "E"),
+            tool("split", ICONS.scissors, "S"), tool("glue", ICONS.glue, "G"), tool("zoom", ICONS.zoomRect, "Z"),
             "-",
             { label: t("midi.copy"), icon: ICONS.copy, shortcut: "Ctrl+C", disabled: !sel, run: () => { roll.copy(); after(); } },
             { label: t("midi.menu.cut"), shortcut: "Ctrl+X", disabled: !sel, run: () => { roll.cut(); after(); } },
@@ -1450,7 +1599,8 @@ function openTrackMenu(r, row, e) {
     const rect = row.getBoundingClientRect();
     openMenu({
         x: e.clientX || rect.left, y: e.clientY || rect.bottom, stem: key, title: trackLabel(tr),
-        doc: row.ownerDocument, restoreFocus: row.querySelector('input[name="midi-track"]'),
+        // Fareyle açıldıysa odak nota paneline döner: onay kutusunda kalırsa boşluk şarkıyı oynatmaz.
+        doc: row.ownerDocument, restoreFocus: e.button === 2 ? r.roll : row.querySelector('input[name="midi-track"]'), onSpace: togglePreview,
         items: [
             { label: t("midi.track.volume"), slider: { value: volume, min: 0, max: 150, format: v => `${v}%`, onInput: setVolume } },
             { label: t("midi.track.volumeReset"), icon: ICONS.reset, run: () => setVolume(100) },
@@ -1510,7 +1660,16 @@ export function handleClick(e) {
     else if (action === "fullscreen") setFullscreen(!fullscreen);
     else if (action === "tool" && res) { res.roll.setTool(btn.dataset.tool); updateToolUi(res, res.roll.tool); }
     else if (action === "transpose" && res) res.roll.transpose(Number(btn.dataset.semi));
-    else if (action === "quantize" && res) res.roll.quantize(snapSeconds(res) || 60 / (res.data.bpm || 120) / 4);
+    else if (action === "quantize" && res) quantizeNow(res);
+    else if (action === "quantize-settings" && res) openQuantizeMenu(res, btn);
+    else if (action === "functions" && res) openFunctionsMenu(res, btn);
+    else if (action === "loop" && res) toggleLoop(res);
+    else if (action === "metronome" && res) {
+        const on = btn.getAttribute("aria-pressed") !== "true";
+        btn.setAttribute("aria-pressed", String(on));
+        setPref("metronome", on ? "1" : "0");
+        if (res.preview.playing) startPreview();
+    }
     else if (action === "follow" && res) {
         const on = btn.getAttribute("aria-pressed") !== "true";
         btn.setAttribute("aria-pressed", String(on));
@@ -1568,6 +1727,13 @@ export async function handleChange(e) {
     } else if (name === "midi-snap" && res) {
         if (SNAP_KEYS.includes(e.target.value)) setPref("snap", e.target.value);
         res.roll.redraw();
+    } else if (name === "midi-grid-type" && res) {
+        if (Object.hasOwn(GRID_TYPES, e.target.value)) setPref("gridType", e.target.value);
+        res.roll.redraw();
+    } else if ((name === "midi-scale-type" || name === "midi-scale-root") && res) {
+        setPref(name === "midi-scale-type" ? "scaleType" : "scaleRoot", e.target.value);
+        res.el.querySelector('select[name="midi-scale-root"]').disabled = !scalePref();
+        res.roll.redraw();
     } else if (name === "midi-seek" && res) {
         res.scrubbing = false;
         res.seek(Number(e.target.value));
@@ -1609,6 +1775,8 @@ async function applyBpm(projectId, bpm) {
         if (input) input.value = String(res.data.bpm);
         const auto = res.el.querySelector('select[name="midi-snap"] option[value="auto"]');
         if (auto) auto.textContent = autoLabel(res.data.bpm);
+        res.showPosition(res.position);
+        if (res.preview.playing) startPreview();
     }
     host.onProjectUpdated(updated);
 }

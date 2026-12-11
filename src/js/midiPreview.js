@@ -187,25 +187,92 @@ export function createPreview({ onEnded } = {}) {
         }
     }
 
-    function schedule() {
-        if (!run) return;
-        const now = ctx.currentTime;
-        const until = now + LOOKAHEAD;
+    // İlk çalınacak nota: oynatma konumunda hâlâ süren ilk nota (duraklatıp devam edince
+    // uzun nota susmasın). Notalar başlangıca göre sıralı; bitmiş olanlar schedule'da atlanır.
+    const firstIndex = (notes, offset) => {
+        let i = 0;
+        while (i < notes.length && notes[i][1] < offset - 30) i++;
+        return i;
+    };
+
+    /** Döngü sonunun bağlam zamanı (döngü yoksa ya da konum sonrasındaysa sonsuz). */
+    const loopEndAt = () => (run.loop && run.offset < run.loop.end ? run.startAt + (run.loop.end - run.offset) : Infinity);
+
+    function startOriginals(at, offset) {
+        for (const o of run.originals) {
+            const from = offset - o.at;
+            if (!o.buffer || from >= o.buffer.duration) continue;
+            const src = ctx.createBufferSource();
+            const gain = ctx.createGain();
+            src.buffer = o.buffer;
+            gain.gain.value = o.enabled ? 1 : 0;
+            src.connect(gain).connect(run.origBus);
+            src.start(at + Math.max(0, -from), Math.max(0, from));
+            const end = loopEndAt();
+            if (end < Infinity) src.stop(end);
+            run.origins.push({ key: o.key, src, gain });
+        }
+    }
+
+    /** Metronom tıkı: ölçü başı daha tiz ve güçlü. */
+    function click(at, accent) {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.frequency.value = accent ? 1760 : 1175;
+        g.gain.setValueAtTime(accent ? 0.35 : 0.2, at);
+        g.gain.setTargetAtTime(0, at + 0.004, 0.012);
+        osc.connect(g).connect(run.clickBus);
+        osc.start(at);
+        osc.stop(at + 0.08);
+    }
+
+    /** Şu anki döngü turunda "until" bağlam zamanına kadar olan nota ve tıkları kurar. */
+    function scheduleSegment(now, until) {
+        const end = loopEndAt();
         for (const tr of run.tracks) {
             const notes = tr.notes;
             while (tr.i < notes.length) {
                 const n = notes[tr.i];
                 const t0 = run.startAt + (n[1] - run.offset);
-                if (t0 > until) break;
+                if (t0 > until || t0 >= end - 1e-4) break;
                 tr.i++;
-                const t1 = run.startAt + (n[2] - run.offset);
+                const t1 = Math.min(end, run.startAt + (n[2] - run.offset));
                 // Geç kalan ya da oynatma konumundan önce başlamış nota: hâlâ sürüyorsa kalan kısmı çalınır.
                 const at = Math.max(t0, now, run.startAt);
                 if (t1 - at < 0.05 && !(tr.drum && at - t0 < 0.03)) continue;
                 voice(tr, n, at, t1);
             }
         }
-        if (run.duration && now - run.startAt + run.offset >= run.duration) {
+        const m = run.metronome;
+        if (!m) return;
+        const beat = 60 / m.bpm;
+        for (;; run.beat++) {
+            const t0 = run.startAt + (m.firstBeat + run.beat * beat - run.offset);
+            if (t0 > until || t0 >= end - 1e-4) break;
+            if (t0 >= now - 0.01) click(Math.max(t0, now), ((run.beat % 4) + 4) % 4 === 0);
+        }
+    }
+
+    const firstBeatIndex = (m, offset) => (m ? Math.ceil((offset - m.firstBeat) / (60 / m.bpm) - 1e-6) : 0);
+
+    function schedule() {
+        if (!run) return;
+        const now = ctx.currentTime;
+        const until = now + LOOKAHEAD;
+        scheduleSegment(now, until);
+        // Döngü: sonu pencereye girince sıradaki tur boşluksuz, aynı bağlam zamanından başlatılır.
+        while (loopEndAt() <= until) {
+            const at = loopEndAt();
+            run.startAt = at;
+            run.offset = run.loop.start;
+            run.segments.push({ startAt: at, offset: run.offset });
+            if (run.segments.length > 8) run.segments.shift();
+            for (const tr of run.tracks) tr.i = firstIndex(tr.notes, run.offset);
+            run.beat = firstBeatIndex(run.metronome, run.offset);
+            if (run.origins.length > 32) run.origins.splice(0, run.origins.length - 16);
+            startOriginals(at, run.offset);
+            scheduleSegment(now, until);
+        }
+        if (!run.loop && run.duration && now - run.startAt + run.offset >= run.duration) {
             stop();
             onEnded?.();
         }
@@ -285,9 +352,10 @@ export function createPreview({ onEnded } = {}) {
     /**
      * tracks: [{ key, notes (başlangıca göre sıralı), enabled, volume: 0–1.5, instrument: "auto" | INSTRUMENTS anahtarı }], offset: sn,
      * originals: [{ key, buffer: AudioBuffer, at: MIDI zaman çizelgesinde başladığı sn, enabled }],
-     * originalLevel / midiLevel: 0–1, duration: sn
+     * originalLevel / midiLevel: 0–1, duration: sn, loop: { start, end } | null,
+     * metronome: { bpm, firstBeat } | null
      */
-    function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration }) {
+    function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration, loop = null, metronome = null }) {
         stop();
         ensure();
         if (ctx.state === "suspended") ctx.resume();
@@ -304,43 +372,45 @@ export function createPreview({ onEnded } = {}) {
         origBus.gain.value = originalLevel;
         origBus.connect(bus);
         const startAt = ctx.currentTime + 0.06;
-        const runTracks = tracks.map(t => {
-            const gain = ctx.createGain();
-            const volume = t.volume ?? 1;
-            gain.gain.value = t.enabled ? volume : 0;
-            let input = gain;
-            const inst = INSTRUMENTS[t.instrument] || null;
-            const timbre = TIMBRE[t.key] || TIMBRE.default;
-            if (timbre.cutoff && !inst) {
-                const f = ctx.createBiquadFilter();
-                f.type = "lowpass";
-                f.frequency.value = timbre.cutoff;
-                f.connect(gain);
-                input = f;
-            }
-            gain.connect(midiBus);
-            // İlk çalınacak nota: oynatma konumunda hâlâ süren ilk nota (duraklatıp devam edince
-            // uzun nota susmasın). Notalar başlangıca göre sıralı; bitmiş olanlar schedule'da atlanır.
-            let i = 0;
-            while (i < t.notes.length && t.notes[i][1] < offset - 30) i++;
-            const drum = Boolean(t.drum) || t.instrument === "drums";
-            return { key: t.key, enabled: t.enabled, volume, notes: t.notes, i, gain, input, inst, drum, kit: DRUM_KITS[t.instrument] || DRUM_KITS.standard };
-        });
-        const origins = [];
-        for (const o of originals) {
-            const from = offset - o.at;
-            if (!o.buffer || from >= o.buffer.duration) continue;
-            const src = ctx.createBufferSource();
-            const gain = ctx.createGain();
-            src.buffer = o.buffer;
-            gain.gain.value = o.enabled ? 1 : 0;
-            src.connect(gain).connect(origBus);
-            src.start(startAt + Math.max(0, -from), Math.max(0, from));
-            origins.push({ key: o.key, src, gain });
-        }
-        run = { bus, comp, midiBus, origBus, startAt, offset, tracks: runTracks, origins, duration, timer: 0 };
+        const runTracks = tracks.map(t => ({ ...channel(t, midiBus), i: firstIndex(t.notes, offset) }));
+        run = {
+            bus, comp, midiBus, origBus, clickBus: bus, startAt, offset, segments: [{ startAt, offset }], tracks: runTracks,
+            originals: originals.map(o => ({ ...o })), origins: [], duration, loop, metronome, beat: firstBeatIndex(metronome, offset), timer: 0
+        };
+        startOriginals(startAt, offset);
         schedule();
         run.timer = setInterval(schedule, TICK_MS);
+    }
+
+    /** Bir izin ses kanalı: ses düzeyi, (otomatik tınıda) süzgeç, enstrüman ya da davul kiti. */
+    function channel(t, destination) {
+        const gain = ctx.createGain();
+        const volume = t.volume ?? 1;
+        gain.gain.value = t.enabled === false ? 0 : volume;
+        let input = gain;
+        const inst = INSTRUMENTS[t.instrument] || null;
+        const timbre = TIMBRE[t.key] || TIMBRE.default;
+        if (timbre.cutoff && !inst) {
+            const f = ctx.createBiquadFilter();
+            f.type = "lowpass";
+            f.frequency.value = timbre.cutoff;
+            f.connect(gain);
+            input = f;
+        }
+        gain.connect(destination);
+        const drum = Boolean(t.drum) || t.instrument === "drums";
+        return { key: t.key, enabled: t.enabled !== false, volume, notes: t.notes, gain, input, inst, drum, kit: DRUM_KITS[t.instrument] || DRUM_KITS.standard };
+    }
+
+    /** Tek bir notayı hemen çalar (klavyeye ya da notaya tıklayınca). */
+    function audition(track, pitch, velocity = 100, fx) {
+        ensure();
+        if (ctx.state === "suspended") ctx.resume();
+        const tr = channel({ ...track, enabled: true, notes: [] }, ctx.destination);
+        const t0 = ctx.currentTime + 0.01;
+        const len = fx?.vib ? 0.9 : 0.4;   // vibrato kısa notada duyulmuyor
+        voice(tr, [pitch, 0, len, velocity, fx], t0, t0 + len);
+        setTimeout(() => tr.gain.disconnect(), 2500);
     }
 
     function stop() {
@@ -355,10 +425,16 @@ export function createPreview({ onEnded } = {}) {
     }
 
     return {
-        play, stop,
+        play, stop, audition,
         get playing() { return Boolean(run); },
         // Çıkış gecikmesi düşülür: oynatma çizgisi duyulan sesle aynı yerde kalsın.
-        time: () => (run ? Math.max(run.offset, run.offset + ctx.currentTime - run.startAt - (ctx.outputLatency || ctx.baseLatency || 0)) : null),
+        time() {
+            if (!run) return null;
+            const heard = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0);
+            // Döngüde sıradaki tur önceden kurulur; duyulan tur, başlangıcı geçilmiş son turdur.
+            const s = run.segments.findLast(x => x.startAt <= heard) || run.segments[0];
+            return s.offset + Math.max(0, heard - s.startAt);
+        },
         setTrackEnabled(key, on) {
             const tr = run?.tracks.find(t => t.key === key);
             if (!tr) return;
@@ -378,8 +454,9 @@ export function createPreview({ onEnded } = {}) {
             run?.midiBus.gain.setTargetAtTime(level, ctx.currentTime, 0.02);
         },
         setOriginalEnabled(key, on) {
-            const o = run?.origins.find(x => x.key === key);
-            if (o) o.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.01);
+            if (!run) return;
+            for (const o of run.originals) if (o.key === key) o.enabled = on;
+            for (const o of run.origins) if (o.key === key) o.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.01);
         },
         /** Orijinal sesi bu bağlamın hızında çözer (önizlemede üst üste çalmak için). */
         async decode(arrayBuffer) { return ensure().decodeAudioData(arrayBuffer); },
