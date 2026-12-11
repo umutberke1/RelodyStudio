@@ -310,13 +310,20 @@ body.midi-window { display: flex; flex-direction: column; }
 .midi-window-main .panel { margin-bottom: 0; }
 /* ---------- MIDI: tam ekran düzenleyici ---------- */
 body.has-midi-fullscreen { overflow: hidden; }
-#midi-section.is-fullscreen {
-    position: fixed; inset: 0; z-index: 25; margin: 0; border: 0; border-radius: 0;
-    display: flex; flex-direction: column; gap: var(--sp-3);
-    padding: var(--sp-4) var(--gutter); overflow: auto; background: var(--surface-1); box-shadow: none;
+/* Açılış animasyonunun bıraktığı transform sabit konumlu paneli bölümün içine hapseder. */
+body.has-midi-fullscreen #midi-section { transform: none !important; animation: none !important; }
+.roll-wrap.is-fullscreen {
+    position: fixed; inset: 0; z-index: 25; border: 0; border-radius: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
 }
-#midi-section.is-fullscreen > * { flex: none; margin-top: 0; margin-bottom: 0; }
-#midi-section.is-fullscreen > .roll-wrap { flex: 1 1 auto; min-height: 320px; grid-template-rows: minmax(0, 1fr) auto; }
-#midi-section.is-fullscreen .roll { height: 100%; min-height: 0; }
-#midi-section.is-fullscreen > .field-hint { display: none; }
+.roll-wrap.is-fullscreen .roll { height: 100%; min-height: 0; }
+.roll-fs-bar { display: none; }
+.roll-wrap.is-fullscreen .roll-fs-bar {
+    position: absolute; top: 6px; right: 14px; z-index: 2;
+    display: flex; align-items: center; gap: var(--sp-3);
+}
+.roll-fs-hint { font-size: var(--fs-xs); color: var(--text-3); }
+.ctx-noicon { width: 17px; flex: none; }
+.ctx-kbd { margin-left: auto; padding-left: var(--sp-4); font: var(--fs-xs) var(--font-mono); color: var(--text-3); }
+.ctx-item.is-current svg { color: var(--accent-text); }
 .midi-window .roll { height: max(320px, calc(100vh - 470px)); }

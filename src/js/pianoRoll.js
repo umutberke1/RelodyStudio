@@ -688,7 +688,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 const r = rect;
                 rect = null;
                 if (!r) {
-                    if (rightBtn) { request(); return; }
+                    if (rightBtn) { request(); openContextMenu(ev, x0, y0); return; }
                     if (kind === "select" && !additive) clearSelection();
                     hooks.onSeek?.(secAt(local(ev)[0]));
                     request();
@@ -854,9 +854,10 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         if (e.button === 1) { startPan(e); return; }
         if (e.button !== 0 && e.button !== 2) return;
         const [x0, y0] = local(e);
-        // Sağ tuş: sürükleyerek yakınlaştırma penceresi (Shift basılıysa uzaklaştırma).
+        // Sağ tuş: tıklama araç menüsünü açar, sürükleme yakınlaştırma penceresi çizer (Shift: uzaklaştırma).
         if (e.button === 2) {
-            if (y0 >= RULER_H && x0 >= KEYS_W) startRect(e, "zoom", x0, y0, true);
+            if (y0 >= RULER_H && x0 >= KEYS_W && !inVelLane(y0)) startRect(e, "zoom", x0, y0, true);
+            else openContextMenu(e, x0, y0);
             return;
         }
         if (inVelLane(y0)) { if (x0 >= KEYS_W) startVelocityDraw(e, x0, y0); return; }
@@ -918,6 +919,10 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         else if (e.ctrlKey && k.toLowerCase() === "d") duplicate();
         else if (e.ctrlKey && k.toLowerCase() === "l") legato();
         else if (k === "Escape" && selection.size) clearSelection();
+        else if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) {
+            const r = canvas.getBoundingClientRect();
+            hooks.onContextMenu?.({ clientX: r.left + KEYS_W + 24, clientY: r.top + RULER_H + 24, sec: secAt(KEYS_W + 24), onNote: false, keyboard: true });
+        }
         else if (k === "+" || k === "=") zoom(1.5);
         else if (k === "-") zoom(1 / 1.5);
         else if (k === "0") fit();
@@ -931,6 +936,18 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         e.preventDefault();
         e.stopPropagation();
     });
+
+    /** Sağ tık menüsü: seçili olmayan notaya tıklandıysa önce o seçilir; menüyü midi.js çizer. */
+    function openContextMenu(ev, x, y) {
+        const hit = hitTest(x, y);
+        if (hit && !selection.has(hit.note)) {
+            selection.clear();
+            selection.set(hit.note, hit.track);
+            selectionChanged();
+            request();
+        }
+        hooks.onContextMenu?.({ clientX: ev.clientX, clientY: ev.clientY, sec: secAt(x), onNote: Boolean(hit) });
+    }
 
     function setTool(next) {
         tool = TOOLS.includes(next) ? next : "select";
@@ -986,7 +1003,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
         zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, quantize, removeSelected, selectAll, clearSelection,
-        copy: copySelection, cut, paste: () => pasteAt(playhead), duplicate, legato, selectionInfo, editSelection,
+        copy: copySelection, cut, paste: () => pasteAt(playhead), pasteAt: sec => pasteAt(sec ?? playhead), duplicate, legato, selectionInfo, editSelection,
         get hasClipboard() { return Boolean(clipboard?.length); },
         setVelocityLane(on) { velLane = Boolean(on); request(); },
         get velocityLane() { return velLane; },

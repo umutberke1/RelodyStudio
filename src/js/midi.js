@@ -2,11 +2,11 @@
 // (araçlar, velocity şeridi, bilgi satırı), önizleme, .mid dışa aktarma. Düzenleyici ayrı bir pencereye
 // alınabilir (ikinci monitör); o pencerenin belgesini bu modül doldurur ve yönetir.
 import { t, formatDuration, formatClock } from "./i18n.js";
-import { $, escapeHtml, ICONS, toast } from "./ui.js";
+import { $, escapeHtml, ICONS, toast, openMenu } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { formatPrecise, parseTime } from "./timecode.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
-import { createPreview, INSTRUMENT_KEYS } from "./midiPreview.js";
+import { createPreview, INSTRUMENT_KEYS, DRUM_KIT_KEYS } from "./midiPreview.js";
 import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
 import * as history from "./history.js";
 
@@ -36,10 +36,11 @@ export function init(h) {
 let fullscreen = false;
 let fullscreenScroll = null;   // { el, top }: çıkınca sayfa aynı yere dönsün
 
-/** Düzenleyiciyi pencereyi kaplayacak şekilde büyütür ve pencereyi tam ekrana alır (Esc ile çıkılır). */
+/** Nota panelini (piyano rulosu) ekranı kaplayacak şekilde büyütür ve pencereyi tam ekrana alır (Esc ile çıkılır). */
 function setFullscreen(on) {
     const s = section();
-    if (!s) { fullscreen = false; return; }
+    const wrap = s?.querySelector(".roll-wrap");
+    if (!wrap) { fullscreen = false; return; }
     const d = s.ownerDocument;
     const scroller = s.parentElement?.closest("#main, #midi-window-main");
     if (on && scroller) fullscreenScroll = { el: scroller, top: scroller.scrollTop };
@@ -49,9 +50,9 @@ function setFullscreen(on) {
         if (st && !fullscreen) d.defaultView.requestAnimationFrame(() => { st.el.scrollTop = st.top; });
     };
     fullscreen = on;
-    s.classList.toggle("is-fullscreen", on);
+    wrap.classList.toggle("is-fullscreen", on);
     d.body.classList.toggle("has-midi-fullscreen", on);
-    const btn = s.querySelector('[data-midi-action="fullscreen"]');
+    const btn = s.querySelector('.panel-actions [data-midi-action="fullscreen"]');
     if (btn) btn.outerHTML = fullscreenButton();
     if (on && !d.fullscreenElement) d.documentElement.requestFullscreen?.().catch(() => { /* pencere içinde büyütülmüş kalır */ });
     else if (!on && d.fullscreenElement) d.exitFullscreen().then(restore, restore);
@@ -661,7 +662,7 @@ function originalPicks(project) {
 }
 
 const isDrumTrack = tr => tr.drum === true || tr.key === "drums";
-const trackInstrument = tr => (isDrumTrack(tr) ? "drums"
+const trackInstrument = tr => (isDrumTrack(tr) ? (DRUM_KIT_KEYS.includes(tr.instrument) ? tr.instrument : "standard")
     : INSTRUMENT_KEYS.includes(tr.instrument) ? tr.instrument
     : INSTRUMENT_KEYS.includes(pref("instrument", "")) ? pref("instrument", "") : "auto");
 
@@ -669,6 +670,9 @@ const trackInstrument = tr => (isDrumTrack(tr) ? "drums"
 const DRUM_NAMES = { 35: "Kick 2", 36: "Kick", 37: "Side stick", 38: "Snare", 39: "Clap", 40: "Snare 2", 41: "Low tom", 42: "Hi-hat",
     43: "Low tom 2", 44: "Pedal hi-hat", 45: "Mid tom", 46: "Open hi-hat", 47: "Mid tom 2", 48: "High tom", 49: "Crash", 50: "High tom 2",
     51: "Ride", 52: "China", 53: "Ride bell", 55: "Splash", 57: "Crash 2", 59: "Ride 2" };
+/** Davul izinde kit adı, diğerlerinde enstrüman adı. */
+const instrumentLabel = (tr, k) => t(isDrumTrack(tr) ? `midi.kit.${k}` : `midi.instrument.${k}`);
+const instrumentKeys = tr => (isDrumTrack(tr) ? DRUM_KIT_KEYS : INSTRUMENT_KEYS);
 const pitchLabel = (tr, p) => (isDrumTrack(tr) && DRUM_NAMES[p] ? `${DRUM_NAMES[p]} (${noteName(p)})` : noteName(p));
 
 const NOTE_RE = /^([A-Ga-g])([#♯b♭]?)(-?\d)$/;
@@ -692,9 +696,9 @@ function resultView(project, data) {
                 <input type="checkbox" name="midi-track" value="${tr.key}" checked>
                 <span class="stem-chip" data-stem="${tr.key}"><i></i>${escapeHtml(sourceLabel(tr.key))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
             </label>
-            <button class="inst-btn" type="button" data-midi-action="inst-menu" data-key="${tr.key}" aria-haspopup="menu" aria-expanded="false"${isDrumTrack(tr) ? " disabled" : ""}
+            <button class="inst-btn" type="button" data-midi-action="inst-menu" data-key="${tr.key}" aria-haspopup="menu" aria-expanded="false"
                 aria-label="${escapeHtml(t("midi.instrument.for", { track: sourceLabel(tr.key) }))}" title="${escapeHtml(t(isDrumTrack(tr) ? "midi.instrument.drumsHint" : "midi.instrument"))}">
-                <span data-inst-label="${tr.key}">${escapeHtml(t(`midi.instrument.${trackInstrument(tr)}`))}</span>
+                <span data-inst-label="${tr.key}">${escapeHtml(instrumentLabel(tr, trackInstrument(tr)))}</span>
                 <svg class="inst-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
             </button>
         </div>`).join("");
@@ -801,7 +805,11 @@ function resultView(project, data) {
                         <input type="text" spellcheck="false" autocomplete="off" data-info="${f}" disabled title="${escapeHtml(t("midi.info.hint"))}"></label>`).join("")}
             </div>
         </div>
-        <div class="roll-wrap">
+        <div class="roll-wrap${fullscreen ? " is-fullscreen" : ""}">
+            <div class="roll-fs-bar">
+                <span class="roll-fs-hint">${escapeHtml(t("midi.fullscreen.hint"))}</span>
+                <button class="btn btn-small" type="button" data-midi-action="fullscreen">${ICONS.collapse}<span>${escapeHtml(t("midi.fullscreen.exit"))}</span></button>
+            </div>
             <canvas class="roll" tabindex="0" role="img" aria-label="${escapeHtml(t("midi.roll.label", { n: total }))}"></canvas>
             ${total ? "" : `<div class="roll-empty">${escapeHtml(t("midi.empty"))}</div>`}
             <div class="roll-scroll"><div></div></div>
@@ -868,7 +876,8 @@ async function mountResult(el, project) {
         onVelocityPreview: v => { readout.textContent = `vel ${v}`; },
         onEdit: e => onNotesEdited(r, e),
         onSelection: n => updateSelectionUi(r, n),
-        onTool: tool => updateToolUi(r, tool)
+        onTool: tool => updateToolUi(r, tool),
+        onContextMenu: info => openRollMenu(r, info)
     });
     r.roll.setData({
         duration, bpm: data.bpm, firstBeat: data.firstBeat,
@@ -1020,7 +1029,7 @@ function startPreview() {
         ? [...r.originals].filter(([, o]) => o.buffer).map(([key, o]) => ({ key, buffer: o.buffer, at: o.at, enabled: r.origPicked.has(key) }))
         : [];
     r.preview.play({
-        tracks: r.data.tracks.map(tr => ({ key: tr.key, notes: tr.notes, enabled: r.enabled.has(tr.key), instrument: trackInstrument(tr) })),
+        tracks: r.data.tracks.map(tr => ({ key: tr.key, notes: tr.notes, enabled: r.enabled.has(tr.key), instrument: trackInstrument(tr), drum: isDrumTrack(tr) })),
         offset: r.position,
         originals,
         originalLevel: levelPref("origLevel", 55) / 100,
@@ -1174,7 +1183,7 @@ function openInstMenu(btn) {
     const el = d.createElement("div");
     el.className = "ctx-menu inst-menu";
     el.setAttribute("role", "menu");
-    el.innerHTML = INSTRUMENT_KEYS.map(k => `<button type="button" role="menuitemradio" aria-checked="${k === cur}" data-inst="${k}"><span class="inst-check" aria-hidden="true">✓</span>${escapeHtml(t(`midi.instrument.${k}`))}</button>`).join("");
+    el.innerHTML = instrumentKeys(tr).map(k => `<button type="button" role="menuitemradio" aria-checked="${k === cur}" data-inst="${k}"><span class="inst-check" aria-hidden="true">✓</span>${escapeHtml(instrumentLabel(tr, k))}</button>`).join("");
     d.body.appendChild(el);
     const rect = btn.getBoundingClientRect(), mw = el.offsetWidth, h = el.offsetHeight;
     el.style.left = `${Math.max(8, Math.min(rect.left, w.innerWidth - mw - 8))}px`;
@@ -1201,13 +1210,41 @@ function openInstMenu(btn) {
     (items.find(b => b.dataset.inst === cur) || items[0]).focus();
 }
 
+/** Nota paneline sağ tık: araçlar, düzenleme ve görünüm komutlarına hızlı erişim. */
+function openRollMenu(r, info) {
+    const roll = r.roll, canvas = r.el.querySelector("canvas.roll");
+    const sel = roll.selectionSize > 0;
+    const after = () => { updateSelectionUi(r, roll.selectionSize); roll.focus(); };
+    const tool = (id, icon, key) => ({
+        label: t(`midi.tool.${id}Short`), icon, shortcut: key, current: roll.tool === id,
+        run: () => { roll.setTool(id); updateToolUi(r, roll.tool); roll.focus(); }
+    });
+    openMenu({
+        x: info.clientX, y: info.clientY, doc: canvas.ownerDocument, restoreFocus: canvas,
+        items: [
+            tool("select", ICONS.cursor, "V"), tool("draw", ICONS.pencil, "D"), tool("erase", ICONS.eraser, "E"), tool("zoom", ICONS.zoomRect, "Z"),
+            "-",
+            { label: t("midi.copy"), icon: ICONS.copy, shortcut: "Ctrl+C", disabled: !sel, run: () => { roll.copy(); after(); } },
+            { label: t("midi.menu.cut"), shortcut: "Ctrl+X", disabled: !sel, run: () => { roll.cut(); after(); } },
+            { label: t(info.keyboard ? "midi.paste" : "midi.menu.paste"), icon: ICONS.paste, shortcut: "Ctrl+V", disabled: !roll.hasClipboard, run: () => { roll.pasteAt(info.keyboard ? undefined : info.sec); after(); } },
+            { label: t("midi.duplicate"), shortcut: "Ctrl+D", disabled: !sel, run: () => { roll.duplicate(); after(); } },
+            { label: t("midi.legato"), icon: ICONS.legato, shortcut: "Ctrl+L", run: () => { roll.legato(); after(); } },
+            { label: t("midi.menu.selectAll"), shortcut: "Ctrl+A", run: () => { roll.selectAll(); after(); } },
+            { label: t("midi.delete"), icon: ICONS.trash, shortcut: "Del", danger: true, disabled: !sel, run: () => { roll.removeSelected(); after(); } },
+            "-",
+            { label: t("midi.menu.fit"), icon: ICONS.fit, shortcut: "0", run: () => { roll.fit(); roll.focus(); } },
+            { label: t(fullscreen ? "midi.fullscreen.exit" : "midi.fullscreen"), icon: fullscreen ? ICONS.collapse : ICONS.expand, shortcut: "F", run: () => setFullscreen(!fullscreen) }
+        ]
+    });
+}
+
 async function setInstrument(key, value) {
     const r = res, project = currentProject();
     const tr = r?.data.tracks.find(x => x.key === key);
-    if (!tr || !project || !INSTRUMENT_KEYS.includes(value)) return;
+    if (!tr || !project || !instrumentKeys(tr).includes(value)) return;
     tr.instrument = value;
     const label = r.el.querySelector(`[data-inst-label="${key}"]`);
-    if (label) label.textContent = t(`midi.instrument.${value}`);
+    if (label) label.textContent = instrumentLabel(tr, value);
     if (r.preview.playing) startPreview();
     try { host.onProjectUpdated(await api.midi.update(project.id, { tracks: { [key]: { instrument: value } } })); }
     catch (err) { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); }

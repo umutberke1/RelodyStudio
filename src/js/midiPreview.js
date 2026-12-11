@@ -26,17 +26,57 @@ export const INSTRUMENTS = {
 };
 export const INSTRUMENT_KEYS = ["auto", ...Object.keys(INSTRUMENTS)];
 
-// Davul kiti (General MIDI perdeleri): kick ve tom perde düşen sinüs, snare gürültü + gövde,
-// hi-hat ve ziller tiz geçiren gürültü. { kind, decay sn, f0 Hz (ton), cutoff Hz (gürültü) }
+// Davul kitleri (General MIDI perdeleri). kick/tom: perdesi düşen sinüs (f0 Hz, sweep başlangıç çarpanı,
+// sweepT sn, click tokmak tıkı); snare: süzülmüş gürültü + üçgen gövde; hi-hat ve ziller süzülmüş gürültü.
+// decay sn, cut Hz (süzgeç), filter highpass|bandpass, attack sn (fırça gibi yumuşak giriş).
+export const DRUM_KITS = {
+    standard: {
+        kick: { f0: 55, sweep: 2.6, sweepT: 0.08, decay: 0.32 },
+        snare: { cut: 1200, decay: 0.18, body: 220, bodyEnd: 170, bodyLevel: 0.7, noise: 0.9 },
+        tom: { scale: 1, decay: 0.35 },
+        hat: { cut: 7500, decay: 0.05, level: 0.5 }, open: { cut: 7000, decay: 0.32, level: 0.45 },
+        ride: { cut: 6000, decay: 0.6, level: 0.3 }, crash: { cut: 4500, decay: 1.3, level: 0.45 }
+    },
+    rock: {
+        kick: { f0: 58, sweep: 3, sweepT: 0.05, decay: 0.45, click: 0.35, level: 1 },
+        snare: { cut: 900, decay: 0.3, body: 190, bodyEnd: 150, bodyLevel: 0.85, noise: 1 },
+        tom: { scale: 0.85, decay: 0.55 },
+        hat: { cut: 6500, decay: 0.07, level: 0.55 }, open: { cut: 6000, decay: 0.45, level: 0.5 },
+        ride: { cut: 5000, decay: 0.9, level: 0.35 }, crash: { cut: 3500, decay: 1.9, level: 0.55 }
+    },
+    electronic: {
+        kick: { f0: 50, sweep: 4, sweepT: 0.035, decay: 0.45, click: 0.5, level: 1 },
+        snare: { cut: 2200, decay: 0.16, body: 200, bodyEnd: 185, bodyLevel: 0.5, noise: 1.1 },
+        tom: { scale: 1.1, decay: 0.3 },
+        hat: { cut: 9000, decay: 0.04, level: 0.55 }, open: { cut: 8500, decay: 0.25, level: 0.5 },
+        ride: { cut: 7500, decay: 0.5, level: 0.3 }, crash: { cut: 5500, decay: 1.1, level: 0.45 }
+    },
+    analog: {
+        kick: { f0: 46, sweep: 2, sweepT: 0.12, decay: 0.9, level: 1 },
+        snare: { cut: 1800, decay: 0.14, body: 180, bodyEnd: 180, body2: 330, bodyLevel: 0.8, noise: 0.7, filter: "bandpass" },
+        tom: { scale: 0.9, decay: 0.6 },
+        hat: { cut: 8000, decay: 0.035, level: 0.45, filter: "bandpass" }, open: { cut: 8000, decay: 0.3, level: 0.4, filter: "bandpass" },
+        ride: { cut: 6500, decay: 0.5, level: 0.25, filter: "bandpass" }, crash: { cut: 5000, decay: 1, level: 0.4 }
+    },
+    jazz: {
+        kick: { f0: 68, sweep: 1.8, sweepT: 0.06, decay: 0.22, level: 0.7 },
+        snare: { cut: 2500, decay: 0.3, body: 240, bodyEnd: 220, bodyLevel: 0.25, noise: 0.55, attack: 0.02, filter: "bandpass" },
+        tom: { scale: 1.25, decay: 0.3 },
+        hat: { cut: 8000, decay: 0.04, level: 0.3 }, open: { cut: 7000, decay: 0.25, level: 0.3 },
+        ride: { cut: 7000, decay: 1.4, level: 0.4 }, crash: { cut: 4500, decay: 1.6, level: 0.35 }
+    }
+};
+export const DRUM_KIT_KEYS = Object.keys(DRUM_KITS);
+
 const KICKS = new Set([35, 36]), SNARES = new Set([37, 38, 39, 40]), TOMS = { 41: 80, 43: 95, 45: 115, 47: 135, 48: 160, 50: 190 };
-function drumVoice(p) {
-    if (KICKS.has(p)) return { kind: "kick", decay: 0.32 };
-    if (SNARES.has(p)) return { kind: "snare", decay: p === 37 ? 0.06 : 0.18 };
-    if (TOMS[p]) return { kind: "tom", decay: 0.35, f0: TOMS[p] };
-    if (p === 42 || p === 44) return { kind: "noise", decay: 0.05, cutoff: 7500, level: 0.5 };
-    if (p === 46) return { kind: "noise", decay: 0.32, cutoff: 7000, level: 0.45 };
-    if (p === 51 || p === 53 || p === 59) return { kind: "noise", decay: 0.6, cutoff: 6000, level: 0.3 };
-    return { kind: "noise", decay: 1.3, cutoff: 4500, level: 0.45 };   // crash, splash, china ve diğerleri
+function drumVoice(p, kit) {
+    if (KICKS.has(p)) return { kind: "kick", ...kit.kick };
+    if (SNARES.has(p)) return { kind: "snare", ...kit.snare, ...(p === 37 ? { decay: 0.06, noise: 0.4 } : null) };
+    if (TOMS[p]) return { kind: "tom", f0: TOMS[p] * kit.tom.scale, sweep: 2.6, sweepT: 0.08, decay: kit.tom.decay };
+    if (p === 42 || p === 44) return { kind: "noise", ...kit.hat };
+    if (p === 46) return { kind: "noise", ...kit.open };
+    if (p === 51 || p === 53 || p === 59) return { kind: "noise", ...kit.ride };
+    return { kind: "noise", ...kit.crash };   // crash, splash, china ve diğerleri
 }
 
 const hz = p => 440 * 2 ** ((p - 69) / 12);
@@ -57,41 +97,64 @@ export function createPreview({ onEnded } = {}) {
     };
 
     function voiceDrum(tr, n, t0) {
-        const v = drumVoice(n[0]);
+        const v = drumVoice(n[0], tr.kit);
         const amp = (v.level ?? 0.9) * (0.2 + 0.8 * (n[3] / 127) ** 1.3);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(amp, t0);
-        g.gain.setTargetAtTime(0, t0 + 0.002, v.decay / 3);
-        g.connect(tr.input);
-        const end = t0 + v.decay * 2 + 0.05;
+        const attack = v.attack || 0;
+        const env = level => {
+            const g = ctx.createGain();
+            if (attack) { g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(level, t0 + attack); }
+            else g.gain.setValueAtTime(level, t0);
+            g.gain.setTargetAtTime(0, t0 + attack + 0.002, v.decay / 3);
+            g.connect(tr.input);
+            return g;
+        };
+        const end = t0 + attack + v.decay * 2 + 0.05;
+        const noiseSrc = (type, cut, gainNode, stopAt) => {
+            const src = ctx.createBufferSource();
+            src.buffer = noiseBuffer();
+            const f = ctx.createBiquadFilter();
+            f.type = type;
+            f.frequency.value = cut;
+            if (type === "bandpass") f.Q.value = 0.8;
+            src.connect(f).connect(gainNode);
+            src.start(t0, Math.random() * 0.5);
+            src.stop(stopAt);
+        };
         if (v.kind === "kick" || v.kind === "tom") {
             const osc = ctx.createOscillator();
-            const f0 = v.f0 || 55;
-            osc.frequency.setValueAtTime(f0 * 2.6, t0);
-            osc.frequency.exponentialRampToValueAtTime(f0, t0 + 0.08);
-            osc.connect(g);
+            osc.frequency.setValueAtTime(v.f0 * v.sweep, t0);
+            osc.frequency.exponentialRampToValueAtTime(v.f0, t0 + v.sweepT);
+            osc.connect(env(amp));
             osc.start(t0);
             osc.stop(end);
+            if (v.click) {
+                // Tokmak tıkı: çok kısa, tiz gürültü patlaması.
+                const g = ctx.createGain();
+                g.gain.setValueAtTime(amp * v.click, t0);
+                g.gain.setTargetAtTime(0, t0, 0.004);
+                g.connect(tr.input);
+                noiseSrc("highpass", 3000, g, t0 + 0.04);
+            }
             return;
         }
-        const src = ctx.createBufferSource();
-        src.buffer = noiseBuffer();
-        const f = ctx.createBiquadFilter();
-        f.type = "highpass";
-        f.frequency.value = v.kind === "snare" ? 1200 : v.cutoff;
-        src.connect(f).connect(g);
-        src.start(t0, Math.random() * 0.5);
-        src.stop(end);
-        if (v.kind === "snare") {
+        if (v.kind === "noise") {
+            noiseSrc(v.filter || "highpass", v.cut, env(amp), end);
+            return;
+        }
+        // Snare: tel gürültüsü + gövde tonu (analog kitte iki ton).
+        noiseSrc(v.filter || "highpass", v.cut, env(amp * v.noise), end);
+        for (const [i, f0] of [v.body, v.body2].entries()) {
+            if (!f0) continue;
             const body = ctx.createOscillator(), bg = ctx.createGain();
             body.type = "triangle";
-            body.frequency.setValueAtTime(220, t0);
-            body.frequency.exponentialRampToValueAtTime(170, t0 + 0.05);
-            bg.gain.setValueAtTime(amp * 0.7, t0);
-            bg.gain.setTargetAtTime(0, t0 + 0.002, 0.03);
+            body.frequency.setValueAtTime(f0, t0);
+            body.frequency.exponentialRampToValueAtTime(i ? f0 * 0.95 : v.bodyEnd, t0 + 0.05);
+            bg.gain.setValueAtTime(0, t0);
+            bg.gain.linearRampToValueAtTime(amp * v.bodyLevel * (i ? 0.6 : 1), t0 + attack + 0.001);
+            bg.gain.setTargetAtTime(0, t0 + attack + 0.002, 0.03);
             body.connect(bg).connect(tr.input);
             body.start(t0);
-            body.stop(t0 + 0.2);
+            body.stop(t0 + attack + 0.25);
         }
     }
 
@@ -226,7 +289,8 @@ export function createPreview({ onEnded } = {}) {
             // uzun nota susmasın). Notalar başlangıca göre sıralı; bitmiş olanlar schedule'da atlanır.
             let i = 0;
             while (i < t.notes.length && t.notes[i][1] < offset - 30) i++;
-            return { key: t.key, notes: t.notes, i, gain, input, inst, drum: t.instrument === "drums" };
+            const drum = Boolean(t.drum) || t.instrument === "drums";
+            return { key: t.key, notes: t.notes, i, gain, input, inst, drum, kit: DRUM_KITS[t.instrument] || DRUM_KITS.standard };
         });
         const origins = [];
         for (const o of originals) {

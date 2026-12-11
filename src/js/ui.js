@@ -62,7 +62,7 @@ export function closeMenu() {
 }
 
 /**
- * Sağ tık / düğme menüsü. items: [{ label, icon?, run(), disabled?, danger? } | "-" (ayraç)]
+ * Sağ tık / düğme menüsü. items: [{ label, icon?, run(), disabled?, danger?, current? (seçili radyo), shortcut? } | "-" (ayraç)]
  * x, y: istemci koordinatları; doc: menünün açılacağı belge (ayrılmış pencerede o pencerenin belgesi).
  * title: menünün üstündeki soluk başlık.
  */
@@ -73,7 +73,7 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
     el.className = "ctx-menu";
     el.setAttribute("role", "menu");
     el.innerHTML = (title ? `<div class="ctx-label" title="${escapeHtml(title)}">${escapeHtml(title)}</div>` : "")
-        + items.map((it, i) => it === "-" ? "<hr>" : `<button type="button" role="menuitem" class="ctx-item${it.danger ? " is-danger" : ""}" data-i="${i}"${it.disabled ? " disabled" : ""}>${it.icon || ""}<span>${escapeHtml(it.label)}</span></button>`).join("");
+        + items.map((it, i) => it === "-" ? "<hr>" : `<button type="button" role="${it.current !== undefined ? "menuitemradio" : "menuitem"}" class="ctx-item${it.danger ? " is-danger" : ""}${it.current ? " is-current" : ""}" data-i="${i}"${it.current !== undefined ? ` aria-checked="${Boolean(it.current)}"` : ""}${it.disabled ? " disabled" : ""}>${it.icon || (items.some(x => x.icon) ? '<span class="ctx-noicon"></span>' : "")}<span>${escapeHtml(it.label)}</span>${it.shortcut ? `<kbd class="ctx-kbd">${escapeHtml(it.shortcut)}</kbd>` : ""}</button>`).join("");
     doc.body.appendChild(el);
     const r = el.getBoundingClientRect();
     el.style.left = `${Math.max(8, Math.min(x, win.innerWidth - r.width - 8))}px`;

@@ -31,7 +31,7 @@ function trackData(events) {
 /**
  * song: { name, bpm, firstBeat, quantize (vuruş cinsinden ızgara, 0 = kapalı),
  *         tracks: [{ name, program, drum?, notes: [[pitch, start, end, velocity]] }] }
- * drum: true olan iz General MIDI davul kanalına (10) yazılır.
+ * drum: true olan iz General MIDI davul kanalına (10) yazılır; program > 0 ise GS davul kiti seçilir.
  */
 function writeMidi(song) {
     const bpm = Math.min(300, Math.max(20, song.bpm || 120));
@@ -67,7 +67,7 @@ function writeMidi(song) {
         }
         const events = [
             { tick: 0, order: 0, data: [0xff, 0x03, ...vlq(text(tr.name).length), ...text(tr.name)] },
-            ...(tr.drum ? [] : [{ tick: 0, order: 0, data: [0xc0 | ch, (tr.program ?? 0) & 0x7f] }])
+            ...(tr.drum && !tr.program ? [] : [{ tick: 0, order: 0, data: [0xc0 | ch, (tr.program ?? 0) & 0x7f] }])
         ];
         for (const n of notes) {
             if (n.b <= n.a) continue;   // aynı ızgara karesine sıkışan tekrar

@@ -296,6 +296,13 @@ test("writeMidi: davul izi kanal 10'a, program değişikliği olmadan; diğerler
     assert.deepEqual(melodic, [0, 1, 2, 3, 4, 5, 6, 7, 8, 10]);
 });
 
+test("writeMidi: davul kiti seçiliyse kanal 10'a GS kit program numarası yazılır", () => {
+    const m = readMidi(writeMidi({ name: "x", bpm: 120, tracks: [{ name: "Davul", program: 25, drum: true, notes: [[36, 0, 0.1, 100]] }] }));
+    const pc = m.tracks[1].find(e => e.kind === 0xc0);
+    assert.equal(pc.ch, 9);
+    assert.equal(pc.a, 25);
+});
+
 test("transcribeDrums: sentetik kick, snare, hi-hat ve zil doğru sınıf ve zamanla çıkar", () => {
     const { transcribeDrums, GM, SR } = require("../electron/engine/drums");
     let seed = 7;

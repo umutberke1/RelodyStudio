@@ -14,6 +14,8 @@ const SOURCE_KEYS = ["mix", "vocals", "drums", "bass", "other", "accompaniment",
 // General MIDI program (0 tabanlı): vokal → Voice Oohs, bas → Fingered Bass, diğerleri → piyano.
 const PROGRAMS = { vocals: 53, bass: 33 };
 // Önizlemede seçilen enstrüman → General MIDI programı (dışa aktarmada).
+// Davul kitleri: GS kit program numaraları (davul kanalında program değişikliği kiti seçer).
+const DRUM_KIT_PROGRAMS = { standard: 0, rock: 16, electronic: 24, analog: 25, jazz: 32 };
 const INSTRUMENT_PROGRAMS = { piano: 0, epiano: 4, organ: 16, guitar: 25, bass: 33, strings: 48, flute: 73, lead: 80, bell: 14 };
 const MONO_KEYS =new Set(["vocals", "bass"]);
 // Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
@@ -168,7 +170,9 @@ async function exportFile(win, projectId, options) {
     }
     const bytes = writeMidi({
         name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize,
-        tracks: tracks.map(t => ({ name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, drum: t.key === "drums", notes: t.notes }))
+        tracks: tracks.map(t => t.key === "drums"
+            ? { name: label(t.key), program: DRUM_KIT_PROGRAMS[t.instrument] ?? 0, drum: true, notes: t.notes }
+            : { name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, drum: false, notes: t.notes })
     });
     await fs.writeFile(file, bytes);
     written.add(file);
