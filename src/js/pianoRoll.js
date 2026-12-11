@@ -4,12 +4,15 @@
 // boşlukta çift tıkla (nota ekle). Kalem: tıkla ya da sürükleyerek nota çiz. Silgi: tıkla/sürükle sil.
 // Yakınlaştır aracı: sürükleyerek pencere seç, çift tıkla sığdır. Alttaki velocity şeridinde çubukları
 // sürükleyerek şiddet çizilir (seçim varsa yalnızca seçili notalar). Makas notayı böler, tutkal aynı
-// perdedeki sonraki notayla birleştirir. Klavyeye tıklamak notayı çaldırır; cetvelde Shift+sürükle döngü kurar.
+// perdedeki sonraki notayla birleştirir.
+// Gezinme Cubase gibidir: cetvelde aşağı/yukarı sürüklemek yakınlaştırır/uzaklaştırır, üst yarıda yana sürüklemek
+// döngü çizer, alt yarıda konumu taşır. Klavyeye basmak notayı çaldırır, klavyeyi yana sürüklemek perdeyi yakınlaştırır.
 
 import * as ops from "./midiOps.js";
 
 const KEYS_W = 44;
-const RULER_H = 22;
+const RULER_H = 32;
+const LOOP_H = 13;      // cetvelin üstündeki döngü şeridi; altı zaman cetveli
 const MAX_PPS = 1200;
 const MIN_SPAN = 6;     // dikeyde en az görünen perde aralığı
 const PITCH_MIN = 0, PITCH_MAX = 127;   // dikey kaydırma sınırları: tüm MIDI aralığı
@@ -17,10 +20,9 @@ const EDGE = 6;         // notanın iki kenarında uzatma tutamacı (piksel)
 const DRAG_MIN = 4;
 const VEL_H = 72;       // velocity şeridi yüksekliği
 const TOOLS = ["select", "draw", "erase", "split", "glue", "zoom"];
-// Cubase araç tuşları (2 aralık seçimi ve 7 susturma bu düzenleyicide yok).
-const TOOL_KEYS = { 1: "select", 3: "split", 4: "glue", 5: "erase", 6: "zoom", 8: "draw" };
-// Cubase sayısal tuş takımı: e.code → komut.
-const NUMPAD = { Numpad0: "stop", NumpadEnter: "play", NumpadDivide: "loop", Numpad1: "toLoopStart", Numpad2: "toLoopEnd", NumpadDecimal: "toStart", NumpadComma: "toStart" };
+const TOOL_KEYS = { v: "select", d: "draw", e: "erase", s: "split", g: "glue", z: "zoom" };
+// Harf kısayolu → midi.js komutu. J/L uygulamanın geri kalanındaki gibi 5 sn geri/ileri sarar.
+const COMMAND_KEYS = { n: "snap", t: "follow", m: "metronome", j: "seekBack", l: "seekForward" };
 const MIN_LOOP = 0.25;
 const NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const BLACK = new Set([1, 3, 6, 8, 10]);
@@ -35,7 +37,7 @@ function cssVar(name) {
 /**
  * canvas: çizim yüzeyi; scroller: yatay kaydırma çubuğu (içinde genişlik veren bir div).
  * hooks: { onSeek(sec), onHover(hit|null), onEdit({ before: Map(key → notalar), label }), snap() → ızgara sn (0 = serbest),
- *          onSelection(n), onCommand(ad), onAudition(izAnahtarı, perde, şiddet), scale() → { root, type } | null, onLoop(döngü) }
+ *          onSelection(n), onCommand(ad), onAudition(izAnahtarı, perde, şiddet, notaAyarları), scale() → { root, type } | null, onLoop(döngü) }
  */
 export function createPianoRoll(canvas, scroller, hooks = {}) {
     const ctx = canvas.getContext("2d");
@@ -48,7 +50,10 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         strong: cssVar("--line-strong"), text: cssVar("--text-3"), text1: cssVar("--text-1"),
         keyW: cssVar("--surface-3"), keyB: cssVar("--surface-1")
     };
+    // data.duration: gezinilebilen zaman çizelgesi (içerikten uzundur); songEnd: sesin süresi;
+    // contentEnd: sesin ya da son notanın sonu ("sığdır" buraya kadar gösterir).
     let data = { tracks: [], duration: 1, bpm: null, firstBeat: 0 };
+    let songEnd = 1, contentEnd = 1;
     let lo = 48, hi = 84;          // gösterilen perde aralığı (dahil)
     let fullLo = 48, fullHi = 84;  // tüm notaları saran aralık
     let rect = null;               // sürüklenen dikdörtgen: { kind: "zoom" | "select", x0, y0, x1, y1 }
@@ -75,11 +80,19 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     const rowH = () => (notesBottom() - RULER_H) / (hi - lo + 1);
     const visibleSec = () => laneW() / pps;
     const minPps = () => laneW() / Math.max(1, data.duration);
+    const fitPps = () => laneW() / Math.max(1, contentEnd);
     const maxScroll = () => Math.max(0, data.duration - visibleSec());
     const xOf = sec => KEYS_W + (sec - scroll) * pps;
     const yOf = pitch => RULER_H + (hi - pitch) * rowH();
     const beatSec = () => 60 / (data.bpm || 120);
-    const isFitted = () => pps <= minPps() + 1e-6 && lo === fullLo && hi === fullHi;
+    const isFitted = () => Math.abs(pps - fitPps()) < 1e-6 && scroll === 0 && lo === fullLo && hi === fullHi;
+
+    /** Çizelgeyi içeriğin ötesine uzatır; sona nota yazıldıkça yeniden uzar, yani pratikte sınır yoktur. */
+    function updateExtent() {
+        contentEnd = songEnd;
+        for (const tr of data.tracks) for (const n of tr.notes) if (n[2] > contentEnd) contentEnd = n[2];
+        data.duration = contentEnd + Math.max(120, songEnd);
+    }
 
     /* ---------- Görünüm ---------- */
 
@@ -134,7 +147,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     }
 
     function fit() {
-        pps = minPps();
+        pps = fitPps();
         scroll = 0;
         lo = fullLo; hi = fullHi;
         fitted = true;
@@ -162,7 +175,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         pps = clamp(pps * factor, minPps(), MAX_PPS);
         scroll = clamp(anchorSec - anchorX / pps, 0, maxScroll());
         if (factor < 1) {
-            if (pps <= minPps() + 1e-6) { lo = fullLo; hi = fullHi; scroll = 0; }
+            if (pps <= fitPps() + 1e-6) { lo = fullLo; hi = fullHi; }
             else zoomPitchBy(prev / pps, anchorPitch);
         }
         changed();
@@ -225,6 +238,16 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 ctx.fillRect(KEYS_W, yOf(p), W - KEYS_W, Math.max(1, rh - 1));
             }
             ctx.globalAlpha = 1;
+        }
+        // Sesin bittiği yerden sonrası hafif koyu; nota yazılabilir.
+        const endX = Math.max(KEYS_W, xOf(songEnd));
+        if (endX < W) {
+            ctx.fillStyle = "#000";
+            ctx.globalAlpha = 0.18;
+            ctx.fillRect(endX, RULER_H, W - endX, notesBottom() - RULER_H);
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = colors.strong;
+            ctx.fillRect(Math.round(endX), RULER_H, 1, notesBottom() - RULER_H);
         }
         if (loop?.on) {
             const x0 = Math.max(KEYS_W, xOf(loop.start)), x1 = Math.min(W, xOf(loop.end));
@@ -303,14 +326,24 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 }
             }
         }
-        // Pan / vibrato / akort ayarlı notalar: sol üst köşede küçük beyaz işaret.
-        ctx.fillStyle = colors.text1;
+        // Ayarlı notalar: sağ uçta ~ vibrato, L/R pan, ↑↓ akort. Yazı sığmazsa sol üst köşede küçük çizgi.
         for (const tr of data.tracks) {
             if (!tr.visible) continue;
             for (const n of tr.notes) {
                 if (!n[4] || n[2] < left || n[1] > right || n[0] < lo || n[0] > hi) continue;
+                const { vib, pan, tune } = n[4];
+                const tag = (vib ? "~" : "") + (pan ? (pan < 0 ? "L" : "R") : "") + (tune ? (tune > 0 ? "↑" : "↓") : "");
+                if (!tag) continue;   // yalnızca hız (rate) değiştiyse duyulan bir fark yok
                 const [x, y, w, h] = box(n);
-                if (w > 3 && h > 3) ctx.fillRect(x + 1, y + 1, Math.min(5, w - 2), 2);
+                const tw = ctx.measureText(tag).width;
+                // Nota adı yazılıysa onun üstüne binmesin.
+                if (h >= 9 && w >= tw + (rh >= 13 && !tr.drum && w >= 28 ? 30 : 6)) {
+                    ctx.fillStyle = colors.bg;
+                    ctx.fillText(tag, x + w - tw - 3, y + h / 2 + 0.5);
+                } else if (w > 3 && h > 3) {
+                    ctx.fillStyle = colors.text1;
+                    ctx.fillRect(x + 1, y + 1, Math.min(5, w - 2), 2);
+                }
             }
         }
         if (selection.size) {
@@ -348,14 +381,20 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         ctx.fillRect(0, 0, W, RULER_H);
         ctx.fillStyle = colors.line;
         ctx.fillRect(0, RULER_H - 1, W, 1);
+        ctx.fillRect(0, LOOP_H, W, 1);
+        ctx.fillStyle = colors.text;
+        ctx.fillText("Loop", 6, LOOP_H / 2 + 0.5);
         if (loop) {
-            const x0 = Math.max(KEYS_W, xOf(loop.start)), x1 = Math.min(W, xOf(loop.end));
+            const a = xOf(loop.start), b = xOf(loop.end);
+            const x0 = Math.max(KEYS_W, a), x1 = Math.min(W, b);
             if (x1 > x0) {
                 ctx.fillStyle = loop.on ? colors.accent : colors.text;
-                ctx.globalAlpha = loop.on ? 0.35 : 0.18;
-                ctx.fillRect(x0, 0, x1 - x0, RULER_H - 1);
+                ctx.globalAlpha = loop.on ? 0.7 : 0.35;
+                ctx.fillRect(x0, 1, x1 - x0, LOOP_H - 2);
                 ctx.globalAlpha = 1;
-                ctx.fillRect(x0, 0, x1 - x0, 3);
+                // Uçlardaki tutamaçlar
+                if (a >= KEYS_W) ctx.fillRect(a, 0, 3, LOOP_H);
+                if (b <= W && b - 3 >= KEYS_W) ctx.fillRect(b - 3, 0, 3, LOOP_H);
             }
         }
         rulerLabels(left, right);
@@ -439,7 +478,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             const x = Math.round(xOf(sec));
             if (x < KEYS_W) return;
             ctx.fillRect(x, RULER_H - 6, 1, 5);
-            ctx.fillText(text, x + 4, RULER_H / 2);
+            ctx.fillText(text, x + 4, (LOOP_H + RULER_H) / 2);
         };
         if (data.bpm || hooks.snap?.()) {
             const bar = beatSec() * 4;
@@ -474,6 +513,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     function commit(before, label) {
         for (const key of before.keys()) sortNotes(trackOf(key));
         extendRange();
+        updateExtent();
+        syncScroller();
         request();
         hooks.onEdit?.({ before, label });
     }
@@ -547,7 +588,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         const scale = hooks.scale?.();
         return scale && !tr.drum ? ops.toScale(pitch, scale) : pitch;
     };
-    const audition = (tr, note) => hooks.onAudition?.(tr.key, note[0], note[3]);
+    const audition = (tr, note) => hooks.onAudition?.(tr.key, note[0], note[3], note[4]);
 
     function removeSelected() {
         if (!selection.size) return;
@@ -1002,7 +1043,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         return true;
     }
 
-    /** ←/→: önceki ya da sonraki notayı seçer (Shift: seçime ekler) ve dinletir. */
+    /** Ctrl+←/→: önceki ya da sonraki notayı seçer (Shift: seçime ekler) ve dinletir. */
     function selectAdjacent(dir, add) {
         const all = data.tracks.filter(tr => tr.visible).flatMap(tr => tr.notes.map(note => [note, tr]))
             .sort((a, b) => a[0][1] - b[0][1] || a[0][0] - b[0][0]);
@@ -1019,18 +1060,91 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         selectionChanged();
     }
 
-    /** Cetvelde Shift+sürükleme: döngü aralığı (ızgaraya oturur). */
+    /** Döngü şeridinde imlecin altındaki parça: "start" | "end" (uç), "body" ya da "new" (boş yer). */
+    function loopPart(x) {
+        if (!loop) return "new";
+        const a = xOf(loop.start), b = xOf(loop.end);
+        if (Math.abs(x - b) <= EDGE) return "end";
+        if (Math.abs(x - a) <= EDGE) return "start";
+        return x > a && x < b ? "body" : "new";
+    }
+
+    /** Döngü şeridi: boş yerde sürükle = çiz, uçtan = boyutlandır, ortadan = taşı, tıkla = aç/kapat. */
     function startLoopDrag(e, x0) {
-        const prev = loop;
-        const at = x => clamp(snapSec(secAt(x)), 0, data.duration);
-        const a = at(x0);
+        const prev = loop, part = loopPart(x0), anchor = secAt(x0);
+        const snapped = sec => clamp(snapSec(sec), 0, data.duration);
+        let moved = false;
         drag(e, {
             move: ev => {
-                const b = at(local(ev)[0]);
-                setLoop({ start: Math.min(a, b), end: Math.max(a, b), on: true });
+                const [x] = local(ev);
+                moved ||= Math.abs(x - x0) >= DRAG_MIN;
+                if (!moved) return;
+                if (part === "body") {
+                    const len = prev.end - prev.start;
+                    const start = clamp(snapSec(prev.start + secAt(x) - anchor), 0, Math.max(0, data.duration - len));
+                    setLoop({ start, end: start + len, on: prev.on });
+                } else {
+                    const a = part === "start" ? prev.end : part === "end" ? prev.start : snapped(anchor);
+                    const b = snapped(secAt(x));
+                    setLoop({ start: Math.min(a, b), end: Math.max(a, b), on: part === "new" || prev.on });
+                }
             },
             cancel: () => { loop = prev; },
-            up: () => hooks.onLoop?.(loop)
+            up: () => {
+                if (!moved && part === "new") { hooks.onSeek?.(anchor); return; }
+                if (!moved) loop = { ...prev, on: !prev.on };
+                loop ||= prev;   // çok kısa aralık: eski döngü kalsın
+                request();
+                hooks.onLoop?.(loop);
+            }
+        });
+    }
+
+    /**
+     * Zaman cetveli: tıklama ve yana sürükleme oynatma konumunu taşır; dikey sürükleme
+     * fare altındaki an sabit kalarak yakınlaştırır (aşağı yakınlaştırır).
+     */
+    function startRulerDrag(e, x0, y0) {
+        const pps0 = pps, anchor = secAt(x0);
+        let mode = null;
+        drag(e, {
+            move: ev => {
+                const [x, y] = local(ev);
+                if (!mode) {
+                    const dx = Math.abs(x - x0), dy = Math.abs(y - y0);
+                    if (Math.max(dx, dy) < DRAG_MIN) return;
+                    mode = dy > dx ? "zoom" : "seek";
+                }
+                if (mode === "zoom") {
+                    pps = clamp(pps0 * Math.exp((y - y0) * 0.012), minPps(), MAX_PPS);
+                    scroll = clamp(anchor - (x - KEYS_W) / pps, 0, maxScroll());
+                    changed();
+                } else hooks.onSeek?.(secAt(x));
+            },
+            up: () => { if (!mode) hooks.onSeek?.(anchor); }
+        });
+    }
+
+    /** Klavye şeridi: basınca ve dikey gezdirince nota çalar; yana sürüklemek perdeyi yakınlaştırır (sağa: büyüt). */
+    function startKeyboardDrag(e, x0, y0) {
+        const tr = trackOf(activeKey)?.visible ? trackOf(activeKey) : data.tracks.find(x => x.visible);
+        const lo0 = lo, span0 = hi - lo, anchor = pitchAt(y0);
+        let last = anchor, zooming = false;
+        if (tr) hooks.onAudition?.(tr.key, last, 100);
+        drag(e, {
+            move: ev => {
+                const [x, y] = local(ev);
+                zooming ||= Math.abs(x - x0) > DRAG_MIN * 2 && Math.abs(x - x0) > Math.abs(y - y0);
+                if (zooming) {
+                    const next = clamp(span0 * Math.exp(-(x - x0) * 0.012), MIN_SPAN, PITCH_MAX - PITCH_MIN);
+                    const rel = span0 ? (anchor - lo0) / span0 : 0.5;
+                    setPitch(anchor - rel * next, next);
+                    changed();
+                    return;
+                }
+                const p = pitchAt(y);
+                if (p !== last && tr) { last = p; hooks.onAudition?.(tr.key, p, 100); }
+            }
         });
     }
 
@@ -1083,22 +1197,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             return;
         }
         if (inVelLane(y0)) { if (x0 >= KEYS_W) startVelocityDraw(e, x0, y0); return; }
-        // Klavye şeridi: tuşa basınca (ve üzerinde gezdirince) nota çalar.
-        if (x0 < KEYS_W && y0 >= RULER_H) {
-            const tr = trackOf(activeKey)?.visible ? trackOf(activeKey) : data.tracks.find(x => x.visible);
-            if (!tr) return;
-            let last = pitchAt(y0);
-            hooks.onAudition?.(tr.key, last, 100);
-            drag(e, { move: ev => { const p = pitchAt(local(ev)[1]); if (p !== last) { last = p; hooks.onAudition?.(tr.key, p, 100); } } });
-            return;
-        }
-        // Cetvelde sürükleme konumu ayarlar; Shift ile döngü aralığı çizilir.
-        if (y0 < RULER_H) {
-            if (e.shiftKey) { startLoopDrag(e, x0); return; }
-            hooks.onSeek?.(secAt(x0));
-            drag(e, { move: ev => hooks.onSeek?.(secAt(local(ev)[0])) });
-            return;
-        }
+        if (y0 < LOOP_H) { if (x0 >= KEYS_W) startLoopDrag(e, x0); return; }
+        if (y0 < RULER_H) { startRulerDrag(e, x0, y0); return; }
+        if (x0 < KEYS_W) { startKeyboardDrag(e, x0, y0); return; }
         if (tool === "zoom") { startRect(e, "zoom", x0, y0); return; }
         if (tool === "erase") { startErase(e, x0, y0); return; }
         const hit = hitTest(x0, y0);
@@ -1115,8 +1216,12 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     });
     canvas.addEventListener("pointermove", e => {
         if (canvas.onpointermove) return;
-        const h = hitTest(...local(e));
+        const [x, y] = local(e);
+        const h = hitTest(x, y);
         setCursor(h);
+        if (y < LOOP_H) canvas.style.cursor = { start: "ew-resize", end: "ew-resize", body: "grab", new: "crosshair" }[loopPart(x)];
+        else if (y < RULER_H) canvas.style.cursor = "pointer";
+        else if (x < KEYS_W && !inVelLane(y)) canvas.style.cursor = "pointer";
         if (h?.note !== hover?.note) { hover = h; hooks.onHover?.(h); request(); }
     });
     canvas.addEventListener("pointerleave", () => {
@@ -1127,9 +1232,10 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         e.preventDefault();
         const [x, y] = local(e);
         const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
-        if (e.ctrlKey) zoom(Math.exp(-delta * 0.002), secAt(x), pitchAt(y));
-        else if (e.altKey) { zoomPitchBy(Math.exp(delta * 0.002), pitchAt(y)); changed(); }
-        else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) scrollBy((e.shiftKey ? delta : e.deltaX) / pps);
+        // Ctrl: zaman yakınlaştırma; Ctrl+Shift ya da Alt: perde yakınlaştırma.
+        if (e.ctrlKey && !e.shiftKey) zoom(Math.exp(-delta * 0.002), secAt(x), pitchAt(y));
+        else if (e.ctrlKey || e.altKey) { zoomPitchBy(Math.exp((delta || e.deltaX) * 0.002), pitchAt(y)); changed(); }
+        else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) scrollBy((e.shiftKey ? delta || e.deltaX : e.deltaX) / pps);
         else {
             // Piksel kadar kaydır; küçük (dokunmatik yüzey) adımlar birikir.
             wheelRows += delta / Math.max(4, rowH());
@@ -1138,22 +1244,24 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         }
     }, { passive: false });
     canvas.addEventListener("keydown", e => {
+        const page = visibleSec() * 0.25;
         const grid = hooks.snap?.() || beatSec() / 4;
         const k = e.key;
         const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
         const letter = plain && !e.shiftKey ? k.toLowerCase() : "";
-        // Sayısal tuş takımı önce: NumLock açıkken "1" araç tuşu sayılmasın.
-        if (plain && NUMPAD[e.code]) hooks.onCommand?.(NUMPAD[e.code]);
-        else if ((k === "Delete" || k === "Backspace") && selection.size) removeSelected();
+        if ((k === "Delete" || k === "Backspace") && selection.size) removeSelected();
         else if ((k === "ArrowUp" || k === "ArrowDown") && selection.size) {
             transpose((k === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 12 : 1));
             const [note, tr] = selection.entries().next().value;
             audition(tr, note);
         }
-        else if ((k === "ArrowLeft" || k === "ArrowRight") && e.ctrlKey) nudge(k === "ArrowLeft" ? -grid : grid);
-        else if (k === "ArrowLeft" || k === "ArrowRight") selectAdjacent(k === "ArrowLeft" ? -1 : 1, e.shiftKey);
+        else if ((k === "ArrowLeft" || k === "ArrowRight") && e.ctrlKey) selectAdjacent(k === "ArrowLeft" ? -1 : 1, e.shiftKey);
+        else if (k === "ArrowLeft" && selection.size) nudge(-grid);
+        else if (k === "ArrowRight" && selection.size) nudge(grid);
         else if (k === "ArrowUp") { setPitch(lo + 2, hi - lo); changed(); }
         else if (k === "ArrowDown") { setPitch(lo - 2, hi - lo); changed(); }
+        else if (k === "ArrowLeft") scrollBy(-page);
+        else if (k === "ArrowRight") scrollBy(page);
         else if (e.ctrlKey && k.toLowerCase() === "a") selectAll();
         else if (e.ctrlKey && k.toLowerCase() === "c") { if (!copySelection()) return; }
         else if (e.ctrlKey && k.toLowerCase() === "x") cut();
@@ -1165,23 +1273,18 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             const r = canvas.getBoundingClientRect();
             hooks.onContextMenu?.({ clientX: r.left + KEYS_W + 24, clientY: r.top + RULER_H + 24, sec: secAt(KEYS_W + 24), onNote: false, keyboard: true });
         }
-        else if (letter === "h") zoom(1.5);
-        else if (letter === "g") zoom(1 / 1.5);
-        else if (plain && e.shiftKey && k.toLowerCase() === "f") fit();
+        else if (plain && (k === "+" || k === "=")) zoom(1.5);
+        else if (plain && k === "-") zoom(1 / 1.5);
+        else if (plain && k === "0") fit();
         else if (letter === "q") hooks.onQuantize?.();
-        else if (letter === "j") hooks.onCommand?.("snap");
-        else if (letter === "f") hooks.onCommand?.("follow");
-        else if (letter === "c") hooks.onCommand?.("metronome");
-        else if (letter === "p" || (e.altKey && !e.ctrlKey && k.toLowerCase() === "p")) { if (!loopSelection()) return; }
-        else if (letter === "l") {
-            const first = selectionInfo();
-            if (!first) return;
-            hooks.onSeek?.(first.start);
-        }
+        else if (letter === "p") { if (!loopSelection()) return; }
+        else if (plain && e.shiftKey && k.toLowerCase() === "p") hooks.onCommand?.("loop");
+        else if (COMMAND_KEYS[letter]) hooks.onCommand?.(COMMAND_KEYS[letter]);
+        else if (e.ctrlKey && k === "Home") hooks.onSeek?.(0);
         else if (k === "Home") scrollBy(-data.duration);
         else if (k === "End") scrollBy(data.duration);
-        else if (plain && TOOL_KEYS[k]) {
-            setTool(TOOL_KEYS[k]);
+        else if (TOOL_KEYS[letter]) {
+            setTool(TOOL_KEYS[letter]);
             hooks.onTool?.(tool);
         }
         else return;
@@ -1225,8 +1328,10 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     return {
         setData(next) {
-            const keepView = data.tracks.length && next.duration === data.duration;
-            data = next;
+            const keepView = data.tracks.length && next.duration === songEnd;
+            songEnd = next.duration;
+            data = { ...next };
+            updateExtent();
             selection.clear();
             loop = null;
             [fullLo, fullHi] = noteRange();
@@ -1242,6 +1347,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             selection.clear();
             hover = null;
             extendRange();
+            updateExtent();
+            syncScroller();
             selectionChanged();
         },
         setVisible(key, visible) {
@@ -1268,6 +1375,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         redraw: request,
         zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, transform, setLoop, loopSelection,
         get loop() { return loop; },
+        get end() { return data.duration; },
+        get contentEnd() { return contentEnd; },
         get playhead() { return playhead; },
         removeSelected, selectAll, selectTrack, clearSelection,
         applyNoteFx, endNoteFx, selectionNotes,

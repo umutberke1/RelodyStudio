@@ -81,3 +81,15 @@ test("scale snapping, dynamics, reverse, stretch and bar position", async () => 
     assert.equal(m.formatPosition(0, 120), "1.1.1.000");
     assert.equal(m.formatPosition(2.625, 120), "2.2.2.000");
 });
+
+test("every shortcut shown in settings is also saved", async () => {
+    const { ACTION_IDS } = await load("js/shortcuts.js");
+    const settings = require("../electron/settings");
+    const fs = require("fs/promises");
+    const dir = await fs.mkdtemp(path.join(require("os").tmpdir(), "relody-set-"));
+    await settings.init(dir);
+    const custom = Object.fromEntries(ACTION_IDS.map((id, i) => [id, `Ctrl+Alt+F${i + 1}`]));
+    await settings.set({ shortcuts: custom });
+    assert.deepEqual(settings.get().shortcuts, custom);
+    await fs.rm(dir, { recursive: true, force: true });
+});

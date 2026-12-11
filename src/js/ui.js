@@ -71,7 +71,7 @@ export function closeMenu() {
  * title: menünün üstündeki soluk başlık.
  * Kaydırıcı satırı: { label, slider: { value, min, max, format(v), onInput(v) } }
  */
-export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null, stem = "" }) {
+export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null, stem = "", onSpace = null }) {
     closeMenu();
     const win = doc.defaultView;
     const el = doc.createElement("div");
@@ -102,6 +102,8 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
     });
     el.addEventListener("keydown", e => {
         if (e.target.type === "range") e.stopPropagation();   // sol/sağ ok kaydırıcıda kalsın
+        // onSpace verildiyse boşluk odaktaki öğeye basmaz: menü kapanıp oynat/duraklat çalışır (öğe Enter ile seçilir).
+        if (e.key === " " && onSpace) { e.preventDefault(); e.stopPropagation(); closeMenu(); onSpace(); return; }
         const i = buttons.indexOf(doc.activeElement);
         const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
         if (to !== undefined) buttons[(to + buttons.length) % buttons.length]?.focus();

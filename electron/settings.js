@@ -4,7 +4,10 @@ const path = require("path");
 const DEFAULTS = { language: null, sidebarWidth: 288, device: "auto", stemModel: "htdemucs", stemMode: "4", customStems: ["vocals", "drums"],
     midi: { sensitivity: 50, minNoteMs: 80, mono: true, cleanHarmonics: true, velocityFromLevel: true },
     importMode: "link", libraryRoot: null, autoUpdate: true, onboarded: false, snapToBeat: false, theme: "system", shortcuts: {} };
-const SHORTCUT_ACTIONS = ["add", "search", "undo", "redo", "rename", "remove", "settings", "help", "play", "regionStart", "regionEnd"];
+// src/js/shortcuts.js içindeki ACTIONS ile aynı olmalı; burada olmayan atama kaydedilmez (testle denetlenir).
+const SHORTCUT_ACTIONS = ["add", "search", "undo", "redo", "rename", "remove", "settings", "help", "play", "regionStart", "regionEnd",
+    "playRegion", "seekBack", "seekForward", "seekStart", "zoomIn", "zoomOut", "zoomFit", "prevProject", "nextProject",
+    "goSource", "goStems", "goMidi", "reveal"];
 const LANGUAGES = ["tr", "en"];
 const DEVICES = ["auto", "cpu"];
 const STEM_MODELS = ["spleeter-2", "spleeter-4", "htdemucs"];

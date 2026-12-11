@@ -403,12 +403,13 @@ export function createPreview({ onEnded } = {}) {
     }
 
     /** Tek bir notayı hemen çalar (klavyeye ya da notaya tıklayınca). */
-    function audition(track, pitch, velocity = 100) {
+    function audition(track, pitch, velocity = 100, fx) {
         ensure();
         if (ctx.state === "suspended") ctx.resume();
         const tr = channel({ ...track, enabled: true, notes: [] }, ctx.destination);
         const t0 = ctx.currentTime + 0.01;
-        voice(tr, [pitch, 0, 0.4, velocity], t0, t0 + 0.4);
+        const len = fx?.vib ? 0.9 : 0.4;   // vibrato kısa notada duyulmuyor
+        voice(tr, [pitch, 0, len, velocity, fx], t0, t0 + len);
         setTimeout(() => tr.gain.disconnect(), 2500);
     }
 
