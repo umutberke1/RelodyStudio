@@ -129,11 +129,12 @@ test("MIDI note edits and track instruments are validated and stored", async () 
         settings: {}, seconds: 1, tracks: [{ key: "mix", program: 0, notes: [[60, 0, 1, 90]] }]
     });
     const updated = await library.updateMidi(p.id, {
-        tracks: { mix: { notes: [[72, 1, 1.5, 200], [64, 0.25, 0.5, 80], [999, 0, 1, 80], [60, 2, 1, 80]], instrument: "strings" } }
+        tracks: { mix: { notes: [[72, 1, 1.5, 200, { pan: -3, vib: 0.5, tune: 12, junk: 1 }], [64, 0.25, 0.5, 80, { bad: 1 }], [999, 0, 1, 80], [60, 2, 1, 80]], instrument: "strings" } }
     });
     assert.equal(updated.midi.tracks[0].count, 2);
     const data = await library.readMidi(p.id);
-    assert.deepEqual(data.tracks[0].notes, [[64, 0.25, 0.5, 80], [72, 1, 1.5, 127]]);
+    // Nota ayarları sınırlanır, bilinmeyenler atılır; ayarsız notada 5. öğe olmaz.
+    assert.deepEqual(data.tracks[0].notes, [[64, 0.25, 0.5, 80], [72, 1, 1.5, 127, { pan: -1, vib: 0.5, tune: 12 }]]);
     assert.equal(data.tracks[0].instrument, "strings");
 });
 

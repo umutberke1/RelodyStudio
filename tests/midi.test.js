@@ -303,6 +303,23 @@ test("writeMidi: davul kiti seçiliyse kanal 10'a GS kit program numarası yazı
     assert.equal(pc.a, 25);
 });
 
+test("writeMidi: nota ayarları notadan önce pan, modülasyon, vibrato hızı ve pitch bend olarak yazılır", () => {
+    const tracks = [{ name: "V", program: 0, notes: [[60, 0, 0.5, 90, { pan: -1, vib: 1, rate: 7.5, tune: 50 }], [62, 0.5, 1, 90]] }];
+    const ev = readMidi(writeMidi({ name: "x", bpm: 120, tracks })).tracks[1];
+    const cc = num => ev.filter(e => e.kind === 0xb0 && e.a === num).map(e => [e.tick, e.b]);
+    assert.deepEqual(cc(10), [[0, 1], [480, 64]]);
+    assert.deepEqual(cc(1), [[0, 127], [480, 0]]);
+    assert.deepEqual(cc(76).map(x => x[1]), [92, 64]);
+    const bends = ev.filter(e => e.kind === 0xe0).map(e => e.a | (e.b << 7));
+    assert.deepEqual(bends, [8192 + 2048, 8192]);
+    // Denetleyici notadan önce gelir.
+    const first = ev.findIndex(e => e.kind === 0x90);
+    assert.ok(ev.findIndex(e => e.kind === 0xb0) < first);
+    // Ayarsız izde denetleyici yazılmaz.
+    const plain = readMidi(writeMidi({ name: "x", bpm: 120, tracks: [{ name: "P", program: 0, notes: [[60, 0, 0.5, 90]] }] })).tracks[1];
+    assert.equal(plain.filter(e => e.kind === 0xb0 || e.kind === 0xe0).length, 0);
+});
+
 test("transcribeDrums: sentetik kick, snare, hi-hat ve zil doğru sınıf ve zamanla çıkar", () => {
     const { transcribeDrums, GM, SR } = require("../electron/engine/drums");
     let seed = 7;

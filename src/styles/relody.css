@@ -323,6 +323,14 @@ body.has-midi-fullscreen #midi-section { transform: none !important; animation: 
     display: flex; align-items: center; gap: var(--sp-3);
 }
 .roll-fs-hint { font-size: var(--fs-xs); color: var(--text-3); }
+.note-fx { width: 320px; max-width: 320px; padding: 12px; display: grid; gap: 6px; }
+.note-fx-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.note-fx-head span { font-size: var(--fs-xs); color: var(--text-3); }
+.note-fx-row { display: grid; grid-template-columns: 92px 1fr 66px; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-2); }
+.note-fx-row input { width: 100%; }
+.note-fx-row input:disabled { opacity: 0.4; }
+.note-fx-row output { text-align: right; font: var(--fs-xs) var(--font-mono); color: var(--text-1); }
+.note-fx-foot { display: flex; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line); }
 .ctx-noicon { width: 17px; flex: none; }
 .ctx-kbd { margin-left: auto; padding-left: var(--sp-4); font: var(--fs-xs) var(--font-mono); color: var(--text-3); }
 .ctx-item.is-current svg { color: var(--accent-text); }

@@ -80,6 +80,7 @@ function drumVoice(p, kit) {
 }
 
 const hz = p => 440 * 2 ** ((p - 69) / 12);
+const VIB_CENTS = 60;   // vibrato derinliği 1 iken ± sapma (cent)
 
 export function createPreview({ onEnded } = {}) {
     let ctx = null;
@@ -96,8 +97,32 @@ export function createPreview({ onEnded } = {}) {
         return buffer;
     };
 
+    /** Nota ayarları: pan için ayrı panner, vibrato için cent cinsinden LFO (osilatörün detune'üne bağlanır). */
+    function noteOut(tr, n) {
+        const pan = n[4]?.pan;
+        if (!pan) return tr.input;
+        const p = ctx.createStereoPanner();
+        p.pan.value = pan;
+        p.connect(tr.input);
+        return p;
+    }
+    function noteVibrato(n, t0, stopAt) {
+        const vib = n[4]?.vib;
+        if (!vib) return null;
+        const lfo = ctx.createOscillator(), g = ctx.createGain();
+        lfo.frequency.value = n[4].rate || 5.5;
+        g.gain.setValueAtTime(0, t0);
+        g.gain.linearRampToValueAtTime(vib * VIB_CENTS, t0 + 0.12);
+        lfo.connect(g);
+        lfo.start(t0);
+        lfo.stop(stopAt);
+        return g;
+    }
+    const tune = n => n[4]?.tune || 0;
+
     function voiceDrum(tr, n, t0) {
         const v = drumVoice(n[0], tr.kit);
+        const dest = noteOut(tr, n);
         const amp = (v.level ?? 0.9) * (0.2 + 0.8 * (n[3] / 127) ** 1.3);
         const attack = v.attack || 0;
         const env = level => {
@@ -105,7 +130,7 @@ export function createPreview({ onEnded } = {}) {
             if (attack) { g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(level, t0 + attack); }
             else g.gain.setValueAtTime(level, t0);
             g.gain.setTargetAtTime(0, t0 + attack + 0.002, v.decay / 3);
-            g.connect(tr.input);
+            g.connect(dest);
             return g;
         };
         const end = t0 + attack + v.decay * 2 + 0.05;
@@ -132,7 +157,7 @@ export function createPreview({ onEnded } = {}) {
                 const g = ctx.createGain();
                 g.gain.setValueAtTime(amp * v.click, t0);
                 g.gain.setTargetAtTime(0, t0, 0.004);
-                g.connect(tr.input);
+                g.connect(dest);
                 noiseSrc("highpass", 3000, g, t0 + 0.04);
             }
             return;
@@ -152,7 +177,7 @@ export function createPreview({ onEnded } = {}) {
             bg.gain.setValueAtTime(0, t0);
             bg.gain.linearRampToValueAtTime(amp * v.bodyLevel * (i ? 0.6 : 1), t0 + attack + 0.001);
             bg.gain.setTargetAtTime(0, t0 + attack + 0.002, 0.03);
-            body.connect(bg).connect(tr.input);
+            body.connect(bg).connect(dest);
             body.start(t0);
             body.stop(t0 + attack + 0.25);
         }
@@ -204,9 +229,10 @@ export function createPreview({ onEnded } = {}) {
             g.connect(f);
             out = f;
         }
-        out.connect(tr.input);
+        out.connect(noteOut(tr, n));
         const f0 = hz(n[0]);
         let lfoGain = null;
+        const noteLfo = noteVibrato(n, t0, stopAt);
         if (inst.vibrato) {
             const lfo = ctx.createOscillator();
             lfo.frequency.value = inst.vibrato;
@@ -221,8 +247,9 @@ export function createPreview({ onEnded } = {}) {
             const osc = ctx.createOscillator();
             osc.type = l.type;
             osc.frequency.value = f0 * l.m;
-            if (l.cents) osc.detune.value = l.cents;
+            osc.detune.value = (l.cents || 0) + tune(n);
             lfoGain?.connect(osc.detune);
+            noteLfo?.connect(osc.detune);
             const lg = ctx.createGain();
             lg.gain.value = l.g;
             osc.connect(lg).connect(g);
@@ -237,6 +264,7 @@ export function createPreview({ onEnded } = {}) {
         const osc = ctx.createOscillator();
         osc.type = timbre.type;
         osc.frequency.value = hz(n[0]);
+        osc.detune.value = tune(n);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0, t0);
         g.gain.linearRampToValueAtTime(amp, t0 + 0.006);
@@ -244,7 +272,8 @@ export function createPreview({ onEnded } = {}) {
         const end = Math.max(t1, t0 + 0.04);
         g.gain.cancelAndHoldAtTime?.(end);
         g.gain.setTargetAtTime(0, end, 0.035);
-        osc.connect(g).connect(tr.input);
+        osc.connect(g).connect(noteOut(tr, n));
+        noteVibrato(n, t0, end + 0.25)?.connect(osc.detune);
         osc.start(t0);
         osc.stop(end + 0.25);
     }

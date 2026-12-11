@@ -2,7 +2,7 @@
 // (araçlar, velocity şeridi, bilgi satırı), önizleme, .mid dışa aktarma. Düzenleyici ayrı bir pencereye
 // alınabilir (ikinci monitör); o pencerenin belgesini bu modül doldurur ve yönetir.
 import { t, formatDuration, formatClock } from "./i18n.js";
-import { $, escapeHtml, ICONS, toast, openMenu } from "./ui.js";
+import { $, escapeHtml, ICONS, toast, openMenu, closeMenu } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { formatPrecise, parseTime } from "./timecode.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
@@ -1033,7 +1033,8 @@ function startPreview() {
         offset: r.position,
         originals,
         originalLevel: levelPref("origLevel", 55) / 100,
-        midiLevel: levelPref("midiLevel", 100) / 100,
+        // MIDI seviyesi yalnızca orijinalle karışım içindir; kaydırıcı gizliyken MIDI tam sesle çalar.
+        midiLevel: r.originalWanted ? levelPref("midiLevel", 100) / 100 : 1,
         duration: r.data.duration
     });
     setPlayingUi(true);
@@ -1066,6 +1067,7 @@ export function togglePreview() {
 }
 
 function closeResult() {
+    closeNoteFx();
     if (!res) return;
     const r = res;
     flushSave(r);
@@ -1210,8 +1212,105 @@ function openInstMenu(btn) {
     (items.find(b => b.dataset.inst === cur) || items[0]).focus();
 }
 
-/** Nota paneline sağ tık: araçlar, düzenleme ve görünüm komutlarına hızlı erişim. */
+/* ---------------- Nota ayarları paneli (notaya sağ tık) ---------------- */
+
+let noteFxPanel = null;
+
+function closeNoteFx() {
+    const p = noteFxPanel;
+    if (!p) return;
+    noteFxPanel = null;
+    p.el.remove();
+    p.doc.removeEventListener("pointerdown", p.onDown, true);
+    p.win.removeEventListener("resize", closeNoteFx);
+    p.r.roll.endNoteFx();
+    p.r.roll.focus();
+}
+
+const FX_ROWS = [
+    // [ad, min, max, adım]
+    ["velocity", 1, 127, 1],
+    ["pan", -100, 100, 1],
+    ["vib", 0, 100, 1],
+    ["rate", 2, 10, 0.5],
+    ["tune", -100, 100, 1]
+];
+const fxText = (k, v) => k === "pan" ? (v === 0 ? t("midi.fx.panC") : t(v < 0 ? "midi.fx.panL" : "midi.fx.panR", { n: Math.abs(v) }))
+    : k === "vib" ? `${v}%` : k === "rate" ? `${v.toFixed(1)} Hz` : k === "tune" ? `${v > 0 ? "+" : ""}${v} cent` : String(v);
+const fxPatch = (k, v) => ({ velocity: { velocity: v }, pan: { pan: v / 100 }, vib: { vib: v / 100 }, rate: { rate: v }, tune: { tune: v } }[k]);
+
+/** Seçili notaların şiddet, pan, vibrato ve ince akort ayarları; değişiklik canlı uygulanır. */
+function openNoteFx(r, info) {
+    closeNoteFx();
+    closeMenu();
+    const sel = r.roll.selectionInfo();
+    if (!sel) return;
+    const canvas = r.el.querySelector("canvas.roll");
+    const d = canvas.ownerDocument, w = d.defaultView;
+    const tr = r.data.tracks.find(x => x.key === sel.track);
+    const fx = { pan: 0, vib: 0, rate: 5.5, tune: 0, ...sel.fx };
+    const values = { velocity: sel.velocity, pan: Math.round(fx.pan * 100), vib: Math.round(fx.vib * 100), rate: fx.rate, tune: Math.round(fx.tune) };
+    const el = d.createElement("div");
+    el.className = "ctx-menu note-fx";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-label", t("midi.fx.title"));
+    el.innerHTML = `
+        <div class="note-fx-head">
+            <strong>${escapeHtml(t("midi.fx.title"))}</strong>
+            <span>${escapeHtml(tr ? pitchLabel(tr, sel.pitch) : noteName(sel.pitch))}${sel.count > 1 ? " · " + escapeHtml(t("midi.fx.count", { n: sel.count })) : ""}</span>
+        </div>
+        ${FX_ROWS.map(([k, min, max, step]) => `
+            <label class="note-fx-row">
+                <span>${escapeHtml(t(`midi.fx.${k}`))}</span>
+                <input type="range" name="${k}" min="${min}" max="${max}" step="${step}" value="${values[k]}"${k === "rate" && !values.vib ? " disabled" : ""}>
+                <output data-fx-out="${k}">${escapeHtml(fxText(k, values[k]))}</output>
+            </label>`).join("")}
+        <div class="note-fx-foot">
+            <button class="btn btn-ghost btn-small" type="button" data-fx="reset">${ICONS.reset}<span>${escapeHtml(t("midi.fx.reset"))}</span></button>
+            <button class="btn btn-ghost btn-small" type="button" data-fx="more">${escapeHtml(t("midi.fx.more"))}</button>
+        </div>`;
+    d.body.appendChild(el);
+    const box = el.getBoundingClientRect();
+    el.style.left = `${Math.max(8, Math.min(info.clientX, w.innerWidth - box.width - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(info.clientY, w.innerHeight - box.height - 8))}px`;
+    const set = (k, v) => {
+        el.querySelector(`[data-fx-out="${k}"]`).textContent = fxText(k, v);
+        if (k === "vib") el.querySelector('input[name="rate"]').disabled = !v;
+    };
+    el.addEventListener("input", e => {
+        const k = e.target.name, v = Number(e.target.value);
+        if (!k) return;
+        set(k, v);
+        r.roll.applyNoteFx(fxPatch(k, v));
+    });
+    el.addEventListener("click", e => {
+        const b = e.target.closest("[data-fx]");
+        if (!b) return;
+        if (b.dataset.fx === "reset") {
+            for (const [k, v] of Object.entries({ pan: 0, vib: 0, rate: 5.5, tune: 0 })) {
+                el.querySelector(`input[name="${k}"]`).value = v;
+                set(k, v);
+            }
+            r.roll.applyNoteFx({ pan: 0, vib: 0, rate: 5.5, tune: 0 });
+        } else {
+            closeNoteFx();
+            openRollMenu(r, { ...info, menu: true });
+        }
+    });
+    el.addEventListener("keydown", e => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeNoteFx(); }
+        else e.stopPropagation();   // ok tuşları kaydırıcıda kalsın, düzenleyici kısayollarına gitmesin
+    });
+    const onDown = e => { if (!el.contains(e.target)) closeNoteFx(); };
+    d.addEventListener("pointerdown", onDown, true);
+    w.addEventListener("resize", closeNoteFx);
+    noteFxPanel = { el, doc: d, win: w, r, onDown };
+    el.querySelector("input")?.focus();
+}
+
+/** Nota paneline sağ tık: notada ince ayar paneli, boş yerde araç ve düzenleme menüsü. */
 function openRollMenu(r, info) {
+    if (info.onNote && !info.menu && !info.keyboard) { openNoteFx(r, info); return; }
     const roll = r.roll, canvas = r.el.querySelector("canvas.roll");
     const sel = roll.selectionSize > 0;
     const after = () => { updateSelectionUi(r, roll.selectionSize); roll.focus(); };
@@ -1231,6 +1330,7 @@ function openRollMenu(r, info) {
             { label: t("midi.legato"), icon: ICONS.legato, shortcut: "Ctrl+L", run: () => { roll.legato(); after(); } },
             { label: t("midi.menu.selectAll"), shortcut: "Ctrl+A", run: () => { roll.selectAll(); after(); } },
             { label: t("midi.delete"), icon: ICONS.trash, shortcut: "Del", danger: true, disabled: !sel, run: () => { roll.removeSelected(); after(); } },
+            { label: t("midi.menu.noteFx"), disabled: !sel, run: () => openNoteFx(r, info) },
             "-",
             { label: t("midi.menu.fit"), icon: ICONS.fit, shortcut: "0", run: () => { roll.fit(); roll.focus(); } },
             { label: t(fullscreen ? "midi.fullscreen.exit" : "midi.fullscreen"), icon: fullscreen ? ICONS.collapse : ICONS.expand, shortcut: "F", run: () => setFullscreen(!fullscreen) }
