@@ -3,6 +3,7 @@
 const fs = require("fs");
 const ort = require("onnxruntime-node");
 const bp = require("./basicPitch");
+const { transcribeDrums } = require("./drums");
 const { detectTempo } = require("./tempo");
 
 const port = process.parentPort;
@@ -25,11 +26,14 @@ async function run(job) {
     const tracks = [];
     for (const src of job.sources) {
         const share = src.samples.length / total;
-        const notes = await bp.transcribe(session, src.samples, src.options, {
+        const hooks = {
             ort,
             isCancelled: () => cancelled,
             onProgress: f => progress("transcribe", 0.05 + 0.85 * ((done + f * src.samples.length) / total), { source: src.key })
-        });
+        };
+        const notes = src.options?.drums
+            ? transcribeDrums(src.samples, src.options, hooks)
+            : await bp.transcribe(session, src.samples, src.options, hooks);
         done += src.samples.length;
         tracks.push({ key: src.key, notes });
         progress("transcribe", 0.05 + 0.85 * (done / total), { source: src.key, share });

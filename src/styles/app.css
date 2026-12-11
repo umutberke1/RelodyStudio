@@ -126,7 +126,8 @@ mark { background: var(--accent-wash); color: var(--accent-strong); border-radiu
 
 /* ---------- Ana alan ---------- */
 .main { min-width: 0; overflow-y: auto; outline: none; }
-.main-inner { --gutter: var(--sp-6); max-width: 1080px; margin: 0 auto; padding: 0 var(--gutter) var(--sp-7); }
+/* Tam ekranda ve geniş monitörde kenarlarda boşluk kalmasın: içerik pencere genişliğini doldurur. */
+.main-inner { --gutter: var(--sp-6); margin: 0; padding: 0 var(--gutter) var(--sp-7); }
 
 /* Karşılama */
 .welcome { min-height: 100%; display: grid; place-items: center; padding: var(--sp-6); }

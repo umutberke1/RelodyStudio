@@ -15,6 +15,8 @@ export const ICONS = {
     redo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 4v3.5H9.5"/><path d="M12.6 7.5A5 5 0 1 0 13 10"/></svg>',
     download: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>',
     minus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>',
+    expand: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg>',
+    collapse: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 6.5h-4v-4M9.5 6.5l4-4M2.5 9.5h4v4M6.5 9.5l-4 4"/></svg>',
     fit: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"/></svg>',
     midi: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.2"/><path d="M5.5 3v6M8 3v6M10.5 3v6M4.25 9v4M6.75 9v4M9.25 9v4M11.75 9v4"/></svg>',
     undo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3 2.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 6h7a4 4 0 0 1 0 8H7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
@@ -28,8 +30,81 @@ export const ICONS = {
     follow: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M3 5l-1.5 3L3 11M13 5l1.5 3L13 11"/></svg>',
     reveal: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.5h4.9A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.5 8.5 8 7l1.5 1.5"/></svg>',
     chevron: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>',
+    crop: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 1.5v9a1 1 0 0 0 1 1h9M1.5 4.5h9a1 1 0 0 1 1 1v9"/></svg>',
+    zoomRegion: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11"/><rect x="5.5" y="5.5" width="5" height="5" rx="0.5"/></svg>',
+    pencil: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>',
+    eraser: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 13.5h7.5M2.8 9.7l6-6a1.2 1.2 0 0 1 1.7 0l2.8 2.8a1.2 1.2 0 0 1 0 1.7l-5.3 5.3H5.6L2.8 11.4a1.2 1.2 0 0 1 0-1.7z"/><path d="M6.2 6.3l4.5 4.5"/></svg>',
+    copy: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 5.5V3.7a1.2 1.2 0 0 0-1.2-1.2H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8"/></svg>',
+    paste: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="11" rx="1.2"/><path d="M6 3V2h4v1M5.5 7.5h5M5.5 10h3.5"/></svg>',
+    legato: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="9" width="4" height="2.5" rx=".6"/><rect x="6.5" y="5" width="4" height="2.5" rx=".6"/><path d="M5.5 10.2h1M10.5 6.2h4"/></svg>',
+    detach: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="4.5" width="9.5" height="9" rx="1.2"/><path d="M8.5 2h5.5v5.5M14 2 8 8"/></svg>',
+    attach: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.2"/><path d="M10.5 6 6 10.5M6 7v3.5h3.5"/></svg>',
+    solo: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 9.5V7a5 5 0 0 1 10 0v2.5"/><rect x="2" y="9" width="3" height="4.5" rx="1"/><rect x="11" y="9" width="3" height="4.5" rx="1"/></svg>',
+    mute: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6h2.5L8 3.5v9L5 10H2.5z"/><path d="M10.5 6l4 4M14.5 6l-4 4"/></svg>',
+    reset: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4v3.5h3.5"/><path d="M3.4 7.5A5 5 0 1 1 3 10"/></svg>',
     volume: '<svg viewBox="0 0 16 16" aria-hidden="true" class="volume-icon"><path d="M2.5 6h2.5L8 3.5v9L5 10H2.5z"/><path d="M10.5 6a3 3 0 0 1 0 4M12.3 4.2a5.5 5.5 0 0 1 0 7.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
 };
+
+/* ---------------- Açılır menü ---------------- */
+
+let openMenuState = null;
+
+export function closeMenu() {
+    const st = openMenuState;
+    if (!st) return;
+    openMenuState = null;
+    st.el.remove();
+    st.doc.removeEventListener("pointerdown", st.onDown, true);
+    st.doc.removeEventListener("scroll", st.onScroll, true);
+    st.win.removeEventListener("resize", closeMenu);
+    st.win.removeEventListener("blur", closeMenu);
+    st.restoreFocus?.focus?.({ preventScroll: true });
+}
+
+/**
+ * Sağ tık / düğme menüsü. items: [{ label, icon?, run(), disabled?, danger? } | "-" (ayraç)]
+ * x, y: istemci koordinatları; doc: menünün açılacağı belge (ayrılmış pencerede o pencerenin belgesi).
+ * title: menünün üstündeki soluk başlık.
+ */
+export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null }) {
+    closeMenu();
+    const win = doc.defaultView;
+    const el = doc.createElement("div");
+    el.className = "ctx-menu";
+    el.setAttribute("role", "menu");
+    el.innerHTML = (title ? `<div class="ctx-label" title="${escapeHtml(title)}">${escapeHtml(title)}</div>` : "")
+        + items.map((it, i) => it === "-" ? "<hr>" : `<button type="button" role="menuitem" class="ctx-item${it.danger ? " is-danger" : ""}" data-i="${i}"${it.disabled ? " disabled" : ""}>${it.icon || ""}<span>${escapeHtml(it.label)}</span></button>`).join("");
+    doc.body.appendChild(el);
+    const r = el.getBoundingClientRect();
+    el.style.left = `${Math.max(8, Math.min(x, win.innerWidth - r.width - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(y, win.innerHeight - r.height - 8))}px`;
+    const buttons = [...el.querySelectorAll(".ctx-item:not(:disabled)")];
+    el.addEventListener("click", e => {
+        const btn = e.target.closest("[data-i]");
+        if (!btn || btn.disabled) return;
+        const item = items[Number(btn.dataset.i)];
+        closeMenu();
+        item.run?.();
+    });
+    el.addEventListener("keydown", e => {
+        const i = buttons.indexOf(doc.activeElement);
+        const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
+        if (to !== undefined) buttons[(to + buttons.length) % buttons.length]?.focus();
+        else if (e.key === "Escape" || e.key === "Tab") closeMenu();
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+    });
+    const onDown = e => { if (!el.contains(e.target)) closeMenu(); };
+    doc.addEventListener("pointerdown", onDown, true);
+    // Menü sabit konumlu: altındaki sayfa kayarsa ait olduğu öğeden kopar, kapat.
+    const onScroll = e => { if (!el.contains(e.target)) closeMenu(); };
+    doc.addEventListener("scroll", onScroll, true);
+    win.addEventListener("resize", closeMenu);
+    win.addEventListener("blur", closeMenu);
+    openMenuState = { el, doc, win, onDown, onScroll, restoreFocus };
+    buttons[0]?.focus({ preventScroll: true });
+}
 
 /* ---------------- Bildirimler ---------------- */
 

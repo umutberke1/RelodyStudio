@@ -707,7 +707,7 @@ async function saveMeta(id, meta) {
 const SECTIONS = [
     { id: "source", key: "sections.source", target: () => $("#main .player") },
     { id: "stems", key: "sections.stems", target: () => $("#stem-section") },
-    { id: "midi", key: "sections.midi", target: () => $("#midi-section") }
+    { id: "midi", key: "sections.midi", target: () => $("#midi-section") || $("#midi-placeholder") }
 ];
 
 function sectionNav(p) {
@@ -746,6 +746,7 @@ function setupSectionNav() {
 
 /** keyboard: düğme klavyeyle etkinleştirildiyse odak da bölüme taşınır. */
 function goToSection(id, keyboard) {
+    if (id === "midi" && midi.isDetached()) midi.focusWindow();
     const el = SECTIONS.find(s => s.id === id)?.target();
     if (!el) return;
     const head = $("#main .project-head"), main = $("#main");
@@ -1128,45 +1129,53 @@ function bindEvents() {
         else if (action === "redo") runHistory("redo");
     });
 
-    document.addEventListener("keydown", e => {
-        if (e.defaultPrevented) return;   // yerel işleyici (ör. dalga formu) tuşu zaten işledi
-        const custom = state.settings.shortcuts;
-        const act = shortcuts.actionFor(e, custom);
-        if (act === "help") { e.preventDefault(); help.openHelp(); return; }
-        if (document.querySelector("dialog[open]")) return;
-        const typing = e.target.closest?.("input, textarea, [contenteditable]");   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
-        if (act && typing && !shortcuts.worksWhileTyping(act, custom)) return;
-        // Eylem işlendiyse true döner; false ise tuş olduğu gibi (düğme, mikser vb.) kalır.
-        const handled = {
-            settings: () => { openSettings(); return true; },
-            add: () => { pickFiles(); return true; },
-            search: () => { $("#search").focus(); return true; },
-            undo: () => { runHistory("undo"); return true; },
-            redo: () => { runHistory("redo"); return true; },
-            play: () => !e.target.closest("button, [role=listbox]") && (togglePlay(e.target), true),
-            rename: () => { startRename(); return true; },
-            remove: () => (selected() || state.multi.size) && (removeSelected(), true),
-            regionStart: () => !!view && (view.setRegionEdge("start"), true),
-            regionEnd: () => !!view && (view.setRegionEdge("end"), true),
-            playRegion: () => !!view?.region && (view.playRegion(), true),
-            seekBack: () => seekBy(-5),
-            seekForward: () => seekBy(5),
-            seekStart: () => seekBy(-1e9),
-            zoomIn: () => !!view && (view.zoomIn(), true),
-            zoomOut: () => !!view && (view.zoomOut(), true),
-            zoomFit: () => !!view && (view.zoomFit(), true),
-            prevProject: () => stepProject(-1),
-            nextProject: () => stepProject(1),
-            goSource: () => goSection("source"),
-            goStems: () => goSection("stems"),
-            goMidi: () => goSection("midi"),
-            reveal: () => !!selected() && (api.library.reveal(state.selectedId).catch(reportError), true)
-        }[act]?.();
-        if (handled) { e.preventDefault(); return; }
-        if (typing) return;
-        if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
-        else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
-    });
+    document.addEventListener("keydown", onGlobalKey);
+}
+
+/** Genel kısayollar. Ayrılmış MIDI penceresindeki tuşlar da buraya iletilir (fromMidiWindow). */
+function onGlobalKey(e, fromMidiWindow = false) {
+    if (e.defaultPrevented) return;   // yerel işleyici (ör. dalga formu) tuşu zaten işledi
+    const custom = state.settings.shortcuts;
+    const act = shortcuts.actionFor(e, custom);
+    if (act === "help") { e.preventDefault(); help.openHelp(); return; }
+    if (document.querySelector("dialog[open]")) return;
+    const typing = e.target.closest?.("input, textarea, [contenteditable]");   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
+    if (act && typing && !shortcuts.worksWhileTyping(act, custom)) return;
+    if (fromMidiWindow) {
+        // Ayrı pencerede: boşluk MIDI önizlemesini çalar; şarkı silme/adlandırma gibi kitaplık işlemleri yapılmaz.
+        if (act === "play" && !e.target.closest("button")) { e.preventDefault(); midi.togglePreview(); return; }
+        if (!["undo", "redo", "settings", "goSource", "goStems", "goMidi"].includes(act)) return;
+    }
+    // Eylem işlendiyse true döner; false ise tuş olduğu gibi (düğme, mikser vb.) kalır.
+    const handled = {
+        settings: () => { openSettings(); return true; },
+        add: () => { pickFiles(); return true; },
+        search: () => { $("#search").focus(); return true; },
+        undo: () => { runHistory("undo"); return true; },
+        redo: () => { runHistory("redo"); return true; },
+        play: () => !e.target.closest("button, [role=listbox]") && (togglePlay(e.target), true),
+        rename: () => { startRename(); return true; },
+        remove: () => (selected() || state.multi.size) && (removeSelected(), true),
+        regionStart: () => !!view && (view.setRegionEdge("start"), true),
+        regionEnd: () => !!view && (view.setRegionEdge("end"), true),
+        playRegion: () => !!view?.region && (view.playRegion(), true),
+        seekBack: () => seekBy(-5),
+        seekForward: () => seekBy(5),
+        seekStart: () => seekBy(-1e9),
+        zoomIn: () => !!view && (view.zoomIn(), true),
+        zoomOut: () => !!view && (view.zoomOut(), true),
+        zoomFit: () => !!view && (view.zoomFit(), true),
+        prevProject: () => stepProject(-1),
+        nextProject: () => stepProject(1),
+        goSource: () => goSection("source"),
+        goStems: () => goSection("stems"),
+        goMidi: () => goSection("midi"),
+        reveal: () => !!selected() && (api.library.reveal(state.selectedId).catch(reportError), true)
+    }[act]?.();
+    if (handled) { e.preventDefault(); return; }
+    if (typing) return;
+    if (!e.target.closest("[role=listbox], [role=slider], button") && mixer.handleKey(e)) e.preventDefault();
+    else if (e.key === "?") { e.preventDefault(); help.openHelp(); }
 }
 
 /** Çalan kaynağa (orijinal ya da mikser) göre ileri/geri sarar. */
@@ -1224,6 +1233,18 @@ async function start() {
             onSaved: project => {
                 const i = state.projects.findIndex(p => p.id === project.id);
                 if (i >= 0) state.projects[i] = project;
+            },
+            // Stem kırpma bölgesi değişince açık MIDI formu yeni seçenekleri göstersin.
+            onRegion: project => midi.refresh(project),
+            // Sağ tık → "MIDI'ye dönüştür": yalnızca bu stem, kapsam sorulur.
+            onConvertMidi: (project, key) => {
+                if (midi.isBusy()) { toast(t("midi.blocked.busy"), { error: true }); return; }
+                const current = state.projects.find(p => p.id === project.id) || project;
+                const go = () => midi.startWith(current, [key]).then(() => requestAnimationFrame(() => goToSection("midi")));
+                if (current.midi) {
+                    confirmDialog({ title: t("ctx.midi.replaceTitle"), body: t("ctx.midi.replaceBody"), ok: t("ctx.midi.replaceOk") })
+                        .then(ok => { if (ok) go(); });
+                } else go();
             }
         }
     });
@@ -1234,7 +1255,8 @@ async function start() {
         saveSettings,
         rerenderLibrary: renderLibrary,
         confirm: confirmDialog,
-        onPreviewPlay: () => { view?.audio.pause(); mixer.pause(); }
+        onPreviewPlay: () => { view?.audio.pause(); mixer.pause(); },
+        onKey: onGlobalKey
     });
     exportDialog.init();
     bindEvents();

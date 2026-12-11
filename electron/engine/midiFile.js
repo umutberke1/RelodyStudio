@@ -30,7 +30,8 @@ function trackData(events) {
 
 /**
  * song: { name, bpm, firstBeat, quantize (vuruş cinsinden ızgara, 0 = kapalı),
- *         tracks: [{ name, program, notes: [[pitch, start, end, velocity]] }] }
+ *         tracks: [{ name, program, drum?, notes: [[pitch, start, end, velocity]] }] }
+ * drum: true olan iz General MIDI davul kanalına (10) yazılır.
  */
 function writeMidi(song) {
     const bpm = Math.min(300, Math.max(20, song.bpm || 120));
@@ -47,8 +48,11 @@ function writeMidi(song) {
     ];
     const chunks = [chunk("MTrk", trackData(conductor))];
 
-    song.tracks.forEach((tr, i) => {
-        const ch = i >= 9 ? i + 1 : i;   // kanal 10 (davul) boş kalır
+    let melodic = 0;
+    song.tracks.forEach(tr => {
+        // Davul izi kanal 10'a (dizin 9); diğerleri sırayla, kanal 10 atlanarak.
+        const ch = tr.drum ? 9 : melodic >= 9 ? melodic + 1 : melodic;
+        if (!tr.drum) melodic++;
         if (ch > 15) throw new Error("Too many tracks");
         // Aynı perdede üst üste binen notalar: önceki, sonrakinin başında biter.
         const notes = tr.notes
@@ -63,7 +67,7 @@ function writeMidi(song) {
         }
         const events = [
             { tick: 0, order: 0, data: [0xff, 0x03, ...vlq(text(tr.name).length), ...text(tr.name)] },
-            { tick: 0, order: 0, data: [0xc0 | ch, (tr.program ?? 0) & 0x7f] }
+            ...(tr.drum ? [] : [{ tick: 0, order: 0, data: [0xc0 | ch, (tr.program ?? 0) & 0x7f] }])
         ];
         for (const n of notes) {
             if (n.b <= n.a) continue;   // aynı ızgara karesine sıkışan tekrar

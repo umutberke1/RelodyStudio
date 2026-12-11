@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <!-- Ayrılmış MIDI düzenleyicisi. Kendi betiği yoktur: ana pencere bu belgeyi doldurur ve yönetir. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; media-src 'self' media:; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <title>Relody Studio · MIDI</title>
+    <link rel="stylesheet" href="styles/tokens.css">
+    <link rel="stylesheet" href="styles/app.css">
+    <link rel="stylesheet" href="styles/studio.css">
+    <link rel="stylesheet" href="styles/relody.css">
+</head>
+<body class="midi-window">
+    <header class="titlebar">
+        <img class="titlebar-mark" src="assets/app-icon.png" alt="" width="18" height="18">
+        <span class="titlebar-title" id="midi-window-title">Relody Studio · MIDI</span>
+    </header>
+    <main id="midi-window-main" class="midi-window-main" tabindex="-1"></main>
+    <dialog id="midi-export-dialog" class="dialog dialog-wide"></dialog>
+    <dialog id="midi-scope-dialog" class="dialog dialog-wide"></dialog>
+</body>
+</html>

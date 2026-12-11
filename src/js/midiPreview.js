@@ -26,6 +26,19 @@ export const INSTRUMENTS = {
 };
 export const INSTRUMENT_KEYS = ["auto", ...Object.keys(INSTRUMENTS)];
 
+// Davul kiti (General MIDI perdeleri): kick ve tom perde düşen sinüs, snare gürültü + gövde,
+// hi-hat ve ziller tiz geçiren gürültü. { kind, decay sn, f0 Hz (ton), cutoff Hz (gürültü) }
+const KICKS = new Set([35, 36]), SNARES = new Set([37, 38, 39, 40]), TOMS = { 41: 80, 43: 95, 45: 115, 47: 135, 48: 160, 50: 190 };
+function drumVoice(p) {
+    if (KICKS.has(p)) return { kind: "kick", decay: 0.32 };
+    if (SNARES.has(p)) return { kind: "snare", decay: p === 37 ? 0.06 : 0.18 };
+    if (TOMS[p]) return { kind: "tom", decay: 0.35, f0: TOMS[p] };
+    if (p === 42 || p === 44) return { kind: "noise", decay: 0.05, cutoff: 7500, level: 0.5 };
+    if (p === 46) return { kind: "noise", decay: 0.32, cutoff: 7000, level: 0.45 };
+    if (p === 51 || p === 53 || p === 59) return { kind: "noise", decay: 0.6, cutoff: 6000, level: 0.3 };
+    return { kind: "noise", decay: 1.3, cutoff: 4500, level: 0.45 };   // crash, splash, china ve diğerleri
+}
+
 const hz = p => 440 * 2 ** ((p - 69) / 12);
 
 export function createPreview({ onEnded } = {}) {
@@ -33,6 +46,54 @@ export function createPreview({ onEnded } = {}) {
     let run = null;   // { bus, startAt, offset, timer, tracks, origin }
 
     const ensure = () => (ctx ||= new AudioContext({ latencyHint: "playback" }));
+    let noise = null;   // 1 sn beyaz gürültü (davul sesleri için, bağlam başına bir kez)
+    const noiseBuffer = () => {
+        if (noise?.sampleRate === ctx.sampleRate && noise.ctx === ctx) return noise.buffer;
+        const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+        const d = buffer.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        noise = { buffer, sampleRate: ctx.sampleRate, ctx };
+        return buffer;
+    };
+
+    function voiceDrum(tr, n, t0) {
+        const v = drumVoice(n[0]);
+        const amp = (v.level ?? 0.9) * (0.2 + 0.8 * (n[3] / 127) ** 1.3);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(amp, t0);
+        g.gain.setTargetAtTime(0, t0 + 0.002, v.decay / 3);
+        g.connect(tr.input);
+        const end = t0 + v.decay * 2 + 0.05;
+        if (v.kind === "kick" || v.kind === "tom") {
+            const osc = ctx.createOscillator();
+            const f0 = v.f0 || 55;
+            osc.frequency.setValueAtTime(f0 * 2.6, t0);
+            osc.frequency.exponentialRampToValueAtTime(f0, t0 + 0.08);
+            osc.connect(g);
+            osc.start(t0);
+            osc.stop(end);
+            return;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuffer();
+        const f = ctx.createBiquadFilter();
+        f.type = "highpass";
+        f.frequency.value = v.kind === "snare" ? 1200 : v.cutoff;
+        src.connect(f).connect(g);
+        src.start(t0, Math.random() * 0.5);
+        src.stop(end);
+        if (v.kind === "snare") {
+            const body = ctx.createOscillator(), bg = ctx.createGain();
+            body.type = "triangle";
+            body.frequency.setValueAtTime(220, t0);
+            body.frequency.exponentialRampToValueAtTime(170, t0 + 0.05);
+            bg.gain.setValueAtTime(amp * 0.7, t0);
+            bg.gain.setTargetAtTime(0, t0 + 0.002, 0.03);
+            body.connect(bg).connect(tr.input);
+            body.start(t0);
+            body.stop(t0 + 0.2);
+        }
+    }
 
     function schedule() {
         if (!run) return;
@@ -48,7 +109,7 @@ export function createPreview({ onEnded } = {}) {
                 const t1 = run.startAt + (n[2] - run.offset);
                 // Geç kalan ya da oynatma konumundan önce başlamış nota: hâlâ sürüyorsa kalan kısmı çalınır.
                 const at = Math.max(t0, now, run.startAt);
-                if (t1 - at < 0.05) continue;
+                if (t1 - at < 0.05 && !(tr.drum && at - t0 < 0.03)) continue;
                 voice(tr, n, at, t1);
             }
         }
@@ -59,6 +120,7 @@ export function createPreview({ onEnded } = {}) {
     }
 
     function voice(tr, n, t0, t1) {
+        if (tr.drum) return voiceDrum(tr, n, t0);
         const inst = tr.inst;
         if (!inst) return voiceBasic(tr, n, t0, t1);
         const amp = inst.level * (0.25 + 0.75 * (n[3] / 127) ** 1.4);
@@ -164,7 +226,7 @@ export function createPreview({ onEnded } = {}) {
             // uzun nota susmasın). Notalar başlangıca göre sıralı; bitmiş olanlar schedule'da atlanır.
             let i = 0;
             while (i < t.notes.length && t.notes[i][1] < offset - 30) i++;
-            return { key: t.key, notes: t.notes, i, gain, input, inst };
+            return { key: t.key, notes: t.notes, i, gain, input, inst, drum: t.instrument === "drums" };
         });
         const origins = [];
         for (const o of originals) {

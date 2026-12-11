@@ -296,6 +296,21 @@ const updateRegion = (id, region) => serialize(id, async () => {
     return withStatus(project);
 });
 
+/**
+ * Stem'lerin kendi zaman çizelgesindeki kırpma bölgesi (stem başından sn) ya da null. Stem'ler yeniden
+ * ayrılınca ya da unutulunca stems kaydıyla birlikte silinir.
+ */
+const updateStemRegion = (id, region) => serialize(id, async () => {
+    const project = await readProject(id);
+    if (!project.stems) throw Object.assign(new Error("Project has no stems"), { code: "NO_STEMS" });
+    const first = project.stems.parts?.[project.stems.order[0]];
+    const duration = first?.length && project.stems.sampleRate ? first.length / project.stems.sampleRate : Infinity;
+    project.stems.crop = cleanRegion(region, duration);
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return withStatus(project);
+});
+
 /** Taşınmış ya da yeniden adlandırılmış orijinal dosyayı yeniden bağlar. */
 const relink = (id, file) => serialize(id, async () => {
     const ext = path.extname(String(file)).toLowerCase();
@@ -590,6 +605,6 @@ async function migrateLegacy(oldDir) {
 
 module.exports = {
     AUDIO_EXTENSIONS, PROJECT_FILE, init, getRoot, isValidId, assertId, projectDir, sourcePath, list, get, readProject,
-    cleanRegion, importFiles, rename, updateMeta, updateRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
+    cleanRegion, importFiles, rename, updateMeta, updateRegion, updateStemRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
     exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
 };

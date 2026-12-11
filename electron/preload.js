@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("studio", {
         rename: (id, name) => ipcRenderer.invoke("library:rename", id, name),
         updateMeta: (id, meta) => ipcRenderer.invoke("library:update-meta", id, meta),
         updateRegion: (id, region) => ipcRenderer.invoke("library:update-region", id, region),
+        updateStemRegion: (id, region) => ipcRenderer.invoke("library:update-stem-region", id, region),
         analyzeTempo: (id, samples) => ipcRenderer.invoke("analysis:tempo", id, samples),
         remove: id => ipcRenderer.invoke("library:remove", id),
         reveal: id => ipcRenderer.invoke("library:reveal", id),

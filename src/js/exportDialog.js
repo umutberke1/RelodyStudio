@@ -5,6 +5,7 @@ import { $, escapeHtml, ICONS, toast } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { mixInto, normalize, peak } from "./mixMath.js";
 import { dbToGain, isAudible } from "./mixer.js";
+import { regionText } from "./region.js";
 
 const api = window.studio;
 const FORMATS = ["wav24", "wav32f", "wav16", "flac24", "mp3"];
@@ -14,7 +15,8 @@ let listening = false;
 
 const dialog = () => $("#export-dialog");
 
-export function open(project, mix) {
+/** opts: { keys: yalnızca bu stem'ler (sağ tık menüsünden), region: stem kırpma bölgesiyle başla } */
+export function open(project, mix, opts = {}) {
     if (!listening) { api.exporter.onEvent(onEvent); listening = true; }
     if (state?.phase === "working") { dialog().showModal(); return; }
     const saved = JSON.parse(localStorage.getItem("export.form") || "{}");
@@ -22,11 +24,13 @@ export function open(project, mix) {
     state = {
         project, mix,
         form: {
-            mode: saved.mode === "mix" ? "mix" : "files",
+            mode: opts.keys?.length ? "files" : saved.mode === "mix" ? "mix" : "files",
             format: FORMATS.includes(saved.format) ? saved.format : "wav24",
             applyMix: saved.applyMix === true,
             normalize: saved.normalize === true,
-            keys: saved.mode === "mix" && audible.length ? audible : [...project.stems.order]
+            keys: opts.keys?.length ? opts.keys.filter(k => project.stems.order.includes(k))
+                : saved.mode === "mix" && audible.length ? audible : [...project.stems.order],
+            cropOnly: Boolean(opts.region && project.stems.crop)
         },
         phase: "form", jobId: null, cancelled: false, results: null, error: null, fraction: 0
     };
@@ -66,6 +70,11 @@ function render() {
                     <span class="field-label">${escapeHtml(t("export.format"))}</span>
                     <select name="export-format">${formats}</select>
                 </label>
+                ${p.stems.crop ? `<fieldset class="field">
+                    <legend>${escapeHtml(t("export.range"))}</legend>
+                    <label class="radio"><input type="radio" name="export-range" value="all"${f.cropOnly ? "" : " checked"}><span>${escapeHtml(t("export.range.all"))}</span></label>
+                    <label class="radio"><input type="radio" name="export-range" value="crop"${f.cropOnly ? " checked" : ""}><span>${escapeHtml(t("export.range.crop", { range: regionText(p.stems.crop) }))}</span></label>
+                </fieldset>` : ""}
                 <div class="field">
                     ${f.mode === "files" ? `<label class="check"><input type="checkbox" name="export-apply"${f.applyMix ? " checked" : ""}><span>${escapeHtml(t("export.applyMix"))}</span></label>` : `<p class="dialog-note">${escapeHtml(t("export.mixNote"))}</p>`}
                     <label class="check"><input type="checkbox" name="export-normalize"${f.normalize ? " checked" : ""}><span>${escapeHtml(t("export.normalize"))}</span></label>
@@ -106,13 +115,22 @@ function render() {
 /** Kabaca çıktı boyutu: 44,1 kHz stereo. */
 function estimateBytes() {
     const f = state.form, st = state.project.stems;
-    const seconds = st.parts[st.order[0]].length / st.sampleRate;
+    const seconds = f.cropOnly && st.crop ? st.crop.end - st.crop.start : st.parts[st.order[0]].length / st.sampleRate;
     const perSecond = { wav24: 44100 * 2 * 3, wav32f: 44100 * 2 * 4, wav16: 44100 * 2 * 2, flac24: 44100 * 2 * 3 * 0.6, mp3: 40000 }[f.format];
     const files = f.mode === "mix" ? Math.min(1, f.keys.length) : f.keys.length;
     return seconds * perSecond * files;
 }
 
 /* ---------------- Çalıştırma ---------------- */
+
+/** Stem kırpma bölgesi seçiliyse kanalları o aralığa indirir. */
+function cropChannels(channels, project) {
+    const c = state.form.cropOnly ? project.stems.crop : null;
+    if (!c) return channels;
+    const rate = project.stems.sampleRate;
+    const a = Math.max(0, Math.floor(c.start * rate)), b = Math.min(channels[0].length, Math.ceil(c.end * rate));
+    return channels.map(ch => ch.slice(a, Math.max(a, b)));
+}
 
 async function decodeStem(project, key) {
     const st = project.stems;
@@ -157,11 +175,11 @@ async function go() {
         const items = [];
         const keys = st.order.filter(k => f.keys.includes(k));
         if (f.mode === "mix") {
-            const length = st.parts[keys[0]].length;
-            const out = [new Float32Array(length), new Float32Array(length)];
+            let out = null;
             for (const [i, key] of keys.entries()) {
                 setStage(t("export.decodingStem", { stem: stemLabel(key) }), (0.4 * i) / keys.length);
-                const ch = await decodeStem(p, key);
+                const ch = cropChannels(await decodeStem(p, key), p);
+                out ??= [new Float32Array(ch[0].length), new Float32Array(ch[0].length)];
                 if (state.cancelled) return finishCancelled();
                 const s = state.mix[key];
                 mixInto(out, ch, dbToGain(s.gain), s.pan);
@@ -171,7 +189,7 @@ async function go() {
         } else {
             for (const [i, key] of keys.entries()) {
                 setStage(t("export.decodingStem", { stem: stemLabel(key) }), (0.4 * i) / keys.length);
-                let ch = await decodeStem(p, key);
+                let ch = cropChannels(await decodeStem(p, key), p);
                 if (state.cancelled) return finishCancelled();
                 if (f.applyMix) {
                     const s = state.mix[key];
@@ -244,6 +262,7 @@ export function init() {
         else if (el.name === "export-format") f.format = el.value;
         else if (el.name === "export-apply") f.applyMix = el.checked;
         else if (el.name === "export-normalize") f.normalize = el.checked;
+        else if (el.name === "export-range") f.cropOnly = el.value === "crop";
         else if (el.name === "export-stem") f.keys = [...d.querySelectorAll('input[name="export-stem"]:checked')].map(i => i.value);
         render();
     });

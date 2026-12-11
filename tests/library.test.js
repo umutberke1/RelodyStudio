@@ -174,6 +174,11 @@ test("deleted stem files are detected; missing ones can be dropped or the record
     await library.updateMix(p.id, { vocals: { gain: -3 }, drums: { gain: 2 } });
     assert.deepEqual((await library.get(p.id)).stems.missing, []);
 
+    // Stem kırpma bölgesi stem süresine kırpılır, çok kısa olanı silinir.
+    const withRate = await library.updateStemRegion(p.id, { start: 1, end: 2.5 });
+    assert.deepEqual(withRate.stems.crop, { start: 1, end: 2.5 });
+    assert.equal((await library.updateStemRegion(p.id, { start: 1, end: 1.2 })).stems.crop, null);
+
     await fs.rm(path.join(dir, "Stems", "Vocals.flac"));
     assert.deepEqual((await library.get(p.id)).stems.missing, ["vocals"]);
     const kept = await library.dropMissingStems(p.id);

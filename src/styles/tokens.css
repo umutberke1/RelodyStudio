@@ -63,9 +63,9 @@
     --font-display: var(--font-ui);
     --font-mono: var(--font-ui);
 
-    --fs-xs: 11px;
-    --fs-sm: 12px;
-    --fs-md: 13px;
+    --fs-xs: 12px;
+    --fs-sm: 13px;
+    --fs-md: 14px;
     --fs-lg: 15px;
     --fs-xl: 20px;
     --fs-2xl: 28px;
@@ -83,7 +83,7 @@
     --radius-lg: 12px;
 
     --titlebar-h: 40px;
-    --control-h: 32px;
+    --control-h: 36px;
 
     --ease-out: cubic-bezier(0.22, 0.8, 0.2, 1);
     --dur-fast: 120ms;

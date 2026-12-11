@@ -1,7 +1,9 @@
 // Piyano rulosu: notalar iz rengiyle, vuruş/ölçü ızgarası, oynatma çizgisi; nota seçme ve düzenleme.
 // Zaman yatay, perde dikey. Sağ (ya da orta) tuşla sürükleme görünümü kaydırır.
 // Seç aracı: notayı tıkla/sürükle (taşı), sağ kenarından sürükle (uzat), boşlukta sürükle (çoklu seçim),
-// boşlukta çift tıkla (nota ekle). Yakınlaştır aracı: sürükleyerek pencere seç, çift tıkla sığdır.
+// boşlukta çift tıkla (nota ekle). Kalem: tıkla ya da sürükleyerek nota çiz. Silgi: tıkla/sürükle sil.
+// Yakınlaştır aracı: sürükleyerek pencere seç, çift tıkla sığdır. Alttaki velocity şeridinde çubukları
+// sürükleyerek şiddet çizilir (seçim varsa yalnızca seçili notalar).
 
 const KEYS_W = 44;
 const RULER_H = 22;
@@ -9,6 +11,8 @@ const MAX_PPS = 1200;
 const MIN_SPAN = 6;     // dikeyde en az görünen perde aralığı
 const EDGE = 6;         // notanın sağ kenarında uzatma tutamacı (piksel)
 const DRAG_MIN = 4;
+const VEL_H = 72;       // velocity şeridi yüksekliği
+const TOOLS = ["select", "draw", "erase", "zoom"];
 const NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const BLACK = new Set([1, 3, 6, 8, 10]);
 export const noteName = p => `${NAMES[p % 12]}${Math.floor(p / 12) - 1}`;
@@ -26,6 +30,8 @@ function cssVar(name) {
  */
 export function createPianoRoll(canvas, scroller, hooks = {}) {
     const ctx = canvas.getContext("2d");
+    // Ayrılmış pencerede de doğru çalışsın: zamanlayıcı, ölçüm ve piksel oranı tuvalin penceresinden.
+    const view = canvas.ownerDocument.defaultView || window;
     const spacer = scroller.firstElementChild;
     const colors = {
         accent: cssVar("--accent"),
@@ -48,11 +54,15 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     let expectedLeft = 0;          // kaydırma çubuğuna son yazılan değer (kendi olayımızı ayırt etmek için)
     const selection = new Map();   // nota dizisi → iz
     let activeKey = null;          // yeni notanın ekleneceği iz
+    let velLane = hooks.velocityLane ?? true;
+    let clipboard = null;          // [{ key, note }] (kopyalanan notalar, ilk notanın başına göre)
 
     const width = () => canvas.clientWidth;
     const height = () => canvas.clientHeight;
     const laneW = () => Math.max(1, width() - KEYS_W);
-    const rowH = () => (height() - RULER_H) / (hi - lo + 1);
+    const laneH = () => (velLane ? VEL_H : 0);
+    const notesBottom = () => height() - laneH();
+    const rowH = () => (notesBottom() - RULER_H) / (hi - lo + 1);
     const visibleSec = () => laneW() / pps;
     const minPps = () => laneW() / Math.max(1, data.duration);
     const maxScroll = () => Math.max(0, data.duration - visibleSec());
@@ -111,7 +121,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     }
 
     function request() {
-        if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); });
+        if (!raf) raf = view.requestAnimationFrame(() => { raf = 0; draw(); });
     }
 
     function fit() {
@@ -128,7 +138,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     function zoomOutTo(x0, y0, x1, y1) {
         const rx = Math.min(x0, x1), rw = Math.abs(x1 - x0);
         const ry = Math.min(y0, y1), rh = Math.abs(y1 - y0);
-        const laneH = height() - RULER_H;
+        const laneH = notesBottom() - RULER_H;
         const prevPps = pps, span = hi - lo, hi0 = hi;
         pps = clamp(prevPps * rw / laneW(), minPps(), MAX_PPS);
         scroll = clamp(scroll - (rx - KEYS_W) / pps, 0, maxScroll());
@@ -178,7 +188,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     /* ---------- Çizim ---------- */
 
     function draw() {
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = view.devicePixelRatio || 1;
         const W = width(), H = height();
         if (!W || !H) return;
         if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
@@ -219,7 +229,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 if (isBar ? !showBars : step * pps < 4) continue;
                 ctx.fillStyle = colors.text;
                 ctx.globalAlpha = isBar ? 0.3 : isBeat ? 0.17 : 0.09;
-                ctx.fillRect(x, RULER_H, 1, H - RULER_H);
+                ctx.fillRect(x, RULER_H, 1, notesBottom() - RULER_H);
                 ctx.globalAlpha = 1;
             }
         } else {
@@ -229,7 +239,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 const x = Math.round(xOf(s));
                 if (x < KEYS_W) continue;
                 ctx.fillStyle = colors.line;
-                ctx.fillRect(x, RULER_H, 1, H - RULER_H);
+                ctx.fillRect(x, RULER_H, 1, notesBottom() - RULER_H);
             }
         }
 
@@ -270,12 +280,18 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             ctx.globalAlpha = 1;
         }
 
+        if (velLane) drawVelocityLane(W, H, left, right);
+
         // Cetvel ve klavye şeridi (notaların üstünde kalır)
         ctx.fillStyle = colors.keyB;
         ctx.fillRect(0, 0, W, RULER_H);
         ctx.fillStyle = colors.line;
         ctx.fillRect(0, RULER_H - 1, W, 1);
         rulerLabels(left, right);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, RULER_H, KEYS_W, notesBottom() - RULER_H);
+        ctx.clip();
         for (let p = lo; p <= hi; p++) {
             const y = yOf(p);
             ctx.fillStyle = BLACK.has(p % 12) ? colors.keyB : colors.keyW;
@@ -285,6 +301,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 ctx.fillText(noteName(p), 4, y + rh / 2);
             }
         }
+        ctx.restore();
         ctx.fillStyle = colors.line;
         ctx.fillRect(KEYS_W - 1, 0, 1, H);
 
@@ -312,6 +329,36 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             ctx.moveTo(Math.round(px) - 5, 0); ctx.lineTo(Math.round(px) + 6, 0); ctx.lineTo(Math.round(px) + 0.5, 7);
             ctx.fill();
         }
+    }
+
+    /** Velocity şeridi: her notanın başında şiddeti kadar yüksek bir çubuk. */
+    function drawVelocityLane(W, H, left, right) {
+        const top = notesBottom();
+        ctx.fillStyle = colors.keyB;
+        ctx.fillRect(0, top, W, H - top);
+        ctx.fillStyle = colors.line;
+        ctx.fillRect(0, top, W, 1);
+        ctx.globalAlpha = 0.5;
+        for (const v of [32, 64, 96]) ctx.fillRect(KEYS_W, top + 4 + (1 - v / 127) * (H - top - 8), W - KEYS_W, 1);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = colors.text;
+        ctx.fillText("Vel", 6, top + 12);
+        const barH = v => (v / 127) * (H - top - 8);
+        for (const tr of data.tracks) {
+            if (!tr.visible) continue;
+            for (const n of tr.notes) {
+                if (n[1] < left - 0.5 || n[1] > right) continue;
+                const x = Math.round(xOf(n[1]));
+                if (x < KEYS_W) continue;
+                const sel = selection.has(n);
+                ctx.fillStyle = sel ? colors.text1 : tr.color;
+                ctx.globalAlpha = sel ? 1 : 0.75;
+                const h = barH(n[3]);
+                ctx.fillRect(x, H - 4 - h, 2, h);
+                ctx.fillRect(x - 2, H - 4 - h, 6, 2);
+            }
+        }
+        ctx.globalAlpha = 1;
     }
 
     /** Cetvel: tempo varsa ölçü numaraları (1'den), yoksa saniye. */
@@ -448,6 +495,110 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         selectionChanged();
     }
 
+    /** Seçili notaları panoya kopyalar (başlangıçları ilk notaya göre). */
+    function copySelection() {
+        if (!selection.size) return false;
+        const list = [...selection].sort((a, b) => a[0][1] - b[0][1]);
+        const t0 = list[0][0][1];
+        clipboard = list.map(([n, tr]) => ({ key: tr.key, note: [n[0], n[1] - t0, n[2] - t0, n[3]] }));
+        return true;
+    }
+
+    /** Panodaki notaları verilen saniyeye yapıştırır ve yeni notaları seçer. */
+    function pasteAt(sec, label = "paste") {
+        if (!clipboard?.length) return false;
+        const at = Math.max(0, hooks.snap?.() ? snapSec(sec) : sec);
+        const keys = new Set(clipboard.map(c => (trackOf(c.key)?.visible ? c.key : null)).filter(Boolean));
+        const fallback = data.tracks.find(x => x.visible);
+        if (!keys.size && !fallback) return false;
+        const target = c => (trackOf(c.key)?.visible ? trackOf(c.key) : fallback);
+        const before = snapshot(new Set(clipboard.map(c => target(c).key)));
+        selection.clear();
+        for (const c of clipboard) {
+            const s = at + c.note[1];
+            if (s >= data.duration) continue;
+            const note = [c.note[0], +s.toFixed(4), +Math.min(data.duration, at + c.note[2]).toFixed(4), c.note[3]];
+            if (note[2] - note[1] < 0.01) continue;
+            const tr = target(c);
+            tr.notes.push(note);
+            selection.set(note, tr);
+        }
+        commit(before, label);
+        selectionChanged();
+        return true;
+    }
+
+    /** Seçimi, bittiği yerin hemen ardına (ızgaraya) çoğaltır. */
+    function duplicate() {
+        if (!selection.size) return;
+        let min = Infinity, max = -Infinity;
+        for (const n of selection.keys()) { min = Math.min(min, n[1]); max = Math.max(max, n[2]); }
+        const grid = hooks.snap?.() || 0;
+        const len = grid ? Math.max(grid, Math.ceil((max - min) / grid - 1e-6) * grid) : max - min;
+        const saved = clipboard;
+        copySelection();
+        pasteAt(min + len, "duplicate");
+        clipboard = saved;
+    }
+
+    function cut() {
+        if (!copySelection()) return;
+        removeSelected();
+    }
+
+    /** Legato: her nota, aynı izdeki bir sonraki notanın başına kadar uzar (en fazla 4 vuruş). */
+    function legato() {
+        const list = targets();
+        if (!list.length) return;
+        const before = snapshot(new Set(list.map(x => x.tr.key)));
+        const maxLen = beatSec() * 4;
+        let changed = false;
+        for (const { note, tr } of list) {
+            const next = tr.notes.find(n => n !== note && n[1] > note[1] + 0.01);
+            const end = next ? Math.min(next[1], note[1] + maxLen) : note[2];
+            if (end > note[2] + 1e-4) { note[2] = +end.toFixed(4); changed = true; }
+        }
+        if (changed) commit(before, "legato");
+    }
+
+    /** Bilgi satırı için seçimin özeti: ilk notanın değerleri ve seçilen nota sayısı. */
+    function selectionInfo() {
+        if (!selection.size) return null;
+        const first = [...selection.keys()].sort((a, b) => a[1] - b[1] || a[0] - b[0])[0];
+        return { count: selection.size, pitch: first[0], start: first[1], length: first[2] - first[1], velocity: first[3], track: selection.get(first).key };
+    }
+
+    /**
+     * Bilgi satırından düzenleme. Birden çok nota seçiliyse başlangıç ve perde ilk notaya göre kaydırılır,
+     * uzunluk ve şiddet hepsine aynen uygulanır.
+     */
+    function editSelection(patch) {
+        const info = selectionInfo();
+        if (!info) return;
+        const notes = [...selection.keys()];
+        const before = snapshot(new Set([...selection.values()].map(tr => tr.key)));
+        let dp = 0, dt = 0;
+        if (Number.isFinite(patch.pitch)) {
+            let min = 127, max = 0;
+            for (const n of notes) { min = Math.min(min, n[0]); max = Math.max(max, n[0]); }
+            dp = clamp(Math.round(patch.pitch) - info.pitch, -min, 127 - max);
+        }
+        if (Number.isFinite(patch.start)) {
+            let min = Infinity, max = -Infinity;
+            for (const n of notes) { min = Math.min(min, n[1]); max = Math.max(max, n[2]); }
+            dt = clamp(patch.start - info.start, -min, data.duration - max);
+        }
+        for (const n of notes) {
+            n[0] += dp;
+            n[1] = +(n[1] + dt).toFixed(4);
+            n[2] = +(n[2] + dt).toFixed(4);
+            if (Number.isFinite(patch.length) && patch.length > 0) n[2] = +clamp(n[1] + patch.length, n[1] + 0.01, data.duration).toFixed(4);
+            if (Number.isFinite(patch.velocity)) n[3] = clamp(Math.round(patch.velocity), 1, 127);
+        }
+        commit(before, "info");
+        selectionChanged();
+    }
+
     function selectAll() {
         selection.clear();
         for (const tr of data.tracks) if (tr.visible) for (const n of tr.notes) selection.set(n, tr);
@@ -463,11 +614,13 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     /* ---------- Fare ---------- */
 
     const local = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-    const pitchAt = y => hi - Math.floor((clamp(y, RULER_H, height() - 1) - RULER_H) / rowH());
+    const pitchAt = y => hi - Math.floor((clamp(y, RULER_H, notesBottom() - 1) - RULER_H) / rowH());
+    const inVelLane = y => velLane && y >= notesBottom();
+    const velAt = y => clamp(Math.round((1 - (y - notesBottom() - 4) / (laneH() - 8)) * 127), 1, 127);
     const secAt = x => clamp(scroll + (x - KEYS_W) / pps, 0, data.duration);
 
     function hitTest(x, y) {
-        if (x < KEYS_W || y < RULER_H) return null;
+        if (x < KEYS_W || y < RULER_H || inVelLane(y)) return null;
         const sec = scroll + (x - KEYS_W) / pps;
         const pitch = pitchAt(y);
         const tol = 3 / pps;
@@ -486,6 +639,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     function setCursor(hit) {
         let c = "";
         if (tool === "zoom") c = "zoom-in";
+        else if (tool === "erase") c = hit ? "not-allowed" : "default";
+        else if (tool === "draw" && !hit) c = "copy";
         else if (hit) c = hit.edge ? "ew-resize" : "grab";
         else c = "crosshair";
         if (canvas.style.cursor !== c) canvas.style.cursor = c;
@@ -525,7 +680,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             move: ev => {
                 const [x, y] = local(ev);
                 if (!rect && Math.hypot(x - x0, y - y0) < DRAG_MIN) return;
-                rect = { kind, out: kind === "zoom" && ev.shiftKey, x0, y0, x1: clamp(x, KEYS_W, width()), y1: clamp(y, RULER_H, height()) };
+                rect = { kind, out: kind === "zoom" && ev.shiftKey, x0, y0, x1: clamp(x, KEYS_W, width()), y1: clamp(y, RULER_H, notesBottom()) };
                 request();
             },
             cancel: () => { rect = null; },
@@ -603,6 +758,96 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         });
     }
 
+    /** Kalem: tıklanan yere nota koyar; sağa sürükledikçe uzunluk ızgaraya göre artar. */
+    function startDraw(e, x0, y0) {
+        const tr = trackOf(activeKey) && trackOf(activeKey).visible ? trackOf(activeKey) : data.tracks.find(x => x.visible);
+        if (!tr) return;
+        const grid = hooks.snap?.() || 0;
+        const len0 = grid || beatSec() / 2;
+        const s = clamp(grid ? Math.floor((secAt(x0) - data.firstBeat) / grid) * grid + data.firstBeat : secAt(x0), 0, Math.max(0, data.duration - len0));
+        const note = [pitchAt(y0), +s.toFixed(4), +Math.min(data.duration, s + len0).toFixed(4), hooks.drawVelocity?.() ?? 100];
+        const before = snapshot([tr.key]);
+        tr.notes.push(note);
+        selection.clear();
+        selection.set(note, tr);
+        activeKey = tr.key;
+        hooks.onHover?.({ note, track: tr });
+        request();
+        drag(e, {
+            move: ev => {
+                const end = secAt(local(ev)[0]);
+                const e2 = grid ? note[1] + Math.max(grid, Math.ceil((end - note[1]) / grid) * grid) : Math.max(note[1] + 0.02, end);
+                note[2] = +clamp(e2, note[1] + 0.01, data.duration).toFixed(4);
+                hooks.onHover?.({ note, track: tr });
+                request();
+            },
+            cancel: () => { tr.notes.splice(tr.notes.indexOf(note), 1); selection.delete(note); },
+            up: () => { commit(before, "add"); selectionChanged(); }
+        });
+    }
+
+    /** Silgi: tıklanan ve sürüklerken üzerinden geçilen notaları siler (tek geri alma adımı). */
+    function startErase(e, x0, y0) {
+        const removed = new Map();   // nota → iz
+        const before = snapshot(new Set(data.tracks.filter(tr => tr.visible).map(tr => tr.key)));
+        const hitAt = (x, y) => {
+            const h = hitTest(x, y);
+            if (!h || removed.has(h.note)) return;
+            removed.set(h.note, h.track);
+            h.track.notes.splice(h.track.notes.indexOf(h.note), 1);
+            selection.delete(h.note);
+            if (hover?.note === h.note) hover = null;
+            request();
+        };
+        hitAt(x0, y0);
+        drag(e, {
+            move: ev => hitAt(...local(ev)),
+            cancel: () => { for (const [n, tr] of removed) tr.notes.push(n); for (const tr of new Set(removed.values())) sortNotes(tr); },
+            up: () => {
+                if (!removed.size) return;
+                for (const k of [...before.keys()]) if (![...removed.values()].some(tr => tr.key === k)) before.delete(k);
+                commit(before, "delete");
+                selectionChanged();
+            }
+        });
+    }
+
+    /** Velocity şeridinde sürükleme: imlecin geçtiği notaların şiddeti imlecin yüksekliğine ayarlanır. */
+    function startVelocityDraw(e, x0, y0) {
+        const onlySelected = selection.size > 0;
+        const pool = onlySelected ? [...selection].map(([note, tr]) => ({ note, tr }))
+            : data.tracks.filter(tr => tr.visible).flatMap(tr => tr.notes.map(note => ({ note, tr })));
+        const orig = new Map();
+        let lastX = x0;
+        const apply = (xa, xb, y) => {
+            const a = Math.min(xa, xb) - 3, b = Math.max(xa, xb) + 3, v = velAt(y);
+            for (const { note } of pool) {
+                const x = xOf(note[1]);
+                if (x < a || x > b) continue;
+                if (!orig.has(note)) orig.set(note, note[3]);
+                note[3] = v;
+            }
+            hooks.onVelocityPreview?.(v);
+            request();
+        };
+        apply(x0, x0, y0);
+        drag(e, {
+            move: ev => { const [x, y] = local(ev); apply(lastX, x, y); lastX = x; },
+            cancel: () => { for (const [n, v] of orig) n[3] = v; },
+            up: () => {
+                if (![...orig].some(([n, v]) => n[3] !== v)) return;
+                const keys = new Set(pool.filter(p => orig.has(p.note)).map(p => p.tr.key));
+                const before = snapshot(keys);
+                // snapshot şu anki (değişmiş) hâli alır; önceki şiddetleri geri yaz.
+                for (const [k, notes] of before) {
+                    const tr = trackOf(k);
+                    tr.notes.forEach((n, i) => { if (orig.has(n)) notes[i][3] = orig.get(n); });
+                }
+                commit(before, "velocity");
+            }
+        });
+    }
+
     canvas.addEventListener("contextmenu", e => e.preventDefault());
     canvas.addEventListener("pointerdown", e => {
         canvas.focus({ preventScroll: true });
@@ -614,6 +859,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             if (y0 >= RULER_H && x0 >= KEYS_W) startRect(e, "zoom", x0, y0, true);
             return;
         }
+        if (inVelLane(y0)) { if (x0 >= KEYS_W) startVelocityDraw(e, x0, y0); return; }
         // Cetvelde ve klavye şeridinde sürükleme konumu ayarlar.
         if (y0 < RULER_H || x0 < KEYS_W) {
             hooks.onSeek?.(secAt(x0));
@@ -621,15 +867,17 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             return;
         }
         if (tool === "zoom") { startRect(e, "zoom", x0, y0); return; }
+        if (tool === "erase") { startErase(e, x0, y0); return; }
         const hit = hitTest(x0, y0);
         if (hit) startNoteDrag(e, hit, x0, y0);
+        else if (tool === "draw") startDraw(e, x0, y0);
         else startRect(e, "select", x0, y0);
     });
     canvas.addEventListener("dblclick", e => {
         const [x, y] = local(e);
-        if (y < RULER_H || x < KEYS_W) return;
+        if (y < RULER_H || x < KEYS_W || inVelLane(y)) return;
         if (tool === "zoom") fit();
-        else if (!hitTest(x, y)) addNote(secAt(x), pitchAt(y));
+        else if (tool === "select" && !hitTest(x, y)) addNote(secAt(x), pitchAt(y));
     });
     canvas.addEventListener("pointermove", e => {
         if (canvas.onpointermove) return;
@@ -664,24 +912,32 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         else if (k === "ArrowLeft") scrollBy(-page);
         else if (k === "ArrowRight") scrollBy(page);
         else if (e.ctrlKey && k.toLowerCase() === "a") selectAll();
+        else if (e.ctrlKey && k.toLowerCase() === "c") { if (!copySelection()) return; }
+        else if (e.ctrlKey && k.toLowerCase() === "x") cut();
+        else if (e.ctrlKey && k.toLowerCase() === "v") { if (!pasteAt(playhead)) return; }
+        else if (e.ctrlKey && k.toLowerCase() === "d") duplicate();
+        else if (e.ctrlKey && k.toLowerCase() === "l") legato();
         else if (k === "Escape" && selection.size) clearSelection();
         else if (k === "+" || k === "=") zoom(1.5);
         else if (k === "-") zoom(1 / 1.5);
         else if (k === "0") fit();
         else if (k === "Home") scrollBy(-data.duration);
         else if (k === "End") scrollBy(data.duration);
-        else if (!e.ctrlKey && !e.altKey && (k === "v" || k === "z")) { setTool(k === "v" ? "select" : "zoom"); hooks.onTool?.(tool); }
+        else if (!e.ctrlKey && !e.altKey && "vdez".includes(k.toLowerCase()) && k.length === 1) {
+            setTool({ v: "select", d: "draw", e: "erase", z: "zoom" }[k.toLowerCase()]);
+            hooks.onTool?.(tool);
+        }
         else return;
         e.preventDefault();
         e.stopPropagation();
     });
 
     function setTool(next) {
-        tool = next === "zoom" ? "zoom" : "select";
+        tool = TOOLS.includes(next) ? next : "select";
         setCursor(null);
     }
 
-    const resize = new ResizeObserver(() => {
+    const resize = new view.ResizeObserver(() => {
         if (fitted) fit();
         else { scroll = Math.min(scroll, maxScroll()); syncScroller(); draw(); }
     });
@@ -730,6 +986,11 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
         zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, quantize, removeSelected, selectAll, clearSelection,
-        destroy() { resize.disconnect(); cancelAnimationFrame(raf); }
+        copy: copySelection, cut, paste: () => pasteAt(playhead), duplicate, legato, selectionInfo, editSelection,
+        get hasClipboard() { return Boolean(clipboard?.length); },
+        setVelocityLane(on) { velLane = Boolean(on); request(); },
+        get velocityLane() { return velLane; },
+        focus() { canvas.focus({ preventScroll: true }); },
+        destroy() { resize.disconnect(); view.cancelAnimationFrame(raf); }
     };
 }
