@@ -14,6 +14,8 @@ const SOURCE_KEYS = ["mix", "vocals", "drums", "bass", "other", "accompaniment",
 // General MIDI program (0 tabanlı): vokal → Voice Oohs, bas → Fingered Bass, diğerleri → piyano.
 const PROGRAMS = { vocals: 53, bass: 33 };
 // Önizlemede seçilen enstrüman → General MIDI programı (dışa aktarmada).
+// Davul kitleri: GS kit program numaraları (davul kanalında program değişikliği kiti seçer).
+const DRUM_KIT_PROGRAMS = { standard: 0, rock: 16, electronic: 24, analog: 25, jazz: 32 };
 const INSTRUMENT_PROGRAMS = { piano: 0, epiano: 4, organ: 16, guitar: 25, bass: 33, strings: 48, flute: 73, lead: 80, bell: 14 };
 const MONO_KEYS =new Set(["vocals", "bass"]);
 // Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
@@ -33,6 +35,8 @@ const active = () => (current ? { jobId: current.id, projectId: current.projectI
 
 /** Arayüzün seçtiği ayarlardan kaynak başına Basic Pitch seçenekleri (doğrulanmış). */
 function sourceOptions(key, settings) {
+    // Davul: perde modeli yerine vuruş algılama (kick, snare, hi-hat, zil → General MIDI davul notaları).
+    if (key === "drums") return { drums: true, sensitivity: Math.min(100, Math.max(0, Number(settings?.sensitivity ?? 50))) };
     const s = Math.min(100, Math.max(0, Number(settings?.sensitivity ?? 50))) / 100;
     const minNoteMs = Math.min(500, Math.max(30, Number(settings?.minNoteMs ?? 80)));
     const [minFreq, maxFreq] = RANGES[key] || [null, null];
@@ -106,7 +110,7 @@ async function start(projectId, payload, send) {
                         velocityFromLevel: settings.velocityFromLevel !== false
                     },
                     seconds: r.seconds,
-                    tracks: r.tracks.map(t => ({ key: t.key, program: PROGRAMS[t.key] ?? 0, notes: t.notes }))
+                    tracks: r.tracks.map(t => ({ key: t.key, program: PROGRAMS[t.key] ?? 0, ...(t.key === "drums" ? { drum: true } : {}), notes: t.notes }))
                 };
                 finish("done", { project: await library.setMidi(projectId, data) });
             } catch (err) {
@@ -166,7 +170,9 @@ async function exportFile(win, projectId, options) {
     }
     const bytes = writeMidi({
         name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize,
-        tracks: tracks.map(t => ({ name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, notes: t.notes }))
+        tracks: tracks.map(t => t.key === "drums"
+            ? { name: label(t.key), program: DRUM_KIT_PROGRAMS[t.instrument] ?? 0, drum: true, notes: t.notes }
+            : { name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, drum: false, notes: t.notes })
     });
     await fs.writeFile(file, bytes);
     written.add(file);

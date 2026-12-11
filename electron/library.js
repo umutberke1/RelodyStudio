@@ -296,6 +296,21 @@ const updateRegion = (id, region) => serialize(id, async () => {
     return withStatus(project);
 });
 
+/**
+ * Stem'lerin kendi zaman çizelgesindeki kırpma bölgesi (stem başından sn) ya da null. Stem'ler yeniden
+ * ayrılınca ya da unutulunca stems kaydıyla birlikte silinir.
+ */
+const updateStemRegion = (id, region) => serialize(id, async () => {
+    const project = await readProject(id);
+    if (!project.stems) throw Object.assign(new Error("Project has no stems"), { code: "NO_STEMS" });
+    const first = project.stems.parts?.[project.stems.order[0]];
+    const duration = first?.length && project.stems.sampleRate ? first.length / project.stems.sampleRate : Infinity;
+    project.stems.crop = cleanRegion(region, duration);
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return withStatus(project);
+});
+
 /** Taşınmış ya da yeniden adlandırılmış orijinal dosyayı yeniden bağlar. */
 const relink = (id, file) => serialize(id, async () => {
     const ext = path.extname(String(file)).toLowerCase();
@@ -437,6 +452,18 @@ const forgetMidi = id => serialize(id, async () => {
     return withStatus(project);
 });
 
+/** Nota ayarları (isteğe bağlı 5. öğe): pan -1..1, vibrato derinliği 0..1, hızı 2–10 Hz, akort ±100 cent. */
+const FX_LIMITS = { pan: [-1, 1], vib: [0, 1], rate: [2, 10], tune: [-100, 100] };
+function cleanFx(fx) {
+    if (!fx || typeof fx !== "object") return null;
+    const out = {};
+    for (const [k, [a, b]] of Object.entries(FX_LIMITS)) {
+        const v = Number(fx[k]);
+        if (Number.isFinite(v)) out[k] = +Math.min(b, Math.max(a, v)).toFixed(3);
+    }
+    return Object.keys(out).length ? out : null;
+}
+
 /** Arayüzden gelen notaları doğrular: perde 0–127, süre > 0, hız 1–127; başlangıca göre sıralı. */
 function cleanNotes(list) {
     const out = [];
@@ -444,7 +471,10 @@ function cleanNotes(list) {
         if (!Array.isArray(n)) continue;
         const p = Math.round(Number(n[0])), s = Number(n[1]), e = Number(n[2]), v = Math.round(Number(n[3]));
         if (!(p >= 0 && p <= 127) || !(s >= 0) || !(e > s) || !Number.isFinite(e)) continue;
-        out.push([p, +s.toFixed(4), +e.toFixed(4), Math.min(127, Math.max(1, v || 80))]);
+        const note = [p, +s.toFixed(4), +e.toFixed(4), Math.min(127, Math.max(1, v || 80))];
+        const fx = cleanFx(n[4]);
+        if (fx) note.push(fx);
+        out.push(note);
     }
     return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
 }
@@ -590,6 +620,6 @@ async function migrateLegacy(oldDir) {
 
 module.exports = {
     AUDIO_EXTENSIONS, PROJECT_FILE, init, getRoot, isValidId, assertId, projectDir, sourcePath, list, get, readProject,
-    cleanRegion, importFiles, rename, updateMeta, updateRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
+    cleanRegion, importFiles, rename, updateMeta, updateRegion, updateStemRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
     exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
 };

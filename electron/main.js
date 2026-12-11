@@ -33,6 +33,7 @@ const defaultLibraryRoot = () => (devData ? path.join(devData, "Relody Studio") 
 
 const UI_ROOT = path.join(__dirname, "..", "src");
 const APP_ORIGIN = "app://studio/";
+const MIDI_WINDOW_URL = APP_ORIGIN + "midi-window.html";
 const MIME = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm",
@@ -187,6 +188,7 @@ function registerIpc(getWindow, onRendererReady) {
     handle("stems:cancel", jobId => stemJobs.cancel(jobId));
     handle("library:update-mix", (id, mix) => library.updateMix(id, mix));
     handle("library:update-region", (id, region) => library.updateRegion(id, region));
+    handle("library:update-stem-region", (id, region) => library.updateStemRegion(id, region));
     // Kaynağın temposu: 22 050 Hz tek kanal örnekler (arayüz çözer). Sonuç projeye kaydedilir.
     handle("analysis:tempo", async (id, samples) => {
         if (!(samples instanceof Float32Array) || samples.length > 22050 * 3600) throw new Error("Invalid audio");
@@ -355,10 +357,34 @@ function createWindow() {
     });
     win.setMenu(null);
     win.webContents.setWindowOpenHandler(({ url }) => {
+        // Ayrılabilir MIDI düzenleyicisi: aynı kökenden açılan ikinci pencere (başka monitöre taşınabilir).
+        // Arayüz bu pencerenin belgesini doğrudan doldurur; pencerenin kendi betiği yoktur.
+        if (url === MIDI_WINDOW_URL) {
+            return {
+                action: "allow",
+                overrideBrowserWindowOptions: {
+                    width: 1280, height: 820, minWidth: 720, minHeight: 480,
+                    title: "Relody Studio · MIDI", backgroundColor: themeColors().background, icon: APP_ICON,
+                    titleBarStyle: "hidden", titleBarOverlay: { ...themeColors().overlay, height: 40 },
+                    autoHideMenuBar: true
+                }
+            };
+        }
         // Yalnızca geçerli https adresleri tarayıcıda açılır; file:, javascript: vb. reddedilir.
         try { if (new URL(url).protocol === "https:") shell.openExternal(url); } catch { /* geçersiz adres */ }
         return { action: "deny" };
     });
+    win.webContents.on("did-create-window", child => {
+        child.setMenu(null);
+        // Pencerenin ilk yüklemesi de gezinme sayılır: yalnızca MIDI sayfasına izin ver.
+        child.webContents.on("will-navigate", event => { if (event.url !== MIDI_WINDOW_URL) event.preventDefault(); });
+        child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+        const sync = () => { if (!child.isDestroyed()) { child.setTitleBarOverlay(themeColors().overlay); child.setBackgroundColor(themeColors().background); } };
+        nativeTheme.on("updated", sync);
+        child.on("closed", () => nativeTheme.off("updated", sync));
+    });
+    // Ana pencere kapanınca ayrılmış düzenleyici de kapanır (uygulama açık kalmasın).
+    win.on("closed", () => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.close(); });
     // Sürüklenen bir dosya pencereyi o dosyaya götürmesin; sürükle-bırak arayüzde ele alınır.
     win.webContents.on("will-navigate", (event, url) => {
         if (!url.startsWith(APP_ORIGIN)) event.preventDefault();

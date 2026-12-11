@@ -12,7 +12,7 @@ yere yüklenmez.
 
 - Spleeter (2 veya 4 stem) ve HTDemucs ile stem ayırma; ONNX Runtime üzerinde
   (CPU veya DirectML GPU)
-- Spotify'ın Basic Pitch modeliyle sesten MIDI'ye dönüştürme
+- Spotify'ın Basic Pitch modeliyle sesten MIDI'ye dönüştürme; vokal ve bas stem'lerinde pYIN perde takibiyle inceltme
 - Piyano rulosu düzenleyici: notaları düzenleme, nota ve kanal şiddetini ayarlama, şiddeti
   isteğe bağlı olarak ses seviyesinden hesaplama, oynatmayı takip etme, standart MIDI dosyası
   olarak dışa aktarma

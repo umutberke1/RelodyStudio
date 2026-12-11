@@ -26,7 +26,7 @@ export function init(h) {
 export const jobFor = projectId => (job && job.projectId === projectId ? job : null);
 export const isBusy = () => Boolean(job);
 /** Kitaplık menüsünden hızlı başlatma: geçerli ayarlarla ayırır. */
-export const startFor = project => start(project);
+export const startFor = project => requestStart(project);
 
 export async function refreshModelStatus() {
     try { modelStatus = await api.models.status(); } catch (err) { console.error(err); }
@@ -198,7 +198,7 @@ function formView(project) {
             ${custom}
             <div class="result-row"><span class="result-label">${escapeHtml(t("stems.result"))}</span>${result.map(chip).join("")}</div>
         </fieldset>
-        <p class="region-note${region ? " is-set" : ""}">${escapeHtml(region ? t("region.process", { range: regionText(region) }) : t("region.whole"))}</p>
+        <p class="region-note${region ? " is-set" : ""}">${escapeHtml(region ? t("region.process", { range: regionText(region) }) + " · " + t("stems.scope.willAsk") : t("region.whole"))}</p>
         <div class="panel-foot">
             <p class="panel-note">${escapeHtml(t(s.device === "cpu" ? "stems.device.cpu" : "stems.device.auto"))}${status && !status.downloaded ? " · " + escapeHtml(t("stems.firstRun", { size: formatBytes(status.bytes) })) : ""}${project.stems ? " · " + escapeHtml(t("stems.replaces")) : ""}</p>
             ${blocker ? `<p class="panel-note is-warn">${escapeHtml(blocker)}</p>` : ""}
@@ -326,12 +326,67 @@ async function decodeForModel(project, region) {
     return out;
 }
 
-async function start(project) {
+/**
+ * Kaynak oynatıcıda kırpılmış bir bölge varsa kırpılan kısmın mı tüm şarkının mı ayrılacağını sorar.
+ * Bölge yoksa null (tamamı), iptalde undefined döner. Son seçim hatırlanır.
+ */
+function askScope(project) {
+    const region = regionOf(project);
+    if (!region) return Promise.resolve(null);
+    const wholeTooLong = project.durationSec != null && project.durationSec > MAX_SECONDS;
+    const choices = [
+        { id: "crop", region, label: t("stems.scope.crop"), note: regionText(region) },
+        { id: "all", region: null, label: t("stems.scope.all"), disabled: wholeTooLong,
+          note: wholeTooLong ? t("error.TOO_LONG") : project.durationSec != null ? `0:00 – ${formatDuration(project.durationSec)}` : "" }
+    ];
+    const saved = localStorage.getItem("stems.scope");
+    const pick = choices.find(c => c.id === saved && !c.disabled) || choices[0];
+    const dlg = $("#stems-scope-dialog");
+    dlg.innerHTML = `
+        <form method="dialog" class="export-form">
+            <h2 id="stems-scope-title" class="dialog-title">${escapeHtml(t("stems.scope.title"))}</h2>
+            <fieldset class="field scope-choices">
+                ${choices.map(c => `
+                    <label class="choice scope-choice${c === pick ? " is-checked" : ""}${c.disabled ? " is-disabled" : ""}">
+                        <input type="radio" name="scope" value="${c.id}"${c === pick ? " checked" : ""}${c.disabled ? " disabled" : ""}>
+                        <span class="choice-title">${escapeHtml(c.label)}</span>
+                        <span class="choice-body">${escapeHtml(c.note)}</span>
+                    </label>`).join("")}
+            </fieldset>
+            <div class="dialog-actions">
+                <button class="btn" value="cancel" formnovalidate>${escapeHtml(t("common.cancel"))}</button>
+                <button class="btn btn-primary" value="ok">${ICONS.split}<span>${escapeHtml(t("stems.start"))}</span></button>
+            </div>
+        </form>`;
+    dlg.setAttribute("aria-labelledby", "stems-scope-title");
+    const form = dlg.querySelector("form");
+    form.addEventListener("change", () => {
+        for (const l of form.querySelectorAll(".scope-choice")) l.classList.toggle("is-checked", l.querySelector("input").checked);
+    });
+    dlg.returnValue = "";
+    dlg.showModal();
+    dlg.querySelector('button[value="ok"]').focus();
+    return new Promise(resolve => dlg.addEventListener("close", () => {
+        if (dlg.returnValue !== "ok") return resolve(undefined);
+        const id = form.querySelector('input[name="scope"]:checked')?.value || "crop";
+        localStorage.setItem("stems.scope", id);
+        resolve(choices.find(c => c.id === id)?.region ?? null);
+    }, { once: true }));
+}
+
+async function requestStart(project) {
+    if (job) return;
+    const region = await askScope(project);
+    if (region === undefined || job) return;
+    return start(host.getProject(project.id) || project, region);
+}
+
+/** region: işlenecek şarkı bölgesi (null = tamamı). */
+async function start(project, region) {
     if (job) return;
     const s = host.settings();
     const modelId = s.stemModel;
     const mode = modelId === "spleeter-2" ? "2" : s.stemMode === "custom" ? { type: "custom", stems: s.customStems } : s.stemMode;
-    const region = regionOf(project);
     const options = { modelId, mode, device: s.device, region };
     lastError = null;
     mixer.unmount();
@@ -375,7 +430,7 @@ export function handleClick(e) {
     const project = currentProject();
     if (!btn || !project) return false;
     const action = btn.dataset.stemAction;
-    if (action === "start") start(project);
+    if (action === "start") requestStart(project);
     else if (action === "cancel") cancel();
     else if (action === "redo") { formOpenFor = project.id; render(project); }
     else if (action === "close-form") { formOpenFor = null; lastError = null; render(project); }

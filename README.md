@@ -11,7 +11,7 @@ editable MIDI. All processing happens on your computer; your audio is never uplo
 
 - Stem separation with Spleeter (2 or 4 stems) and HTDemucs, running on ONNX Runtime
   (CPU or DirectML GPU)
-- Audio → MIDI with Spotify's Basic Pitch model
+- Audio → MIDI with Spotify's Basic Pitch model; vocal and bass stems are refined with pYIN pitch tracking
 - Piano roll editor: edit notes, adjust note and channel velocity, optionally derive
   velocity from loudness, follow playback, export standard MIDI files
 - Mixer with per-stem volume, mute and solo, region selection and tempo detection

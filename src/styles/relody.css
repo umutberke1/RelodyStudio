@@ -245,3 +245,93 @@ input[type="range"]:hover::-webkit-slider-thumb { background: #8055ff; }
 .midi-foot .midi-tempo-hint { margin-left: auto; text-align: right; }
 .roll-wrap { border-radius: var(--radius-md); }
 .roll { cursor: crosshair; }
+
+/* ---------- Boyut: daha büyük düğme ve ikonlar (test geri bildirimi) ---------- */
+.btn svg { width: 18px; height: 18px; }
+.btn-small { height: 30px; font-size: var(--fs-sm); }
+.btn-small svg, .region-bar .btn svg { width: 15px; height: 15px; }
+.btn-small.btn-icon { width: 30px; }
+.btn-tool { width: 34px; height: 34px; }
+.btn-tool svg { width: 18px; height: 18px; }
+.play-btn { width: 48px; height: 48px; }
+.play-btn svg { width: 20px; height: 20px; }
+.transport .play-btn { width: 42px; height: 42px; }
+.ms-btn { width: 30px; height: 26px; font-size: 12px; }
+.track { min-height: 68px; }
+.track-name { font-size: var(--fs-sm); }
+.track-head .db { font-size: 12px; width: 52px; }
+.section-link { height: 34px; font-size: var(--fs-sm); padding: 0 14px; }
+.seg-btn { height: 30px; font-size: var(--fs-sm); }
+.midi-toolbar svg { width: 17px; height: 17px; }
+.inst-btn { height: 30px; }
+.ctx-item { height: 34px; }
+.ctx-item svg { width: 17px; height: 17px; }
+.time-field input { height: 30px; }
+.stem-chip { font-size: 12px; }
+.sidebar-title, .field-block legend, .region-label { font-size: 11px; }
+.clip { width: 12px; height: 12px; }
+input[type="range"]::-webkit-slider-thumb { width: 14px; height: 14px; margin-top: -5.5px; }
+
+/* ---------- Stem dalga paneli: araç çubuğu, kırpma bölgesi, kaydırma ---------- */
+.lane-tools { display: flex; align-items: center; gap: var(--sp-3); min-height: 36px; }
+.lane-tools .region-bar { flex: 1; min-width: 0; }
+.region-range { font-variant-numeric: tabular-nums; color: var(--text-1); margin-right: auto; }
+.region-hint { color: var(--text-3); }
+.stem-region { top: 0; bottom: auto; z-index: 2; }
+.tracks.is-cropping .track-lane { cursor: crosshair; }
+.lane-scroll { grid-column: 1 / -1; margin-top: calc(-1 * var(--sp-2)); }
+
+/* ---------- MIDI: bilgi satırı, kapsam diyaloğu, ayrı pencere ---------- */
+.midi-infoline { gap: var(--sp-2) var(--sp-4); }
+.midi-infoline .midi-selinfo { flex: 0 1 auto; min-width: 9em; }
+.info-field { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.info-field input {
+    width: 7.5em; height: 30px; padding: 0 var(--sp-2); box-sizing: border-box;
+    font: var(--fs-sm) var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-1);
+    background: var(--lcd-bg); border: 1px solid var(--line); border-radius: 8px;
+}
+.info-field input[data-info="length"] { width: 7em; }
+.info-field input[data-info="pitch"] { width: 5em; }
+.info-field input[data-info="velocity"] { width: 4em; }
+.info-field input:disabled { opacity: 0.5; }
+.info-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.info-field input.is-invalid { border-color: var(--danger); }
+.inst-btn:disabled { cursor: default; opacity: 0.8; }
+.inst-btn:disabled .inst-caret { display: none; }
+.scope-choices { display: grid; gap: var(--sp-2); }
+.scope-choice { display: grid; gap: 2px; padding: var(--sp-3); border-radius: var(--radius-md); cursor: pointer; }
+.scope-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.scope-choice.is-disabled { opacity: 0.5; cursor: not-allowed; }
+.scope-choice:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.midi-placeholder .panel-head { border-bottom: 0; padding-bottom: 0; }
+
+body.midi-window { display: flex; flex-direction: column; }
+.midi-window-main { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-4) var(--sp-5); outline: none; }
+.midi-window-main .panel { margin-bottom: 0; }
+/* ---------- MIDI: tam ekran düzenleyici ---------- */
+body.has-midi-fullscreen { overflow: hidden; }
+/* Açılış animasyonunun bıraktığı transform sabit konumlu paneli bölümün içine hapseder. */
+body.has-midi-fullscreen #midi-section { transform: none !important; animation: none !important; }
+.roll-wrap.is-fullscreen {
+    position: fixed; inset: 0; z-index: 25; border: 0; border-radius: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
+}
+.roll-wrap.is-fullscreen .roll { height: 100%; min-height: 0; }
+.roll-fs-bar { display: none; }
+.roll-wrap.is-fullscreen .roll-fs-bar {
+    position: absolute; top: 6px; right: 14px; z-index: 2;
+    display: flex; align-items: center; gap: var(--sp-3);
+}
+.roll-fs-hint { font-size: var(--fs-xs); color: var(--text-3); }
+.note-fx { width: 320px; max-width: 320px; padding: 12px; display: grid; gap: 6px; }
+.note-fx-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.note-fx-head span { font-size: var(--fs-xs); color: var(--text-3); }
+.note-fx-row { display: grid; grid-template-columns: 92px 1fr 66px; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-2); }
+.note-fx-row input { width: 100%; }
+.note-fx-row input:disabled { opacity: 0.4; }
+.note-fx-row output { text-align: right; font: var(--fs-xs) var(--font-mono); color: var(--text-1); }
+.note-fx-foot { display: flex; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line); }
+.ctx-noicon { width: 17px; flex: none; }
+.ctx-kbd { margin-left: auto; padding-left: var(--sp-4); font: var(--fs-xs) var(--font-mono); color: var(--text-3); }
+.ctx-item.is-current svg { color: var(--accent-text); }
+.midi-window .roll { height: max(320px, calc(100vh - 470px)); }
