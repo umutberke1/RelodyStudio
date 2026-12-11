@@ -418,3 +418,39 @@ test("transcribe: mutlak kapı neredeyse sessiz stem'de nota bırakmaz, kapı yo
     assert.equal(sourceOptions("bass", {}).gate.absDb, -55);
     assert.equal(sourceOptions("mix", {}).gate, null);
 });
+
+test("importData: yazılan .mid geri okununca izler, adlar, davul kanalı ve zamanlar korunur", () => {
+    const { importData } = require("../electron/midi");
+    const bytes = writeMidi({ name: "x", bpm: 90, tracks: [
+        { name: "Piyano", program: 4, notes: [[60, 0.5, 1, 100], [64, 1, 2, 70]] },
+        { name: "Davul", drum: true, notes: [[36, 0, 0.1, 110]] }
+    ] });
+    const { data, skipped } = importData(bytes, "x.mid");
+    assert.equal(skipped, 0);
+    assert.equal(data.bpm, 90);
+    assert.deepEqual(data.tracks.map(t => [t.key, t.name, t.program, Boolean(t.drum)]), [["t1", "Piyano", 4, false], ["t2", "Davul", 0, true]]);
+    const [a, b] = data.tracks[0].notes;
+    assert.deepEqual([a[0], a[3], b[0], b[3]], [60, 100, 64, 70]);
+    for (const [got, want] of [[a[1], 0.5], [a[2], 1], [b[2], 2]]) assert.ok(Math.abs(got - want) < 0.005);
+});
+
+test("parseMidi: format 0, running status, tempo değişimi ve sıfır hızlı note-on", () => {
+    const { parseMidi } = require("../electron/engine/midiRead");
+    const track = [
+        0, 0x90, 60, 80,                              // 120 BPM (varsayılan)
+        0x60, 60, 0,                                  // running status, 96 tik sonra kapanır
+        0, 0xff, 0x51, 3, 0x0f, 0x42, 0x40,           // 60 BPM
+        0, 0x90, 62, 90,
+        0x60, 0x80, 62, 0,
+        0, 0xff, 0x2f, 0
+    ];
+    const bytes = Buffer.from([...Buffer.from("MThd"), 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, ...Buffer.from("MTrk"), 0, 0, 0, track.length, ...track]);
+    assert.deepEqual(parseMidi(bytes).tracks[0].notes, [[60, 0, 0.5, 80], [62, 0.5, 1.5, 90]]);
+});
+
+test("parseMidi: MIDI olmayan ya da yarım dosya BAD_MIDI verir", () => {
+    const { parseMidi } = require("../electron/engine/midiRead");
+    assert.throws(() => parseMidi(Buffer.from("not a midi file at all")), { code: "BAD_MIDI" });
+    const cut = writeMidi({ bpm: 120, tracks: [{ name: "a", notes: [[60, 0, 1, 90]] }] });
+    assert.throws(() => parseMidi(cut.subarray(0, 24)), { code: "BAD_MIDI" });
+});

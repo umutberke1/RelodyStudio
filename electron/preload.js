@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld("studio", {
         restore: id => ipcRenderer.invoke("midi:restore", id),
         forget: id => ipcRenderer.invoke("midi:forget", id),
         exportFile: (id, options) => ipcRenderer.invoke("midi:export", id, options),
+        importFile: id => ipcRenderer.invoke("midi:import", id),
         reveal: file => ipcRenderer.invoke("midi:reveal", file),
         onEvent: fn => {
             const listener = (_e, payload) => fn(payload);

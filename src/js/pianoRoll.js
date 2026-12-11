@@ -657,6 +657,13 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         selectionChanged();
     }
 
+    /** Yalnızca verilen izin tüm notalarını seçer. */
+    function selectTrack(key) {
+        selection.clear();
+        for (const tr of data.tracks) if (tr.key === key && tr.visible) for (const n of tr.notes) selection.set(n, tr);
+        selectionChanged();
+    }
+
     function clearSelection() {
         if (!selection.size) return;
         selection.clear();
@@ -1070,7 +1077,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         },
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
-        zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, quantize, removeSelected, selectAll, clearSelection,
+        zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, quantize, removeSelected, selectAll, selectTrack, clearSelection,
         applyNoteFx, endNoteFx,
         copy: copySelection, cut, paste: () => pasteAt(playhead), pasteAt: sec => pasteAt(sec ?? playhead), duplicate, legato, selectionInfo, editSelection,
         get hasClipboard() { return Boolean(clipboard?.length); },

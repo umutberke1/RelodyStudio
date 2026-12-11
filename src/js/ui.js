@@ -65,6 +65,7 @@ export function closeMenu() {
  * Sağ tık / düğme menüsü. items: [{ label, icon?, run(), disabled?, danger?, current? (seçili radyo), shortcut? } | "-" (ayraç)]
  * x, y: istemci koordinatları; doc: menünün açılacağı belge (ayrılmış pencerede o pencerenin belgesi).
  * title: menünün üstündeki soluk başlık.
+ * Kaydırıcı satırı: { label, slider: { value, min, max, format(v), onInput(v) } }
  */
 export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null }) {
     closeMenu();
@@ -73,12 +74,20 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
     el.className = "ctx-menu";
     el.setAttribute("role", "menu");
     el.innerHTML = (title ? `<div class="ctx-label" title="${escapeHtml(title)}">${escapeHtml(title)}</div>` : "")
-        + items.map((it, i) => it === "-" ? "<hr>" : `<button type="button" role="${it.current !== undefined ? "menuitemradio" : "menuitem"}" class="ctx-item${it.danger ? " is-danger" : ""}${it.current ? " is-current" : ""}" data-i="${i}"${it.current !== undefined ? ` aria-checked="${Boolean(it.current)}"` : ""}${it.disabled ? " disabled" : ""}>${it.icon || (items.some(x => x.icon) ? '<span class="ctx-noicon"></span>' : "")}<span>${escapeHtml(it.label)}</span>${it.shortcut ? `<kbd class="ctx-kbd">${escapeHtml(it.shortcut)}</kbd>` : ""}</button>`).join("");
+        + items.map((it, i) => it === "-" ? "<hr>" : it.slider ? `<label class="ctx-slider"><span>${escapeHtml(it.label)}</span><input type="range" data-slider="${i}" min="${it.slider.min}" max="${it.slider.max}" step="1" value="${it.slider.value}" aria-valuetext="${escapeHtml(it.slider.format(it.slider.value))}"><output>${escapeHtml(it.slider.format(it.slider.value))}</output></label>` : `<button type="button" role="${it.current !== undefined ? "menuitemradio" : "menuitem"}" class="ctx-item${it.danger ? " is-danger" : ""}${it.current ? " is-current" : ""}" data-i="${i}"${it.current !== undefined ? ` aria-checked="${Boolean(it.current)}"` : ""}${it.disabled ? " disabled" : ""}>${it.icon || (items.some(x => x.icon) ? '<span class="ctx-noicon"></span>' : "")}<span>${escapeHtml(it.label)}</span>${it.shortcut ? `<kbd class="ctx-kbd">${escapeHtml(it.shortcut)}</kbd>` : ""}</button>`).join("");
     doc.body.appendChild(el);
     const r = el.getBoundingClientRect();
     el.style.left = `${Math.max(8, Math.min(x, win.innerWidth - r.width - 8))}px`;
     el.style.top = `${Math.max(8, Math.min(y, win.innerHeight - r.height - 8))}px`;
-    const buttons = [...el.querySelectorAll(".ctx-item:not(:disabled)")];
+    const buttons = [...el.querySelectorAll(".ctx-item:not(:disabled), .ctx-slider input")];
+    el.addEventListener("input", e => {
+        const it = items[Number(e.target.dataset.slider)];
+        if (!it?.slider) return;
+        const v = Number(e.target.value), text = it.slider.format(v);
+        e.target.nextElementSibling.textContent = text;
+        e.target.setAttribute("aria-valuetext", text);
+        it.slider.onInput(v);
+    });
     el.addEventListener("click", e => {
         const btn = e.target.closest("[data-i]");
         if (!btn || btn.disabled) return;
@@ -87,6 +96,7 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
         item.run?.();
     });
     el.addEventListener("keydown", e => {
+        if (e.target.type === "range") e.stopPropagation();   // sol/sağ ok kaydırıcıda kalsın
         const i = buttons.indexOf(doc.activeElement);
         const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
         if (to !== undefined) buttons[(to + buttons.length) % buttons.length]?.focus();

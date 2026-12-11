@@ -283,7 +283,7 @@ export function createPreview({ onEnded } = {}) {
     }
 
     /**
-     * tracks: [{ key, notes (başlangıca göre sıralı), enabled, instrument: "auto" | INSTRUMENTS anahtarı }], offset: sn,
+     * tracks: [{ key, notes (başlangıca göre sıralı), enabled, volume: 0–1.5, instrument: "auto" | INSTRUMENTS anahtarı }], offset: sn,
      * originals: [{ key, buffer: AudioBuffer, at: MIDI zaman çizelgesinde başladığı sn, enabled }],
      * originalLevel / midiLevel: 0–1, duration: sn
      */
@@ -306,7 +306,8 @@ export function createPreview({ onEnded } = {}) {
         const startAt = ctx.currentTime + 0.06;
         const runTracks = tracks.map(t => {
             const gain = ctx.createGain();
-            gain.gain.value = t.enabled ? 1 : 0;
+            const volume = t.volume ?? 1;
+            gain.gain.value = t.enabled ? volume : 0;
             let input = gain;
             const inst = INSTRUMENTS[t.instrument] || null;
             const timbre = TIMBRE[t.key] || TIMBRE.default;
@@ -323,7 +324,7 @@ export function createPreview({ onEnded } = {}) {
             let i = 0;
             while (i < t.notes.length && t.notes[i][1] < offset - 30) i++;
             const drum = Boolean(t.drum) || t.instrument === "drums";
-            return { key: t.key, notes: t.notes, i, gain, input, inst, drum, kit: DRUM_KITS[t.instrument] || DRUM_KITS.standard };
+            return { key: t.key, enabled: t.enabled, volume, notes: t.notes, i, gain, input, inst, drum, kit: DRUM_KITS[t.instrument] || DRUM_KITS.standard };
         });
         const origins = [];
         for (const o of originals) {
@@ -360,7 +361,15 @@ export function createPreview({ onEnded } = {}) {
         time: () => (run ? Math.max(run.offset, run.offset + ctx.currentTime - run.startAt - (ctx.outputLatency || ctx.baseLatency || 0)) : null),
         setTrackEnabled(key, on) {
             const tr = run?.tracks.find(t => t.key === key);
-            if (tr) tr.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.01);
+            if (!tr) return;
+            tr.enabled = on;
+            tr.gain.gain.setTargetAtTime(on ? tr.volume : 0, ctx.currentTime, 0.01);
+        },
+        setTrackVolume(key, volume) {
+            const tr = run?.tracks.find(t => t.key === key);
+            if (!tr) return;
+            tr.volume = volume;
+            tr.gain.gain.setTargetAtTime(tr.enabled ? volume : 0, ctx.currentTime, 0.02);
         },
         setOriginalLevel(level) {
             run?.origBus.gain.setTargetAtTime(level, ctx.currentTime, 0.02);
