@@ -251,6 +251,10 @@ function registerIpc(getWindow, onRendererReady) {
         try { return await midi.exportFile(getWindow(), id, options); }
         catch (err) { return { error: err.code || "MIDI_EXPORT_FAILED", message: err.message }; }
     });
+    handle("midi:import", async id => {
+        try { return await midi.importFile(getWindow(), id); }
+        catch (err) { return { error: err.code || "MIDI_IMPORT_FAILED", message: err.message }; }
+    });
     handle("midi:reveal", file => midi.reveal(file));
     handle("models:status", () => models.status(modelsRoot()));
     handle("models:remove", async id => {

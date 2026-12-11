@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const library = require("./library");
 const { writeMidi } = require("./engine/midiFile");
+const { parseMidi } = require("./engine/midiRead");
 const { safeName } = require("./fsNames");
 
 const SR = 22050;
@@ -17,6 +18,8 @@ const PROGRAMS = { vocals: 53, bass: 33 };
 // Davul kitleri: GS kit program numaraları (davul kanalında program değişikliği kiti seçer).
 const DRUM_KIT_PROGRAMS = { standard: 0, rock: 16, electronic: 24, analog: 25, jazz: 32 };
 const INSTRUMENT_PROGRAMS = { piano: 0, epiano: 4, organ: 16, guitar: 25, bass: 33, strings: 48, flute: 73, lead: 80, bell: 14 };
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+const MAX_IMPORT_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı var
 const MONO_KEYS =new Set(["vocals", "bass"]);
 // Kaynağa göre perde aralığı (Hz): ilgisiz bölgedeki sızıntı nota üretmesin.
 const RANGES = { vocals: [75, 1100], bass: [30, 600] };
@@ -174,8 +177,8 @@ async function exportFile(win, projectId, options) {
     }
     const bytes = writeMidi({
         name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize,
-        tracks: tracks.map(t => t.key === "drums"
-            ? { name: label(t.key), program: DRUM_KIT_PROGRAMS[t.instrument] ?? 0, drum: true, notes: t.notes }
+        tracks: tracks.map(t => t.drum || t.key === "drums"
+            ? { name: label(t.key), program: DRUM_KIT_PROGRAMS[t.instrument] ?? t.program ?? 0, drum: true, notes: t.notes }
             : { name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, drum: false, notes: t.notes })
     });
     await fs.writeFile(file, bytes);
@@ -183,8 +186,47 @@ async function exportFile(win, projectId, options) {
     return { file, tracks: tracks.length, notes: tracks.reduce((s, t) => s + t.notes.length, 0) };
 }
 
+/**
+ * .mid dosyasını projenin notaları olarak yükler (varsa mevcut notaların yerini alır).
+ * Kullanıcı açma penceresini kapatırsa null döner.
+ */
+async function importFile(win, projectId) {
+    library.assertId(projectId);
+    if (current?.projectId === projectId) throw fail("MIDI_BUSY");
+    const res = await dialog.showOpenDialog(win, {
+        properties: ["openFile"], filters: [{ name: "MIDI", extensions: ["mid", "midi"] }]
+    });
+    const file = res.filePaths?.[0];
+    if (res.canceled || !file) return null;
+    if ((await fs.stat(file)).size > MAX_IMPORT_BYTES) throw fail("MIDI_TOO_BIG");
+    const { data, skipped } = importData(await fs.readFile(file), path.basename(file));
+    return { project: await library.setMidi(projectId, data), skipped };
+}
+
+/** .mid içeriği → proje nota verisi (notes.json biçimi). */
+function importData(bytes, fileName) {
+    const song = parseMidi(bytes);
+    if (!song.tracks.length) throw fail("MIDI_NO_NOTES");
+    return {
+        skipped: Math.max(0, song.tracks.length - MAX_IMPORT_TRACKS),
+        data: {
+            version: 1,
+            createdAt: new Date().toISOString(),
+            imported: String(fileName).slice(0, 120),
+            bpm: song.bpm,
+            detectedBpm: song.bpm,
+            firstBeat: 0,
+            region: null,
+            seconds: 0,
+            tracks: song.tracks.slice(0, MAX_IMPORT_TRACKS).map((t, i) => ({
+                key: `t${i + 1}`, name: t.name, program: t.program, ...(t.drum ? { drum: true } : {}), notes: t.notes
+            }))
+        }
+    };
+}
+
 function reveal(file) {
     if (written.has(file)) shell.showItemInFolder(file);
 }
 
-module.exports = { start, cancel, active, shutdown, exportFile, reveal, sourceOptions, QUANTIZE };
+module.exports = { start, cancel, active, shutdown, exportFile, importFile, importData, reveal, sourceOptions, QUANTIZE };

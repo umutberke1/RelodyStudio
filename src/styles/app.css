@@ -226,6 +226,12 @@ mark { background: var(--accent-wash); color: var(--accent-strong); border-radiu
 [data-stem="instruments"] { --c: var(--stem-bass); }
 [data-stem="remaining"] { --c: var(--text-3); }
 [data-stem="mix"] { --c: var(--accent); }
+/* İçe aktarılan MIDI izleri: stem renkleri sırayla */
+[data-stem="t1"], [data-stem="t6"], [data-stem="t11"] { --c: var(--stem-vocals); }
+[data-stem="t2"], [data-stem="t7"], [data-stem="t12"] { --c: var(--stem-drums); }
+[data-stem="t3"], [data-stem="t8"], [data-stem="t13"] { --c: var(--stem-bass); }
+[data-stem="t4"], [data-stem="t9"], [data-stem="t14"] { --c: var(--stem-other); }
+[data-stem="t5"], [data-stem="t10"], [data-stem="t15"] { --c: var(--accent); }
 
 /* Paneller */
 .panel {
