@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const ort = require("onnxruntime-node");
 const bp = require("../electron/engine/basicPitch");
 const { detectTempo } = require("../electron/engine/tempo");
-const { writeMidi, PPQ } = require("../electron/engine/midiFile");
+const { writeMidi, cropSong, PPQ } = require("../electron/engine/midiFile");
 
 /* ---------- küçük SMF okuyucu (yalnızca test için) ---------- */
 function readMidi(buf) {
@@ -464,4 +464,13 @@ test("parseMidi: MIDI olmayan ya da yarım dosya BAD_MIDI verir", () => {
     assert.throws(() => parseMidi(Buffer.from("not a midi file at all")), { code: "BAD_MIDI" });
     const cut = writeMidi({ bpm: 120, tracks: [{ name: "a", notes: [[60, 0, 1, 90]] }] });
     assert.throws(() => parseMidi(cut.subarray(0, 24)), { code: "BAD_MIDI" });
+});
+
+test("cropSong: yalnızca döngüdeki notalar kalır, sınırda kesilip başa kaydırılır", () => {
+    const song = cropSong({ bpm: 120, firstBeat: 0.1, tracks: [
+        { name: "a", notes: [[60, 0, 1, 90], [62, 3, 5, 80], [64, 4.5, 5, 70], [65, 7, 9, 60], [67, 8, 9, 50]] },
+        { name: "boş", notes: [[60, 0, 1, 90]] }
+    ] }, { start: 4, end: 8 });
+    assert.deepStrictEqual(song.tracks.map(t => t.notes), [[[62, 0, 1, 80], [64, 0.5, 1, 70], [65, 3, 4, 60]]]);
+    assert.ok(Math.abs(song.firstBeat - 0.1) < 1e-9);   // 4 s = 2 ölçü: ızgara kaymaz
 });

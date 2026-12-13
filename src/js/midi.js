@@ -1577,6 +1577,7 @@ function openExport(project, only = null) {
     if (!r) return;
     const dlg = doc().getElementById("midi-export-dialog");
     const saved = localStorage.getItem("midi.quantize") || "0";
+    const loop = r.roll?.loop?.on ? r.roll.loop : null;   // açık döngü varsa neyin aktarılacağı sorulur
     dlg.innerHTML = `
         <form method="dialog" class="export-form">
             <h2 id="midi-export-title" class="dialog-title">${escapeHtml(t("midi.export.title"))}</h2>
@@ -1585,7 +1586,14 @@ function openExport(project, only = null) {
                 ${r.data.tracks.map(tr => `
                     <label class="check"><input type="checkbox" name="track" value="${tr.key}"${(only ? only.includes(tr.key) : r.enabled.has(tr.key)) && tr.notes.length ? " checked" : ""}${tr.notes.length ? "" : " disabled"}>
                     <span>${escapeHtml(trackLabel(tr))} <span class="field-hint">${escapeHtml(t("midi.export.count", { n: tr.notes.length }))}</span></span></label>`).join("")}
-            </fieldset>
+            </fieldset>${loop ? `
+            <fieldset class="field">
+                <legend>${escapeHtml(t("midi.export.loop"))}</legend>
+                <label class="check"><input type="radio" name="range" value="loop" checked>
+                    <span>${escapeHtml(t("midi.export.loopOnly"))} <span class="field-hint">${formatPrecise(loop.start)} – ${formatPrecise(loop.end)}</span></span></label>
+                <label class="check"><input type="radio" name="range" value="all">
+                    <span>${escapeHtml(t("midi.export.loopAll"))}</span></label>
+            </fieldset>` : ""}
             <label class="select-field">
                 <span class="field-label">${escapeHtml(t("midi.export.quantize"))}</span>
                 <select name="quantize">
@@ -1618,7 +1626,10 @@ function openExport(project, only = null) {
             : choice);
         const labels = Object.fromEntries(r.data.tracks.map(tr => [tr.key, trackLabel(tr)]));
         try {
-            const out = await api.midi.exportFile(project.id, { keys, quantize, labels });
+            const out = await api.midi.exportFile(project.id, {
+                keys, quantize, labels,
+                range: loop && form.range.value === "loop" ? { start: loop.start, end: loop.end } : null
+            });
             if (!out) return;
             if (out.error) { toast(t(`midi.error.${out.error}`) || out.error, { error: true }); return; }
             toast(out.file.split(/[\\/]/).pop(), { title: t("toast.midi.savedTitle"), go: () => api.midi.reveal(out.file), goLabel: t("project.reveal") });

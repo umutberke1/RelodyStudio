@@ -70,6 +70,21 @@ function controllers(notes, ch) {
 }
 
 /**
+ * Şarkıyı range = { start, end } (saniye) aralığına kırpar: taşan notalar sınırda kesilir, aralığın başı 0 olur.
+ * firstBeat bir ölçülük kaydırmayla eşlenir ki kuantize ızgarası aynı vuruşlarda kalsın. Boş kalan izler atılır.
+ */
+function cropSong(song, { start, end }) {
+    const bar = 240 / (song.bpm || 120);
+    const tracks = song.tracks.map(tr => ({
+        ...tr,
+        notes: tr.notes
+            .map(([pitch, s, e, ...rest]) => [pitch, Math.max(s, start) - start, Math.min(e, end) - start, ...rest])
+            .filter(([, s, e]) => e - s > 0.02)   // sınıra değen kırıntılar nota sayılmaz
+    })).filter(tr => tr.notes.length);
+    return { ...song, tracks, firstBeat: ((((song.firstBeat || 0) - start) % bar) + bar) % bar };
+}
+
+/**
  * song: { name, bpm, firstBeat, quantize (vuruş cinsinden ızgara, 0 = kapalı),
  *         tracks: [{ name, program, drum?, notes: [[pitch, start, end, velocity, fx?]] }] }
  * fx = { pan -1..1, vib 0..1, rate Hz, tune cent }: notadan hemen önce kanal denetleyicileri olarak yazılır
@@ -134,4 +149,4 @@ function writeMidi(song) {
     return Buffer.concat([header, ...chunks]);
 }
 
-module.exports = { writeMidi, PPQ };
+module.exports = { writeMidi, cropSong, PPQ };

@@ -5,7 +5,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const crypto = require("crypto");
 const library = require("./library");
-const { writeMidi } = require("./engine/midiFile");
+const { writeMidi, cropSong } = require("./engine/midiFile");
 const { parseMidi } = require("./engine/midiRead");
 const { safeName } = require("./fsNames");
 
@@ -152,7 +152,8 @@ function shutdown() {
 }
 
 /**
- * .mid dosyası yazar. options: { keys (izler), quantize (QUANTIZE dizini), labels { key: ad } }
+ * .mid dosyası yazar. options: { keys (izler), quantize (QUANTIZE dizini), labels { key: ad },
+ *                                 range? { start, end } saniye: yalnızca döngü bölümü }
  * Kullanıcı kaydetme penceresini kapatırsa null döner.
  */
 async function exportFile(win, projectId, options) {
@@ -163,6 +164,12 @@ async function exportFile(win, projectId, options) {
     if (!tracks.length) throw fail("NO_TRACKS");
     const quantize = QUANTIZE[options?.quantize] ?? 0;
     const label = key => String(options?.labels?.[key] ?? key).slice(0, 60);
+    let song = { name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize, tracks };
+    const { start, end } = options?.range || {};
+    if (start >= 0 && end > start) {
+        song = cropSong(song, { start, end });
+        if (!song.tracks.length) throw fail("LOOP_EMPTY");
+    }
 
     let file;
     const testDir = process.env.RELODY_CAPTURE && process.env.RELODY_EXPORT_DIR;   // yalnızca otomatik testte
@@ -177,14 +184,14 @@ async function exportFile(win, projectId, options) {
         if (!/\.midi?$/i.test(file)) file += ".mid";
     }
     const bytes = writeMidi({
-        name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize,
-        tracks: tracks.map(t => t.drum || t.key === "drums"
+        ...song,
+        tracks: song.tracks.map(t => t.drum || t.key === "drums"
             ? { name: label(t.key), program: DRUM_KIT_PROGRAMS[t.instrument] ?? t.program ?? 0, drum: true, notes: t.notes }
             : { name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, drum: false, notes: t.notes })
     });
     await fs.writeFile(file, bytes);
     written.add(file);
-    return { file, tracks: tracks.length, notes: tracks.reduce((s, t) => s + t.notes.length, 0) };
+    return { file, tracks: song.tracks.length, notes: song.tracks.reduce((s, t) => s + t.notes.length, 0) };
 }
 
 /**
