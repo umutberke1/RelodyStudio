@@ -452,14 +452,23 @@ const forgetMidi = id => serialize(id, async () => {
     return withStatus(project);
 });
 
-/** Nota ayarları (isteğe bağlı 5. öğe): pan -1..1, vibrato derinliği 0..1, hızı 2–10 Hz, akort ±100 cent. */
-const FX_LIMITS = { pan: [-1, 1], vib: [0, 1], rate: [2, 10], tune: [-100, 100] };
+/**
+ * Nota ayarları (isteğe bağlı 5. öğe): pan -1..1, vibrato derinliği 0..1, hızı 2–10 Hz, akort ±100 cent,
+ * fadeIn/fadeOut ve panAt/vibAt/tuneAt = [başı, sonu] nota uzunluğunun oranı (0..1).
+ */
+const FX_LIMITS = { pan: [-1, 1], vib: [0, 1], rate: [2, 10], tune: [-100, 100], fadeIn: [0, 1], fadeOut: [0, 1] };
 function cleanFx(fx) {
     if (!fx || typeof fx !== "object") return null;
     const out = {};
     for (const [k, [a, b]] of Object.entries(FX_LIMITS)) {
         const v = Number(fx[k]);
         if (Number.isFinite(v)) out[k] = +Math.min(b, Math.max(a, v)).toFixed(3);
+    }
+    for (const k of ["pan", "vib", "tune"]) {
+        const at = fx[`${k}At`];
+        if (!out[k] || !Array.isArray(at)) continue;
+        const [a, b] = [0, 1].map(i => +Math.min(1, Math.max(0, Number(at[i]))).toFixed(3));
+        if (b > a && (a > 0 || b < 1)) out[`${k}At`] = [a, b];
     }
     return Object.keys(out).length ? out : null;
 }
@@ -486,6 +495,11 @@ const updateMidi = (id, patch) => serialize(id, async () => {
     if (Number.isFinite(bpm)) data.bpm = Math.min(240, Math.max(40, Math.round(bpm * 100) / 100));
     // İz düzenlemeleri: { key: { notes?: [[pitch, start, end, vel]], instrument?: string } }
     const edits = patch?.tracks && typeof patch.tracks === "object" ? patch.tracks : {};
+    // Oluşturulan izler silinebilir (son iz kalırsa silinmez: düzenleyici boş kalmasın).
+    if (Array.isArray(patch?.removeTracks)) {
+        const left = data.tracks.filter(t => !(/^g\d+$/.test(t.key) && patch.removeTracks.includes(t.key)));
+        if (left.length) data.tracks = left;
+    }
     for (const tr of data.tracks) {
         const ed = edits[tr.key];
         if (!ed) continue;
@@ -498,6 +512,37 @@ const updateMidi = (id, patch) => serialize(id, async () => {
     project.updatedAt = new Date().toISOString();
     await writeProject(project);
     return withStatus(project);
+});
+
+const MAX_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı var
+
+/**
+ * "MIDI oluştur" ile üretilen notaları yeni bir iz olarak ekler; projede henüz nota yoksa
+ * verilen tempoyla yeni bir nota verisi başlatır. track: { name, instrument, notes }
+ */
+const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
+    const project = await readProject(assertId(id));
+    const now = new Date().toISOString();
+    const bpm = Number(opts.bpm);
+    const data = project.midi ? await readMidi(id) : {
+        version: 1, createdAt: now, generated: true,
+        bpm: Number.isFinite(bpm) ? Math.min(240, Math.max(40, Math.round(bpm * 100) / 100)) : 120,
+        detectedBpm: null, firstBeat: 0, region: null, seconds: 0, tracks: []
+    };
+    if (data.tracks.filter(t => !t.drum && t.key !== "drums").length >= MAX_TRACKS) {
+        throw Object.assign(new Error("Too many MIDI tracks"), { code: "MIDI_TOO_MANY_TRACKS" });
+    }
+    const notes = cleanNotes(Array.isArray(track?.notes) ? track.notes : []);
+    if (!notes.length) throw Object.assign(new Error("No notes to add"), { code: "MIDI_NO_NOTES" });
+    const n = 1 + Math.max(0, ...data.tracks.map(t => Number(/^g(\d+)$/.exec(t.key)?.[1] ?? 0)));
+    const key = `g${n}`;
+    const instrument = typeof track.instrument === "string" && /^[a-z]{1,16}$/.test(track.instrument) ? track.instrument : undefined;
+    data.tracks.push({ key, name: String(track.name ?? "").slice(0, 60), ...(instrument ? { instrument } : {}), notes });
+    await writeMidiData(id, data);
+    project.midi = midiSummary(data);
+    project.updatedAt = now;
+    await writeProject(project);
+    return { project: await withStatus(project), key };
 });
 
 /** Dışa aktarma pencerelerinin başlayacağı klasör (yoksa oluşturulur). */
@@ -620,6 +665,6 @@ async function migrateLegacy(oldDir) {
 
 module.exports = {
     AUDIO_EXTENSIONS, PROJECT_FILE, init, getRoot, isValidId, assertId, projectDir, sourcePath, list, get, readProject,
-    cleanRegion, importFiles, rename, updateMeta, updateRegion, updateStemRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, restoreMidi, forgetMidi,
+    cleanRegion, importFiles, rename, updateMeta, updateRegion, updateStemRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, addMidiTrack, restoreMidi, forgetMidi,
     exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
 };

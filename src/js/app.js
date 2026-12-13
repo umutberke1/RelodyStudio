@@ -142,6 +142,12 @@ function itemBadges(p) {
     </span>`;
 }
 
+/** İş ilerlerken yalnızca yüzde yazısını günceller: liste yeniden çizilirse farenin altındaki satır titrer. */
+function paintProgress(id, pct) {
+    const el = document.querySelector(`#item-${CSS.escape(id)} .item-progress`);
+    if (el) el.textContent = `${pct}%`;
+}
+
 function itemHtml(p, depth, active) {
     const multi = state.multi.has(p.id);
     return `
@@ -1176,10 +1182,21 @@ function bindEvents() {
 /** Genel kısayollar. Ayrılmış MIDI penceresindeki tuşlar da buraya iletilir (fromMidiWindow). */
 function onGlobalKey(e, fromMidiWindow = false) {
     if (e.defaultPrevented) return;   // yerel işleyici (ör. dalga formu) tuşu zaten işledi
+    // Ctrl+A yalnızca metin alanında metin seçer; başka yerde sayfadaki seçilebilir yazıları (başlık, uyarı, dosya listesi) boyamasın.
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a"
+        && !e.target.closest?.("input:not([type=range], [type=checkbox], [type=radio]), textarea, [contenteditable]")) e.preventDefault();
     const custom = state.settings.shortcuts;
     const act = shortcuts.actionFor(e, custom);
     if (act === "help") { e.preventDefault(); help.openHelp(); return; }
     if (document.querySelector("dialog[open]")) return;
+    // MIDI panelinde boşluk, odak düğmede / onay kutusunda / kaydırıcıda olsa da MIDI'yi çalar (düğmeler Enter ile basılır).
+    if (act === "play" && midi.hasPreview() && (fromMidiWindow || e.target.closest?.("#midi-section"))
+        && !e.target.closest("textarea, [contenteditable], input:not([type=checkbox], [type=radio], [type=range])")) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (fromMidiWindow) midi.togglePreview(); else togglePlay(e.target);
+        return;
+    }
     const typing = e.target.closest?.("input, textarea, [contenteditable]");   // metin alanlarında Ctrl+Z tarayıcının kendi geri almasıdır
     if (act && typing && !shortcuts.worksWhileTyping(act, custom)) return;
     if (fromMidiWindow) {
@@ -1266,6 +1283,7 @@ async function start() {
         settings: () => state.settings,
         saveSettings,
         rerenderLibrary: renderLibrary,
+        paintProgress,
         confirm: confirmDialog,
         mixerHooks: {
             onMissing: onProjectUpdated,
@@ -1295,6 +1313,7 @@ async function start() {
         settings: () => state.settings,
         saveSettings,
         rerenderLibrary: renderLibrary,
+        paintProgress,
         confirm: confirmDialog,
         onPreviewPlay: () => { view?.audio.pause(); mixer.pause(); },
         onKey: onGlobalKey

@@ -255,6 +255,11 @@ function registerIpc(getWindow, onRendererReady) {
         try { return await midi.importFile(getWindow(), id); }
         catch (err) { return { error: err.code || "MIDI_IMPORT_FAILED", message: err.message }; }
     });
+    handle("midi:addTrack", async (id, track, opts) => {
+        if (midi.active()?.projectId === id) return { error: "MIDI_BUSY" };
+        try { return await library.addMidiTrack(id, track, opts); }
+        catch (err) { return { error: err.code || "MIDI_FAILED", message: err.message }; }
+    });
     handle("midi:reveal", file => midi.reveal(file));
     handle("models:status", () => models.status(modelsRoot()));
     handle("models:remove", async id => {

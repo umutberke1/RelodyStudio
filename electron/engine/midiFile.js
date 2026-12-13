@@ -28,11 +28,52 @@ function trackData(events) {
     return out;
 }
 
+const clip = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/**
+ * Nota ayarlarını kanal denetleyici olaylarına çevirir. Aynı tikte sonra başlayan notanın değeri geçerlidir.
+ * Kısım aralıkları ve fade'ler (CC11, 1/32 nota adımlarıyla) nota uzunluğunun oranıdır.
+ */
+function controllers(notes, ch) {
+    const at = new Map();   // "denetleyici:tik" → değer
+    const put = (cc, tick, value) => at.set(`${cc}:${tick}`, value);
+    for (const n of [...notes].sort((x, y) => x.a - y.a)) {
+        if (n.b <= n.a) continue;
+        const fx = n.fx || {}, len = n.b - n.a;
+        const part = (cc, range, off, on) => {
+            const [from, to] = (range || [0, 1]).map(f => n.a + Math.round(f * len));
+            put(cc, n.a, from > n.a ? off : on);
+            put(cc, from, on);
+            if (to < n.b) put(cc, to, off);
+        };
+        part(10, fx.pan && fx.panAt, 64, Math.round(64 + clip(fx.pan || 0, -1, 1) * 63));
+        part(1, fx.vib && fx.vibAt, 0, Math.round(clip(fx.vib || 0, 0, 1) * 127));
+        part("bend", fx.tune && fx.tuneAt, 8192, clip(Math.round(8192 + (fx.tune || 0) / 200 * 8192), 0, 16383));
+        put(76, n.a, clip(Math.round(64 + ((fx.rate ?? 5.5) - 5.5) * 14), 0, 127));
+        const k = 1 / Math.max(1, (fx.fadeIn || 0) + (fx.fadeOut || 0));
+        const fin = (fx.fadeIn || 0) * k * len, fout = (fx.fadeOut || 0) * k * len;
+        const level = t => Math.round(127 * clip(Math.min(fin ? (t - n.a) / fin : 1, fout ? (n.b - t) / fout : 1), 0, 1));
+        put(11, n.a, level(n.a));
+        if (!fin && !fout) continue;
+        for (let t = n.a + PPQ / 8; t < n.b; t += PPQ / 8) put(11, t, level(t));
+        put(11, n.b - 1, level(n.b));
+    }
+    const events = [], state = { 10: 64, 1: 0, 76: 64, 11: 127, bend: 8192 };
+    const list = [...at].map(([key, v]) => { const [cc, tick] = key.split(":"); return { cc, tick: Number(tick), v }; });
+    for (const { cc, tick, v } of list.sort((x, y) => x.tick - y.tick)) {
+        if (state[cc] === v) continue;
+        state[cc] = v;
+        const data = cc === "bend" ? [0xe0 | ch, v & 0x7f, (v >> 7) & 0x7f] : [0xb0 | ch, Number(cc), v];
+        events.push({ tick, order: 1.5, data });
+    }
+    return events;
+}
+
 /**
  * song: { name, bpm, firstBeat, quantize (vuruş cinsinden ızgara, 0 = kapalı),
  *         tracks: [{ name, program, drum?, notes: [[pitch, start, end, velocity, fx?]] }] }
  * fx = { pan -1..1, vib 0..1, rate Hz, tune cent }: notadan hemen önce kanal denetleyicileri olarak yazılır
- * (CC10 pan, CC1 modülasyon, CC76 vibrato hızı, pitch bend ±2 yarım ses aralığında akort).
+ * (CC10 pan, CC1 modülasyon, CC76 vibrato hızı, CC11 fade, pitch bend ±2 yarım ses aralığında akort).
  * drum: true olan iz General MIDI davul kanalına (10) yazılır; program > 0 ise GS davul kiti seçilir.
  */
 function writeMidi(song) {
@@ -78,28 +119,7 @@ function writeMidi(song) {
             events.push({ tick: n.b, order: 1, data: [0x80 | ch, n.pitch & 0x7f, 0] });
         }
         // Nota ayarları: yalnız ayarlı nota içeren izde, değer değiştikçe denetleyici yazılır.
-        if (notes.some(n => n.fx)) {
-            const state = { 10: 64, 1: 0, 76: 64, bend: 8192 };
-            for (const n of [...notes].sort((x, y) => x.a - y.a)) {
-                if (n.b <= n.a) continue;
-                const fx = n.fx || {};
-                const want = {
-                    10: Math.round(64 + Math.max(-1, Math.min(1, fx.pan || 0)) * 63),
-                    1: Math.round(Math.max(0, Math.min(1, fx.vib || 0)) * 127),
-                    76: Math.max(0, Math.min(127, Math.round(64 + ((fx.rate ?? 5.5) - 5.5) * 14))),
-                    bend: Math.max(0, Math.min(16383, Math.round(8192 + (fx.tune || 0) / 200 * 8192)))
-                };
-                for (const cc of [10, 1, 76]) {
-                    if (want[cc] === state[cc]) continue;
-                    state[cc] = want[cc];
-                    events.push({ tick: n.a, order: 1.5, data: [0xb0 | ch, cc, want[cc]] });
-                }
-                if (want.bend !== state.bend) {
-                    state.bend = want.bend;
-                    events.push({ tick: n.a, order: 1.5, data: [0xe0 | ch, want.bend & 0x7f, (want.bend >> 7) & 0x7f] });
-                }
-            }
-        }
+        if (notes.some(n => n.fx)) events.push(...controllers(notes, ch));
         // Aynı anda önce note-off, sonra denetleyiciler, sonra note-on.
         events.sort((x, y) => x.tick - y.tick || x.order - y.order);
         chunks.push(chunk("MTrk", trackData(events)));

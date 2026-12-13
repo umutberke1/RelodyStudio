@@ -101,28 +101,68 @@ export function createPreview({ onEnded } = {}) {
         return buffer;
     };
 
-    /** Nota ayarları: pan için ayrı panner, vibrato için cent cinsinden LFO (osilatörün detune'üne bağlanır). */
-    function noteOut(tr, n) {
-        const pan = n[4]?.pan;
-        if (!pan) return tr.input;
-        const p = ctx.createStereoPanner();
-        p.pan.value = pan;
-        p.connect(tr.input);
-        return p;
+    /*
+     * Nota ayarları. Kısım aralıkları (panAt, vibAt, tuneAt) ve fade süreleri nota uzunluğunun oranıdır;
+     * "start" notanın asıl başlangıç zamanıdır (ortasından çalmaya başlanınca geçmişte kalır).
+     */
+    const span = (n, key, start) => {
+        const [a, b] = n[4]?.[key] || [0, 1], len = n[2] - n[1];
+        return { from: start + a * len, to: start + b * len, open: b >= 1 };
+    };
+    /** Parametreyi yalnız kısım boyunca "value" yapar; kısım notanın sonuna uzanıyorsa kuyrukta da kalır. */
+    function automate(param, { from, to, open }, base, value, t0) {
+        const at = x => Math.max(x, t0);
+        if (!open && to <= t0) return void param.setValueAtTime(base, t0);
+        param.setValueAtTime(from <= t0 ? value : base, t0);
+        if (from > t0) { param.setValueAtTime(base, from); param.linearRampToValueAtTime(value, from + 0.015); }
+        if (!open) { param.setValueAtTime(value, at(Math.max(to, from + 0.015))); param.linearRampToValueAtTime(base, at(Math.max(to, from + 0.015)) + 0.015); }
     }
-    function noteVibrato(n, t0, stopAt) {
+    /** Pan ve fade: notanın sesi gerekiyorsa kendi panner / gain düğümünden geçer. */
+    function noteOut(tr, n, t0, start = t0) {
+        let out = tr.input;
+        const { pan, fadeIn = 0, fadeOut = 0 } = n[4] || {};
+        if (pan) {
+            const p = ctx.createStereoPanner();
+            automate(p.pan, span(n, "panAt", start), 0, pan, t0);
+            p.connect(out);
+            out = p;
+        }
+        if (fadeIn || fadeOut) {
+            const g = ctx.createGain(), len = n[2] - n[1], k = 1 / Math.max(1, fadeIn + fadeOut);
+            const inEnd = start + fadeIn * k * len, end = start + len, outStart = end - fadeOut * k * len;
+            // Eğri parça parça doğrusal; t0 eğrinin ortasındaysa oradaki düzeyden devam edilir.
+            const level = t => Math.min(1, fadeIn ? Math.max(0, (t - start) / (inEnd - start)) : 1,
+                fadeOut ? Math.max(0, (end - t) / (end - outStart)) : 1);
+            g.gain.setValueAtTime(level(t0), t0);
+            for (const t of [inEnd, outStart, end]) if (t > t0) g.gain.linearRampToValueAtTime(level(t), t);
+            g.connect(out);
+            out = g;
+        }
+        return out;
+    }
+    function noteVibrato(n, t0, stopAt, start = t0) {
         const vib = n[4]?.vib;
         if (!vib) return null;
         const lfo = ctx.createOscillator(), g = ctx.createGain();
         lfo.frequency.value = n[4].rate || 5.5;
+        const { from, to, open } = span(n, "vibAt", start), a = Math.max(from, t0), depth = vib * VIB_CENTS;
         g.gain.setValueAtTime(0, t0);
-        g.gain.linearRampToValueAtTime(vib * VIB_CENTS, t0 + 0.12);
+        if (open || to > a) {
+            const up = open ? a + 0.12 : Math.min(a + 0.12, (a + to) / 2);
+            g.gain.setValueAtTime(0, a);
+            g.gain.linearRampToValueAtTime(depth, up);
+            if (!open) { g.gain.setValueAtTime(depth, Math.max(up, to - 0.05)); g.gain.linearRampToValueAtTime(0, to); }
+        }
         lfo.connect(g);
         lfo.start(t0);
         lfo.stop(stopAt);
         return g;
     }
-    const tune = n => n[4]?.tune || 0;
+    function setDetune(param, n, cents, t0, start = t0) {
+        const tune = n[4]?.tune;
+        if (!tune) param.value = cents;
+        else automate(param, span(n, "tuneAt", start), cents, cents + tune, t0);
+    }
 
     function voiceDrum(tr, n, t0) {
         const v = drumVoice(n[0], tr.kit);
@@ -239,7 +279,7 @@ export function createPreview({ onEnded } = {}) {
                 // Geç kalan ya da oynatma konumundan önce başlamış nota: hâlâ sürüyorsa kalan kısmı çalınır.
                 const at = Math.max(t0, now, run.startAt);
                 if (t1 - at < 0.05 && !(tr.drum && at - t0 < 0.03)) continue;
-                voice(tr, n, at, t1);
+                voice(tr, n, at, t1, t0);
             }
         }
         const m = run.metronome;
@@ -278,10 +318,10 @@ export function createPreview({ onEnded } = {}) {
         }
     }
 
-    function voice(tr, n, t0, t1) {
+    function voice(tr, n, t0, t1, start = t0) {
         if (tr.drum) return voiceDrum(tr, n, t0);
         const inst = tr.inst;
-        if (!inst) return voiceBasic(tr, n, t0, t1);
+        if (!inst) return voiceBasic(tr, n, t0, t1, start);
         const amp = inst.level * velocityGain(n[3]);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0, t0);
@@ -300,10 +340,10 @@ export function createPreview({ onEnded } = {}) {
             g.connect(f);
             out = f;
         }
-        out.connect(noteOut(tr, n));
+        out.connect(noteOut(tr, n, t0, start));
         const f0 = hz(n[0]);
         let lfoGain = null;
-        const noteLfo = noteVibrato(n, t0, stopAt);
+        const noteLfo = noteVibrato(n, t0, stopAt, start);
         if (inst.vibrato) {
             const lfo = ctx.createOscillator();
             lfo.frequency.value = inst.vibrato;
@@ -318,7 +358,7 @@ export function createPreview({ onEnded } = {}) {
             const osc = ctx.createOscillator();
             osc.type = l.type;
             osc.frequency.value = f0 * l.m;
-            osc.detune.value = (l.cents || 0) + tune(n);
+            setDetune(osc.detune, n, l.cents || 0, t0, start);
             lfoGain?.connect(osc.detune);
             noteLfo?.connect(osc.detune);
             const lg = ctx.createGain();
@@ -329,13 +369,13 @@ export function createPreview({ onEnded } = {}) {
         }
     }
 
-    function voiceBasic(tr, n, t0, t1) {
+    function voiceBasic(tr, n, t0, t1, start) {
         const timbre = TIMBRE[tr.key] || TIMBRE.default;
         const amp = timbre.level * velocityGain(n[3]);
         const osc = ctx.createOscillator();
         osc.type = timbre.type;
         osc.frequency.value = hz(n[0]);
-        osc.detune.value = tune(n);
+        setDetune(osc.detune, n, 0, t0, start);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0, t0);
         g.gain.linearRampToValueAtTime(amp, t0 + 0.006);
@@ -343,8 +383,8 @@ export function createPreview({ onEnded } = {}) {
         const end = Math.max(t1, t0 + 0.04);
         g.gain.cancelAndHoldAtTime?.(end);
         g.gain.setTargetAtTime(0, end, 0.035);
-        osc.connect(g).connect(noteOut(tr, n));
-        noteVibrato(n, t0, end + 0.25)?.connect(osc.detune);
+        osc.connect(g).connect(noteOut(tr, n, t0, start));
+        noteVibrato(n, t0, end + 0.25, start)?.connect(osc.detune);
         osc.start(t0);
         osc.stop(end + 0.25);
     }
@@ -408,7 +448,7 @@ export function createPreview({ onEnded } = {}) {
         if (ctx.state === "suspended") ctx.resume();
         const tr = channel({ ...track, enabled: true, notes: [] }, ctx.destination);
         const t0 = ctx.currentTime + 0.01;
-        const len = fx?.vib ? 0.9 : 0.4;   // vibrato kısa notada duyulmuyor
+        const len = fx ? 1.2 : 0.4;   // vibrato, kısım ve fade kısa notada duyulmuyor
         voice(tr, [pitch, 0, len, velocity, fx], t0, t0 + len);
         setTimeout(() => tr.gain.disconnect(), 2500);
     }

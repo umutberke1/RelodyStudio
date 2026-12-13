@@ -10,7 +10,7 @@ const MAX_SECONDS = 20 * 60;
 const SOURCES = ["vocals", "drums", "bass", "other"];
 const MODEL_IDS = ["htdemucs", "spleeter-4", "spleeter-2"];
 
-let host = null;               // { getProject(id), onProjectUpdated(project), settings(), saveSettings(patch), rerenderLibrary() }
+let host = null;               // { getProject(id), onProjectUpdated(project), settings(), saveSettings(patch), rerenderLibrary(), paintProgress(id, pct) }
 let job = null;                // etkin iş: { projectId, jobId?, phase, fraction, device, startedAt, received, total, stem, cancelled }
 let modelStatus = {};
 let formOpenFor = null;        // stem'i olan projede "Yeniden ayır" açık mı
@@ -276,7 +276,7 @@ function onEngineEvent(e) {
         }
         updateProgress();
         const pct = Math.round(job.fraction * 100);
-        if (pct !== job.listedPct) { job.listedPct = pct; host.rerenderLibrary(); }
+        if (pct !== job.listedPct) { job.listedPct = pct; host.paintProgress(job.projectId, pct); }
         return;
     }
     if (e.type === "started") return;

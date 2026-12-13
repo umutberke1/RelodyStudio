@@ -161,8 +161,12 @@ input[type="range"]:hover::-webkit-slider-thumb { background: #8055ff; }
     animation: ctx-in 140ms var(--ease-out);
 }
 .ctx-menu[hidden] { display: none; }
-.ctx-menu[data-stem] { background: linear-gradient(165deg, color-mix(in oklch, var(--c) 22%, transparent), transparent 75%), var(--lcd-bg); }
+.ctx-menu[data-stem] { background: linear-gradient(165deg, color-mix(in oklch, var(--c, var(--accent)) 22%, transparent), transparent 75%), var(--lcd-bg); }
 .ctx-menu[data-kind="sort"] { min-width: 0; width: max-content; }
+.ctx-menu.ctx-sub { position: absolute; min-width: 180px; width: max-content; max-height: calc(100vh - 16px); overflow-y: auto; }
+.ctx-arrow { margin-left: auto; font-size: var(--fs-md); color: var(--text-2); }
+.ctx-kbd + .ctx-arrow { margin-left: 0; }
+.ctx-dot { width: 9px; height: 9px; margin: 0 4px; flex: none; border-radius: 50%; background: var(--c, var(--accent)); }
 @keyframes ctx-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 .ctx-label { padding: 6px 10px 8px; font-size: var(--fs-xs); font-weight: 700; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ctx-item {
@@ -303,6 +307,16 @@ input[type="range"]::-webkit-slider-thumb { width: 14px; height: 14px; margin-to
 .inst-btn:disabled { cursor: default; opacity: 0.8; }
 .inst-btn:disabled .inst-caret { display: none; }
 .scope-choices { display: grid; gap: var(--sp-2); }
+.gen-kinds { grid-template-columns: 1fr 1fr; }
+.gen-kinds legend { grid-column: 1 / -1; margin-bottom: var(--sp-2); }
+.gen-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3) var(--sp-4); }
+.gen-grid select { width: 100%; }
+.gen-expr { align-items: flex-start; }
+.gen-expr .field-hint { display: block; margin: 2px 0 0; }
+/* MIDI başlığı: düğmeler yazıyı kırmak yerine alt satıra geçer. */
+#midi-section:focus { outline: none; }   /* yalnızca boşluk tuşu panele ait olsun diye odaklanır */
+#midi-section .panel-actions { flex-wrap: wrap; justify-content: flex-end; }
+#midi-section .panel-actions .btn { white-space: nowrap; }
 .scope-choice { display: grid; gap: 2px; padding: var(--sp-3); border-radius: var(--radius-md); cursor: pointer; }
 .scope-choice input { position: absolute; opacity: 0; pointer-events: none; }
 .scope-choice.is-disabled { opacity: 0.5; cursor: not-allowed; }
@@ -327,12 +341,24 @@ body.has-midi-fullscreen #midi-section { transform: none !important; animation: 
     display: flex; align-items: center; gap: var(--sp-3);
 }
 .roll-fs-hint { font-size: var(--fs-xs); color: var(--text-3); }
-.note-fx { width: 320px; max-width: 320px; padding: 12px; display: grid; gap: 6px; }
+.note-fx { width: 320px; max-width: 320px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 12px; display: grid; gap: 6px; }
 .note-fx-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .note-fx-head span { font-size: var(--fs-xs); color: var(--text-3); }
 .note-fx-row { display: grid; grid-template-columns: 92px 1fr 66px; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-2); }
 .note-fx-row input { width: 100%; }
 .note-fx-row input:disabled { opacity: 0.4; }
+.note-fx-part > span:first-child { padding-left: 10px; font-size: var(--fs-xs); color: var(--text-3); }
+/* İki uçlu kaydırıcı: üst üste iki range; yalnız tutamaçlar tıklanır, seçili kısım arkada boyanır. */
+/* Genel kaydırıcı stilleri (iz, tutamak kaydırması, gölge) burada sıfırlanır: yoksa iki range'in izi üst üste
+   çizilir ve tutamaklar boyanan kısımla hizalanmaz. Seçicide .note-fx: genel kurallardan güçlü olsun. */
+.note-fx .note-fx-range { position: relative; height: 18px; }
+.note-fx .note-fx-range::before { content: ""; position: absolute; left: 0; right: 0; top: 7.5px; height: 3px; border-radius: 2px;
+    background: linear-gradient(90deg, var(--line-strong) var(--a), var(--accent) var(--a) var(--b), var(--line-strong) var(--b)); }
+.note-fx .note-fx-range input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; appearance: none; background: none; pointer-events: none; }
+.note-fx .note-fx-range input::-webkit-slider-runnable-track { height: 18px; background: none; border: 0; box-shadow: none; }
+.note-fx .note-fx-range input::-webkit-slider-thumb { appearance: none; width: 8px; height: 14px; margin-top: 2px; border: 0; border-radius: 3px;
+    background: var(--text-1); box-shadow: 0 0 0 1px var(--accent); pointer-events: auto; cursor: ew-resize; }
+.note-fx .note-fx-range input:hover::-webkit-slider-thumb { background: var(--accent-strong); }
 .note-fx-row output { text-align: right; font: var(--fs-xs) var(--font-mono); color: var(--text-1); }
 .note-fx-foot { display: flex; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line); }
 .ctx-noicon { width: 17px; flex: none; }
