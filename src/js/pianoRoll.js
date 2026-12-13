@@ -2,9 +2,9 @@
 // Zaman yatay, perde dikey. Sağ (ya da orta) tuşla sürükleme görünümü kaydırır.
 // Seç aracı: notayı tıkla/sürükle (taşı), sağ kenarından sürükle (uzat), boşlukta sürükle (çoklu seçim),
 // boşlukta çift tıkla (nota ekle). Kalem: tıkla ya da sürükleyerek nota çiz. Silgi: tıkla/sürükle sil.
-// Yakınlaştır aracı: sürükleyerek pencere seç, çift tıkla sığdır. Alttaki velocity şeridinde çubukları
+// Yakınlaştır aracı: sürükleyerek pencere seç, çift tıkla notaları sığdır. Alttaki velocity şeridinde çubukları
 // sürükleyerek şiddet çizilir (seçim varsa yalnızca seçili notalar). Makas notayı böler, tutkal aynı
-// perdedeki sonraki notayla birleştirir.
+// perdedeki sonraki notayla birleştirir. Notaya çift tıklamak fade, pan, vibrato ve akort şeritlerini açar.
 // Gezinme Cubase gibidir: cetvelde aşağı/yukarı sürüklemek yakınlaştırır/uzaklaştırır, üst yarıda yana sürüklemek
 // döngü çizer, alt yarıda konumu taşır. Klavyeye basmak notayı çaldırır, klavyeyi yana sürüklemek perdeyi yakınlaştırır.
 
@@ -15,6 +15,10 @@ const RULER_H = 32;
 const LOOP_H = 13;      // cetvelin üstündeki döngü şeridi; altı zaman cetveli
 const MAX_PPS = 1200;
 const MIN_SPAN = 6;     // dikeyde en az görünen perde aralığı
+// Fade dışındaki ince ayar işaretleri (vibrato dalgası, pan/akort etiketi, kısım çizgisi) yalnızca yakından
+// görünür (vibrato tutamakları dahil): satır en az bu kadar yüksek ve nota en az bu kadar genişken.
+const DETAIL_ROW_PX = 16;
+const DETAIL_NOTE_PX = 40;
 const PITCH_MIN = 0, PITCH_MAX = 127;   // dikey kaydırma sınırları: tüm MIDI aralığı
 const EDGE = 6;         // notanın iki kenarında uzatma tutamacı (piksel)
 const DRAG_MIN = 4;
@@ -37,7 +41,7 @@ function cssVar(name) {
 /**
  * canvas: çizim yüzeyi; scroller: yatay kaydırma çubuğu (içinde genişlik veren bir div).
  * hooks: { onSeek(sec), onHover(hit|null), onEdit({ before: Map(key → notalar), label }), snap() → ızgara sn (0 = serbest),
- *          onSelection(n), onCommand(ad), onAudition(izAnahtarı, perde, şiddet, notaAyarları), scale() → { root, type } | null, onLoop(döngü) }
+ *          onSelection(n), onCommand(ad), fxLabel(ayar, değer) → yazı, onAudition(izAnahtarı, perde, şiddet, notaAyarları), scale() → { root, type } | null, onLoop(döngü) }
  */
 export function createPianoRoll(canvas, scroller, hooks = {}) {
     const ctx = canvas.getContext("2d");
@@ -63,6 +67,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     let followPlayhead = false;    // çalarken çizgiyi izle (kullanıcı açar)
     let fitted = true;             // boyut değişince sığdırmayı koru
     let hover = null;
+    let expr = null;               // üzerinde ayar şeritleri açık olan nota
     let tool = "select";
     let raf = 0;
     let expectedLeft = 0;          // kaydırma çubuğuna son yazılan değer (kendi olayımızı ayırt etmek için)
@@ -153,6 +158,25 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         fitted = true;
         syncScroller();
         request();
+    }
+
+    /** Görünen notaları panele yayar (zamanda ve perdede); nota yoksa tüm şarkıyı gösterir. */
+    function fitNotes() {
+        let t0 = Infinity, t1 = -Infinity, min = Infinity, max = -Infinity;
+        for (const tr of data.tracks) {
+            if (tr.visible === false) continue;
+            for (const [p, start, end] of tr.notes) {
+                t0 = Math.min(t0, start); t1 = Math.max(t1, end);
+                min = Math.min(min, p); max = Math.max(max, p);
+            }
+        }
+        if (!Number.isFinite(t0)) return fit();
+        const pad = Math.max(0.1, (t1 - t0) * 0.02);
+        pps = clamp(laneW() / (t1 - t0 + 2 * pad), minPps(), MAX_PPS);
+        scroll = clamp(t0 - pad, 0, maxScroll());
+        const span = Math.max(MIN_SPAN, max - min + 2);
+        setPitch((min + max) / 2 - span / 2, span);
+        changed();
     }
 
     /** Zamanda yakınlaştırır; odak saniyesi yerinde kalır. Uzaklaşırken perde aralığı da açılır. */
@@ -326,15 +350,43 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 }
             }
         }
-        // Ayarlı notalar: sağ uçta ~ vibrato, L/R pan, ↑↓ akort. Yazı sığmazsa sol üst köşede küçük çizgi.
+        // Fade: kısılan köşeler zemin rengiyle kesilir. Kısım: ayarın uygulandığı yer altta çizgiyle gösterilir.
+        const detail = (n, w) => rh >= DETAIL_ROW_PX && w >= DETAIL_NOTE_PX;
         for (const tr of data.tracks) {
             if (!tr.visible) continue;
             for (const n of tr.notes) {
                 if (!n[4] || n[2] < left || n[1] > right || n[0] < lo || n[0] > hi) continue;
-                const { vib, pan, tune } = n[4];
-                const tag = (vib ? "~" : "") + (pan ? (pan < 0 ? "L" : "R") : "") + (tune ? (tune > 0 ? "↑" : "↓") : "");
+                const { fadeIn = 0, fadeOut = 0, panAt, vibAt, tuneAt } = n[4];
+                const x = xOf(n[1]), w = (n[2] - n[1]) * pps - 1, y = yOf(n[0]) + pad, h = Math.max(1, rh - pad * 2);
+                const k = 1 / Math.max(1, fadeIn + fadeOut);
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(KEYS_W, y, width() - KEYS_W, h);
+                ctx.clip();
+                ctx.fillStyle = colors.bg;
+                for (const [edge, len] of [[x, fadeIn * k * w], [x + w, -fadeOut * k * w]]) {
+                    if (!len) continue;
+                    ctx.beginPath();
+                    ctx.moveTo(edge, y); ctx.lineTo(edge + len, y); ctx.lineTo(edge, y + h);
+                    ctx.fill();
+                }
+                ctx.fillStyle = colors.text1;
+                const near = detail(n, w);
+                if (near) for (const at of [panAt, tuneAt]) if (at && h > 4) ctx.fillRect(x + at[0] * w, y + h - 2, (at[1] - at[0]) * w, 2);
+                ctx.restore();
+                drawShape(n, x, w, y + h / 2, Math.max(h / 2, 8), near);
+            }
+        }
+        // Ayarlı notalar: sağ uçta L/R pan, ↑↓ akort. Yazı sığmazsa sol üst köşede küçük çizgi.
+        for (const tr of data.tracks) {
+            if (!tr.visible) continue;
+            for (const n of tr.notes) {
+                if (!n[4] || n[2] < left || n[1] > right || n[0] < lo || n[0] > hi) continue;
+                const { pan, tune } = n[4];
+                const tag = (pan ? (pan < 0 ? "L" : "R") : "") + (tune ? (tune > 0 ? "↑" : "↓") : "");
                 if (!tag) continue;   // yalnızca hız (rate) değiştiyse duyulan bir fark yok
                 const [x, y, w, h] = box(n);
+                if (!detail(n, w)) continue;
                 const tw = ctx.measureText(tag).width;
                 // Nota adı yazılıysa onun üstüne binmesin.
                 if (h >= 9 && w >= tw + (rh >= 13 && !tr.drum && w >= 28 ? 30 : 6)) {
@@ -430,6 +482,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             ctx.setLineDash([]);
         }
 
+        drawHandles();
+        drawExpression();
+
         // Oynatma çizgisi
         const px = xOf(playhead);
         if (px >= KEYS_W && px <= W) {
@@ -501,6 +556,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     const snapSec = (sec, grid = hooks.snap?.() || 0) =>
         grid ? data.firstBeat + Math.round((sec - data.firstBeat) / grid) * grid : sec;
     const trackOf = key => data.tracks.find(tr => tr.key === key);
+    /** Yeni notanın gideceği kanal: etkin kanal, gizliyse ilk açık kanal. */
+    const drawTarget = () => (trackOf(activeKey)?.visible ? trackOf(activeKey) : data.tracks.find(x => x.visible));
     const sortNotes = tr => tr.notes.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
     const snapshot = keys => new Map([...keys].map(k => [k, trackOf(k).notes.map(n => n.slice())]));
 
@@ -616,7 +673,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     }
 
     function addNote(sec, pitch) {
-        const tr = trackOf(activeKey) && trackOf(activeKey).visible ? trackOf(activeKey) : data.tracks.find(x => x.visible);
+        const tr = drawTarget();
         if (!tr) return;
         const len = hooks.snap?.() || beatSec() / 2;
         const s = clamp(hooks.snap?.() ? snapSec(sec) : sec, 0, Math.max(0, data.duration - len));
@@ -715,11 +772,12 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     }
 
     /*
-     * Nota ayarları (sağ tık paneli): şiddet ve n[4] = { pan -1..1, vib 0..1, rate Hz, tune cent }.
+     * Nota ayarları (sağ tık paneli): şiddet ve n[4] = { pan -1..1, vib 0..1, rate Hz, tune cent,
+     * fadeIn, fadeOut 0..1, panAt/vibAt/tuneAt [başı, sonu] nota uzunluğunun oranı }.
      * Kaydırıcı oynarken canlı uygulanır; panel kapanınca tek geri alma adımı olarak kaydedilir.
      * n[4] nesnesi yerinde değiştirilmez, yenisiyle değiştirilir (geri alma anlık görüntüleri paylaşır).
      */
-    const FX_DEFAULTS = { pan: 0, vib: 0, rate: 5.5, tune: 0 };
+    const FX_DEFAULTS = { pan: 0, vib: 0, rate: 5.5, tune: 0, fadeIn: 0, fadeOut: 0 };
     let fxEdit = null;
     function applyNoteFx(patch) {
         if (!selection.size) return;
@@ -733,6 +791,13 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
                 if (!Number.isFinite(v) || v === FX_DEFAULTS[k]) delete fx[k];
                 else fx[k] = v;
             }
+            for (const k of ["panAt", "vibAt", "tuneAt"]) {
+                if (!(k in patch)) continue;
+                const [a, b] = patch[k];
+                if (a <= 0 && b >= 1) delete fx[k];
+                else fx[k] = [a, b];
+            }
+            for (const k of ["pan", "vib", "tune"]) if (!fx[k]) delete fx[`${k}At`];
             if (Object.keys(fx).length) n[4] = fx;
             else n.length = 4;
         }
@@ -743,6 +808,240 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         const e = fxEdit;
         fxEdit = null;
         if (e?.changed) { commit(e.before, "noteFx"); selectionChanged(); }
+    }
+
+    /*
+     * Nota üstü düzenleme (çift tık): notanın hemen altında fade, pan, vibrato ve akort şeritleri.
+     * Fade tutamaçları yana; efekt şeridinde uçlar kısmı boyutlandırır, yatay sürükleme kısmı çizer/taşır,
+     * dikey sürükleme değeri, tekerlek vibrato hızını değiştirir; çift tık o ayarı sıfırlar.
+     */
+    const LANE_H = 22;
+    const GRAB = 7;
+    const EFFECTS = { pan: { unit: 0.01, min: -1, start: -0.5, max: 1, ui: 100 }, vib: { unit: 0.01, min: 0, start: 0.5, max: 1, ui: 100 }, tune: { unit: 1, min: -100, start: 25, max: 100, ui: 1 } };
+
+    /* Vibrato dalgası ve fade eğrisi: notanın üzerinde, satır inceyse satırdan taşarak çizilir. */
+    const WAVE = 28;        // derinlik %100 iken dalga yüksekliği (piksel)
+    const HANDLE_Y = 13;    // tutamaçların nota ortasına uzaklığı
+
+    function drawShape(n, x, w, mid, half, near = true) {
+        const { fadeIn = 0, fadeOut = 0, vib, rate = FX_DEFAULTS.rate, vibAt = [0, 1] } = n[4];
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(KEYS_W, RULER_H, width() - KEYS_W, notesBottom() - RULER_H);
+        ctx.clip();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = colors.text1;
+        if (fadeIn || fadeOut) {
+            const k = 1 / Math.max(1, fadeIn + fadeOut);
+            ctx.beginPath();
+            ctx.moveTo(x, mid + half);
+            ctx.lineTo(x + fadeIn * k * w, mid - half);
+            ctx.lineTo(x + w - fadeOut * k * w, mid - half);
+            ctx.lineTo(x + w, mid + half);
+            ctx.stroke();
+        }
+        if (vib && near) {
+            const from = x + vibAt[0] * w, to = x + vibAt[1] * w, period = pps / rate;
+            const attack = Math.min(0.12 * pps, (to - from) / 2) || 1;
+            const step = clamp(period / 10, 0.5, 2);
+            ctx.beginPath();
+            for (let px = Math.max(from, KEYS_W); px <= Math.min(to, width()); px += step) {
+                const amp = vib * WAVE * Math.min(1, (px - from) / attack);
+                const py = mid - amp * Math.sin((px - from) / period * 2 * Math.PI);
+                ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    /** Tutamaçlar yalnızca tek nota seçiliyken: üstte fade ve vibrato şiddeti, altta vibrato kısmı. */
+    function handleLayout() {
+        if (selection.size !== 1 || tool !== "select") return null;
+        const [n, tr] = selection.entries().next().value;
+        if (!tr.visible || n[0] < lo || n[0] > hi) return null;
+        const x = xOf(n[1]), w = (n[2] - n[1]) * pps, mid = yOf(n[0]) + rowH() / 2;
+        if (w < 24) return null;
+        const fx = n[4] || {};
+        const list = [
+            { key: "fade", part: "in", hx: x + (fx.fadeIn || 0) * w, hy: mid - HANDLE_Y },
+            { key: "fade", part: "out", hx: x + w - (fx.fadeOut || 0) * w, hy: mid - HANDLE_Y }
+        ];
+        let bar = null;
+        if (fx.vib && !tr.drum && rowH() >= DETAIL_ROW_PX && w >= DETAIL_NOTE_PX) {
+            const [a, b] = fx.vibAt || [0, 1];
+            bar = { a: x + a * w, b: x + b * w, y: mid + HANDLE_Y, full: a <= 0 && b >= 1 };
+            list.push({ key: "vib", part: "from", hx: bar.a, hy: bar.y }, { key: "vib", part: "to", hx: bar.b, hy: bar.y },
+                { key: "vib", part: "depth", hx: (bar.a + bar.b) / 2, hy: mid - Math.max(HANDLE_Y + 10, fx.vib * WAVE + 9) });
+        }
+        return { note: n, x, w, mid, list, bar };
+    }
+
+    function handleHit(px, py) {
+        const l = handleLayout();
+        if (!l || px < KEYS_W || py < RULER_H || inVelLane(py)) return null;
+        const found = l.list.find(h => Math.abs(px - h.hx) <= GRAB - 1 && Math.abs(py - h.hy) <= GRAB - 1);
+        if (found) return { ...found, note: l.note, l };
+        const bar = l.bar;
+        if (bar && Math.abs(py - bar.y) <= 4 && px > bar.a && px < bar.b) return { key: "vib", part: bar.full ? "empty" : "body", note: l.note, l };
+        return null;
+    }
+
+    function drawHandles() {
+        const l = handleLayout();
+        if (!l) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(KEYS_W, RULER_H, width() - KEYS_W, notesBottom() - RULER_H);
+        ctx.clip();
+        ctx.fillStyle = colors.accent;
+        if (l.bar) ctx.fillRect(l.bar.a, l.bar.y - 1, l.bar.b - l.bar.a, 2);
+        ctx.strokeStyle = colors.bg;
+        ctx.lineWidth = 1.5;
+        for (const h of l.list) {
+            ctx.fillStyle = h.key === "vib" ? colors.accent : colors.text1;
+            ctx.beginPath();
+            if (h.key === "vib") ctx.arc(h.hx, h.hy, 4.5, 0, Math.PI * 2);
+            else ctx.rect(h.hx - 4, h.hy - 4, 8, 8);
+            ctx.fill();
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    function exprLayout() {
+        if (!expr) return null;
+        const tr = selection.get(expr);
+        if (!tr) { expr = null; return null; }
+        const keys = tr.drum ? ["fade", "pan"] : ["fade", "pan", "vib", "tune"];   // davulda vibrato/akort çalınmaz
+        const h = keys.length * LANE_H, noteTop = yOf(expr[0]);
+        // Dalga ve tutamaçlar açıkta kalsın diye şeritler notadan biraz uzakta durur.
+        const mid = noteTop + rowH() / 2, gap = Math.max(HANDLE_Y + 7, (expr[4]?.vib || 0) * WAVE + 6);
+        const top = mid + gap + h <= notesBottom() ? mid + gap : Math.max(RULER_H, mid - gap - h);
+        return { keys, top, h, x: xOf(expr[1]), w: Math.max(1, (expr[2] - expr[1]) * pps) };
+    }
+    const partOf = key => expr[4]?.[`${key}At`] || [0, 1];
+
+    function exprHit(px, py) {
+        const l = exprLayout();
+        if (!l || px < Math.max(KEYS_W, l.x - GRAB) || px > l.x + l.w + GRAB || py < l.top || py >= l.top + l.h) return null;
+        const key = l.keys[Math.floor((py - l.top) / LANE_H)];
+        const near = f => Math.abs(px - (l.x + f * l.w));
+        if (key === "fade") {
+            const a = near(expr[4]?.fadeIn || 0), b = near(1 - (expr[4]?.fadeOut || 0));
+            // Üst üste gelirlerse imlecin tarafındaki tutamaç.
+            return { key, part: a < b || (a === b && px < l.x + l.w / 2) ? "in" : "out", l };
+        }
+        const [a, b] = partOf(key);
+        const on = Boolean(expr[4]?.[key]);
+        const part = on && near(a) <= GRAB ? "from" : on && near(b) <= GRAB ? "to"
+            : on && (a > 0 || b < 1) && px > l.x + a * l.w && px < l.x + b * l.w ? "body" : "empty";
+        return { key, part, l };
+    }
+
+    function drawExpression() {
+        const l = exprLayout();
+        if (!l) return;
+        const fx = expr[4] || {};
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(KEYS_W, RULER_H, width() - KEYS_W, notesBottom() - RULER_H);
+        ctx.clip();
+        ctx.fillStyle = colors.black;
+        ctx.fillRect(l.x, l.top, l.w, l.h);
+        ctx.strokeStyle = colors.strong;
+        ctx.lineWidth = 1;
+        l.keys.forEach((key, i) => {
+            const y = l.top + i * LANE_H, mid = y + LANE_H / 2 + 0.5;
+            ctx.strokeRect(l.x + 0.5, y + 0.5, l.w - 1, LANE_H - 1);
+            let text;
+            if (key === "fade") {
+                const a = l.x + (fx.fadeIn || 0) * l.w, b = l.x + (1 - (fx.fadeOut || 0)) * l.w;
+                ctx.fillStyle = colors.accent;
+                ctx.globalAlpha = 0.35;
+                ctx.beginPath();
+                ctx.moveTo(l.x, y + LANE_H - 2); ctx.lineTo(a, y + 2); ctx.lineTo(b, y + 2); ctx.lineTo(l.x + l.w, y + LANE_H - 2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+                ctx.fillStyle = colors.text1;
+                for (const hx of [a, b]) ctx.fillRect(clamp(hx - 3, l.x, l.x + l.w - 6), y + 1, 6, 8);
+                text = `${hooks.fxLabel?.("fadeIn", Math.round((fx.fadeIn || 0) * 100))} · ${hooks.fxLabel?.("fadeOut", Math.round((fx.fadeOut || 0) * 100))}`;
+            } else {
+                const [a, b] = partOf(key), v = fx[key] || 0;
+                text = hooks.fxLabel?.(key, Math.round(v * EFFECTS[key].ui));
+                if (v) {
+                    ctx.fillStyle = colors.accent;
+                    ctx.globalAlpha = 0.45;
+                    ctx.fillRect(l.x + a * l.w, y + 2, (b - a) * l.w, LANE_H - 4);
+                    ctx.globalAlpha = 1;
+                    ctx.fillStyle = colors.text1;
+                    ctx.fillRect(l.x + a * l.w, y + 2, 3, LANE_H - 4);
+                    ctx.fillRect(l.x + b * l.w - 3, y + 2, 3, LANE_H - 4);
+                    if (a > 0 || b < 1) text += ` · ${Math.round(a * 100)}–${Math.round(b * 100)}%`;
+                    if (key === "vib") text += ` · ${hooks.fxLabel?.("rate", fx.rate ?? FX_DEFAULTS.rate)}`;
+                }
+            }
+            ctx.fillStyle = colors.text1;
+            ctx.fillText(text || "", Math.max(KEYS_W, l.x) + 10, mid);
+        });
+        ctx.restore();
+    }
+
+    function openExpression(note = selection.keys().next().value) {
+        const tr = selection.get(note);
+        if (!tr) return;
+        expr = note;
+        // Kısa notada şeritler tutulamaz: yakınlaştır ve notayı görünüme al.
+        const w = (note[2] - note[1]) * pps;
+        if (w < 260) zoom(360 / w, note[1]);
+        if (xOf(note[1]) < KEYS_W || xOf(note[2]) > width()) scrollBy(note[1] - scroll - visibleSec() * 0.1);
+        request();
+    }
+
+    function startExprDrag(e, hit, x0, y0) {
+        const { key, part, l } = hit;
+        const note = hit.note || expr, spec = EFFECTS[key];
+        const value0 = note[4]?.[key] || 0, [a0, b0] = note[4]?.[`${key}At`] || [0, 1];
+        const saved = [...selection.keys()].map(n => [n, n[4]]);
+        const at = px => clamp((px - l.x) / l.w, 0, 1);
+        const f0 = at(x0);
+        // Dalga üzerindeki tutamaçlarda eksen bellidir; derinlik tutamacı imleci birebir izler.
+        const onNote = Boolean(hit.note);
+        let axis = part === "depth" ? "y" : onNote || (part !== "body" && part !== "empty") ? "x" : null;
+        const unit = part === "depth" ? 1 / WAVE : spec?.unit;
+        let moved = false;
+        drag(e, {
+            move: ev => {
+                const [px, py] = local(ev);
+                if (!moved && Math.hypot(px - x0, py - y0) < DRAG_MIN) return;
+                moved = true;
+                axis ||= Math.abs(px - x0) >= Math.abs(py - y0) ? "x" : "y";
+                const f = at(px);
+                if (key === "fade") {
+                    const fx = note[4] || {};
+                    applyNoteFx(part === "in" ? { fadeIn: +Math.min(f, 1 - (fx.fadeOut || 0)).toFixed(3) }
+                        : { fadeOut: +Math.min(1 - f, 1 - (fx.fadeIn || 0)).toFixed(3) });
+                    return;
+                }
+                let value = value0 || spec.start, a = a0, b = b0;
+                if (axis === "y") value = +clamp(value0 + Math.round(y0 - py) * unit, spec.min, spec.max).toFixed(2);
+                else if (part === "from") a = Math.min(f, b0 - 0.01);
+                else if (part === "to") b = Math.max(f, a0 + 0.01);
+                else if (part === "body") { a = clamp(a0 + f - f0, 0, 1 - (b0 - a0)); b = a + b0 - a0; }
+                else { a = Math.min(f0, f, 0.99); b = Math.max(f0, f, a + 0.01); }
+                applyNoteFx({ [key]: value, [`${key}At`]: [+a.toFixed(3), +b.toFixed(3)] });
+            },
+            cancel: () => {
+                for (const [n, fx] of saved) if (fx) n[4] = fx; else n.length = 4;
+                fxEdit = null;
+            },
+            up: endNoteFx
+        });
+    }
+
+    function resetLane(key) {
+        applyNoteFx(key === "fade" ? { fadeIn: 0, fadeOut: 0 } : { [key]: 0, [`${key}At`]: [0, 1] });
+        endNoteFx();
     }
 
     /**
@@ -953,7 +1252,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     /** Kalem: tıklanan yere nota koyar; sağa sürükledikçe uzunluk ızgaraya göre artar. */
     function startDraw(e, x0, y0) {
-        const tr = trackOf(activeKey) && trackOf(activeKey).visible ? trackOf(activeKey) : data.tracks.find(x => x.visible);
+        const tr = drawTarget();
         if (!tr) return;
         const grid = hooks.snap?.() || 0;
         const len0 = grid || beatSec() / 2;
@@ -1127,7 +1426,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     /** Klavye şeridi: basınca ve dikey gezdirince nota çalar; yana sürüklemek perdeyi yakınlaştırır (sağa: büyüt). */
     function startKeyboardDrag(e, x0, y0) {
-        const tr = trackOf(activeKey)?.visible ? trackOf(activeKey) : data.tracks.find(x => x.visible);
+        const tr = drawTarget();
         const lo0 = lo, span0 = hi - lo, anchor = pitchAt(y0);
         let last = anchor, zooming = false;
         if (tr) hooks.onAudition?.(tr.key, last, 100);
@@ -1190,6 +1489,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         if (e.button === 1) { startPan(e); return; }
         if (e.button !== 0 && e.button !== 2) return;
         const [x0, y0] = local(e);
+        const grip = e.button === 0 ? exprHit(x0, y0) || handleHit(x0, y0) : null;
+        if (grip) { startExprDrag(e, grip, x0, y0); return; }
+        if (expr && hitTest(x0, y0)?.note !== expr && y0 >= RULER_H) { expr = null; request(); }
         // Sağ tuş: tıklama araç menüsünü açar, sürükleme yakınlaştırma penceresi çizer (Shift: uzaklaştırma).
         if (e.button === 2) {
             if (y0 >= RULER_H && x0 >= KEYS_W && !inVelLane(y0)) startRect(e, "zoom", x0, y0, true);
@@ -1211,12 +1513,24 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     canvas.addEventListener("dblclick", e => {
         const [x, y] = local(e);
         if (y < RULER_H || x < KEYS_W || inVelLane(y)) return;
-        if (tool === "zoom") fit();
-        else if (tool === "select" && !hitTest(x, y)) addNote(secAt(x), pitchAt(y));
+        const lane = exprHit(x, y) || handleHit(x, y);
+        if (lane) resetLane(lane.key);
+        else if (tool === "zoom") fitNotes();
+        else if (tool === "select") {
+            const hit = hitTest(x, y);
+            if (!hit) addNote(secAt(x), pitchAt(y));
+            else if (selection.has(hit.note)) openExpression(hit.note);
+        }
     });
     canvas.addEventListener("pointermove", e => {
         if (canvas.onpointermove) return;
         const [x, y] = local(e);
+        const lane = exprHit(x, y) || handleHit(x, y);
+        if (lane) {
+            canvas.style.cursor = lane.part === "depth" ? "ns-resize" : lane.part === "body" ? "move" : lane.part === "empty" ? "crosshair" : "ew-resize";
+            if (hover) { hover = null; hooks.onHover?.(null); request(); }
+            return;
+        }
         const h = hitTest(x, y);
         setCursor(h);
         if (y < LOOP_H) canvas.style.cursor = { start: "ew-resize", end: "ew-resize", body: "grab", new: "crosshair" }[loopPart(x)];
@@ -1231,6 +1545,11 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     canvas.addEventListener("wheel", e => {
         e.preventDefault();
         const [x, y] = local(e);
+        if (!e.ctrlKey && !e.shiftKey && exprHit(x, y)?.key === "vib" && expr[4]?.vib && e.deltaY) {
+            applyNoteFx({ rate: clamp((expr[4].rate ?? FX_DEFAULTS.rate) - Math.sign(e.deltaY) * 0.5, 2, 10) });
+            endNoteFx();
+            return;
+        }
         const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
         // Ctrl: zaman yakınlaştırma; Ctrl+Shift ya da Alt: perde yakınlaştırma.
         if (e.ctrlKey && !e.shiftKey) zoom(Math.exp(-delta * 0.002), secAt(x), pitchAt(y));
@@ -1268,6 +1587,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         else if (e.ctrlKey && k.toLowerCase() === "v") { if (!pasteAt(playhead)) return; }
         else if (e.ctrlKey && k.toLowerCase() === "d") duplicate();
         else if (e.ctrlKey && k.toLowerCase() === "l") legato();
+        else if (k === "Escape" && expr) { expr = null; request(); }
         else if (k === "Escape" && selection.size) clearSelection();
         else if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) {
             const r = canvas.getBoundingClientRect();
@@ -1275,7 +1595,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         }
         else if (plain && (k === "+" || k === "=")) zoom(1.5);
         else if (plain && k === "-") zoom(1 / 1.5);
-        else if (plain && k === "0") fit();
+        else if (plain && k === "0") fitNotes();
         else if (letter === "q") hooks.onQuantize?.();
         else if (letter === "p") { if (!loopSelection()) return; }
         else if (plain && e.shiftKey && k.toLowerCase() === "p") hooks.onCommand?.("loop");
@@ -1338,6 +1658,15 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             if (!keepView) fit();
             else { setPitch(lo, hi - lo); syncScroller(); request(); }
         },
+        /** Bir izi görünümden kaldırır; yakınlaştırma, döngü ve imleç olduğu gibi kalır. */
+        removeTrack(key) {
+            if (!trackOf(key)) return;
+            data = { ...data, tracks: data.tracks.filter(tr => tr.key !== key) };
+            selection.clear();
+            hover = null;
+            selectionChanged();
+            request();
+        },
         /** Bir izin notalarını yerinde değiştirir (geri al/yinele). Dizi kimliği korunur. */
         setNotes(key, notes) {
             const tr = trackOf(key);
@@ -1361,6 +1690,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         setColor(key, color) { const tr = trackOf(key); if (tr) { tr.color = color; request(); } },
         setTempo(bpm) { data.bpm = bpm; request(); },
         setTool, get tool() { return tool; },
+        get drawTrack() { return drawTarget()?.key ?? null; },
+        setDrawTrack(key) { if (trackOf(key)) activeKey = key; },
         get selectionSize() { return selection.size; },
         setPlayhead(sec, follow) {
             playhead = sec;
@@ -1373,13 +1704,13 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         },
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
-        zoom, zoomTo, fit, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, transform, setLoop, loopSelection,
+        zoom, zoomTo, fitNotes, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, transform, setLoop, loopSelection,
         get loop() { return loop; },
         get end() { return data.duration; },
         get contentEnd() { return contentEnd; },
         get playhead() { return playhead; },
         removeSelected, selectAll, selectTrack, clearSelection,
-        applyNoteFx, endNoteFx, selectionNotes,
+        applyNoteFx, endNoteFx, selectionNotes, openExpression: () => openExpression(),
         copy: copySelection, cut, paste: () => pasteAt(playhead), pasteAt: sec => pasteAt(sec ?? playhead), duplicate, legato, selectionInfo, editSelection,
         get hasClipboard() { return Boolean(clipboard?.length); },
         setVelocityLane(on) { velLane = Boolean(on); request(); },

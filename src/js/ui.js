@@ -69,8 +69,25 @@ export function closeMenu() {
  * Sağ tık / düğme menüsü. items: [{ label, icon?, run(), disabled?, danger?, current? (seçili radyo), shortcut? } | "-" (ayraç)]
  * x, y: istemci koordinatları; doc: menünün açılacağı belge (ayrılmış pencerede o pencerenin belgesi).
  * title: menünün üstündeki soluk başlık.
+ * Alt menü: { ..., submenu: [öğeler], submenuTitle? } — üzerine gelince ya da sağ okla açılır; öğeye tıklamak yine run() çalıştırır.
+ * stem: öğenin simgesi yerine kanal renginde nokta.
  * Kaydırıcı satırı: { label, slider: { value, min, max, format(v), onInput(v) } }
  */
+/** Menü satırları; attr: tıklamada öğeyi bulmak için data-<attr>. */
+function itemsHtml(items, attr) {
+    const anyIcon = items.some(x => x.icon || x.stem);
+    return items.map((it, i) => {
+        if (it === "-") return "<hr>";
+        if (it.slider) {
+            const text = escapeHtml(it.slider.format(it.slider.value));
+            return `<label class="ctx-slider"><span>${escapeHtml(it.label)}</span><input type="range" data-slider="${i}" min="${it.slider.min}" max="${it.slider.max}" step="1" value="${it.slider.value}" aria-valuetext="${text}"><output>${text}</output></label>`;
+        }
+        const radio = it.current !== undefined;
+        const icon = it.icon || (it.stem ? `<i class="ctx-dot" data-stem="${escapeHtml(it.stem)}"></i>` : anyIcon ? '<span class="ctx-noicon"></span>' : "");
+        return `<button type="button" role="${radio ? "menuitemradio" : "menuitem"}" class="ctx-item${it.danger ? " is-danger" : ""}${it.current ? " is-current" : ""}" data-${attr}="${i}"${radio ? ` aria-checked="${Boolean(it.current)}"` : ""}${it.submenu ? ' aria-haspopup="menu" aria-expanded="false"' : ""}${it.disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(it.label)}</span>${it.shortcut ? `<kbd class="ctx-kbd">${escapeHtml(it.shortcut)}</kbd>` : ""}${it.submenu ? '<span class="ctx-arrow" aria-hidden="true">›</span>' : ""}</button>`;
+    }).join("");
+}
+
 export function openMenu({ x, y, items, title = "", doc = document, restoreFocus = null, stem = "", onSpace = null }) {
     closeMenu();
     const win = doc.defaultView;
@@ -79,7 +96,7 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
     if (stem) el.dataset.stem = stem;   // kanal rengi (--c) → hafif gradyan
     el.setAttribute("role", "menu");
     el.innerHTML = (title ? `<div class="ctx-label" title="${escapeHtml(title)}">${escapeHtml(title)}</div>` : "")
-        + items.map((it, i) => it === "-" ? "<hr>" : it.slider ? `<label class="ctx-slider"><span>${escapeHtml(it.label)}</span><input type="range" data-slider="${i}" min="${it.slider.min}" max="${it.slider.max}" step="1" value="${it.slider.value}" aria-valuetext="${escapeHtml(it.slider.format(it.slider.value))}"><output>${escapeHtml(it.slider.format(it.slider.value))}</output></label>` : `<button type="button" role="${it.current !== undefined ? "menuitemradio" : "menuitem"}" class="ctx-item${it.danger ? " is-danger" : ""}${it.current ? " is-current" : ""}" data-i="${i}"${it.current !== undefined ? ` aria-checked="${Boolean(it.current)}"` : ""}${it.disabled ? " disabled" : ""}>${it.icon || (items.some(x => x.icon) ? '<span class="ctx-noicon"></span>' : "")}<span>${escapeHtml(it.label)}</span>${it.shortcut ? `<kbd class="ctx-kbd">${escapeHtml(it.shortcut)}</kbd>` : ""}</button>`).join("");
+        + itemsHtml(items, "i");
     doc.body.appendChild(el);
     const r = el.getBoundingClientRect();
     el.style.left = `${Math.max(8, Math.min(x, win.innerWidth - r.width - 8))}px`;
@@ -93,10 +110,48 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
         e.target.setAttribute("aria-valuetext", text);
         it.slider.onInput(v);
     });
-    el.addEventListener("click", e => {
-        const btn = e.target.closest("[data-i]");
-        if (!btn || btn.disabled) return;
+    // Alt menü el'in içinde durur: dışarı tıklama, kaydırma ve tuş dinleyicileri onu da kapsar.
+    let sub = null, owner = null, timer = 0;
+    const closeSub = () => {
+        clearTimeout(timer);
+        sub?.remove();
+        owner?.setAttribute("aria-expanded", "false");
+        sub = owner = null;
+    };
+    const openSub = btn => {
+        clearTimeout(timer);
+        if (owner === btn) return;
+        closeSub();
         const item = items[Number(btn.dataset.i)];
+        owner = btn;
+        sub = doc.createElement("div");
+        sub.className = "ctx-menu ctx-sub";
+        sub.setAttribute("role", "menu");
+        if (item.submenuTitle) sub.setAttribute("aria-label", item.submenuTitle);
+        sub.innerHTML = (item.submenuTitle ? `<div class="ctx-label">${escapeHtml(item.submenuTitle)}</div>` : "") + itemsHtml(item.submenu, "sub");
+        el.appendChild(sub);
+        btn.setAttribute("aria-expanded", "true");
+        // Sağa sığmazsa sola açılır. offset* kullanılır: açılış animasyonunun dönüşümünden etkilenmez.
+        const x = el.offsetLeft + el.offsetWidth + sub.offsetWidth + 8 <= win.innerWidth ? el.offsetWidth - 2 : 2 - sub.offsetWidth;
+        const y = Math.max(8, Math.min(el.offsetTop + btn.offsetTop - 6, win.innerHeight - sub.offsetHeight - 8));
+        sub.style.left = `${x - el.clientLeft}px`;
+        sub.style.top = `${y - el.offsetTop - el.clientTop}px`;
+    };
+    el.addEventListener("pointerover", e => {
+        if (sub?.contains(e.target)) return clearTimeout(timer);
+        const btn = e.target.closest("[data-i]");
+        if (!btn) return;
+        if (items[Number(btn.dataset.i)].submenu) return openSub(btn);
+        // Gecikme: fare alt menüye çapraz giderken başka satırın üstünden geçebilir.
+        clearTimeout(timer);
+        timer = setTimeout(closeSub, 300);
+    });
+    el.addEventListener("click", e => {
+        const btn = e.target.closest("[data-i], [data-sub]");
+        if (!btn || btn.disabled) return;
+        const item = btn.dataset.sub !== undefined ? items[Number(owner.dataset.i)].submenu[Number(btn.dataset.sub)] : items[Number(btn.dataset.i)];
+        // Yalnızca alt menü açan öğe (tıklama ya da Enter) menüyü kapatmaz.
+        if (item.submenu && !item.run) { openSub(btn); sub.querySelector(".ctx-item:not(:disabled)")?.focus(); return; }
         closeMenu();
         item.run?.();
     });
@@ -104,10 +159,19 @@ export function openMenu({ x, y, items, title = "", doc = document, restoreFocus
         if (e.target.type === "range") e.stopPropagation();   // sol/sağ ok kaydırıcıda kalsın
         // onSpace verildiyse boşluk odaktaki öğeye basmaz: menü kapanıp oynat/duraklat çalışır (öğe Enter ile seçilir).
         if (e.key === " " && onSpace) { e.preventDefault(); e.stopPropagation(); closeMenu(); onSpace(); return; }
-        const i = buttons.indexOf(doc.activeElement);
-        const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
-        if (to !== undefined) buttons[(to + buttons.length) % buttons.length]?.focus();
-        else if (e.key === "Escape" || e.key === "Tab") closeMenu();
+        const active = doc.activeElement, inSub = Boolean(sub?.contains(active));
+        const list = inSub ? [...sub.querySelectorAll(".ctx-item:not(:disabled)")] : buttons;
+        const i = list.indexOf(active);
+        const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: list.length - 1 }[e.key];
+        if (to !== undefined) list[(to + list.length) % list.length]?.focus();
+        else if (e.key === "ArrowRight" && !inSub && items[Number(active?.dataset.i)]?.submenu) {
+            openSub(active);
+            sub.querySelector(".ctx-item:not(:disabled)")?.focus();
+        } else if (inSub && (e.key === "ArrowLeft" || e.key === "Escape")) {
+            const back = owner;
+            closeSub();
+            back.focus();
+        } else if (e.key === "Escape" || e.key === "Tab") closeMenu();
         else return;
         e.preventDefault();
         e.stopPropagation();

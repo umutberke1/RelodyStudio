@@ -63,6 +63,27 @@ test("removeOverlaps trims the earlier note and drops duplicates", async () => {
     assert.equal(other[2], 0.8);
 });
 
+test("key detection, major/minor key change and chord quality", async () => {
+    const m = await load("js/midiOps.js");
+    const at = (pitches, start = 0) => pitches.map(p => [p, start, start + 1, 90]);
+    const pitches = list => list.map(n => n[0]);
+    const cMajor = { root: 0, type: "major" };
+    const tune = [...at([60, 64, 67]), ...at([65, 69, 72], 1), ...at([67, 71, 74], 2), ...at([60, 64, 67], 3)];
+    assert.deepEqual(m.detectKey(tune), cMajor);
+    const scale = at([60, 62, 63, 64, 69, 71]);
+    m.changeKey(scale, cMajor, { root: 0, type: "minor" });
+    assert.deepEqual(pitches(scale), [60, 62, 63, 63, 68, 70]);
+    const relative = at([60, 64, 67]);
+    m.changeKey(relative, cMajor, { root: 9, type: "minor" });
+    assert.deepEqual(pitches(relative), [57, 60, 64]);
+    const chords = [...at([64, 67, 72]), ...at([57, 60, 64], 1)];   // C (çevrim), Am
+    m.changeChord(chords, "major");
+    assert.deepEqual(pitches(chords), [64, 67, 72, 57, 61, 64]);
+    const arpeggio = [[60, 0, 1, 90], [64, 1, 2, 90], [67, 2, 3, 90], [71, 3, 4, 90]];
+    m.changeChord(arpeggio, "minor");
+    assert.deepEqual(pitches(arpeggio), [60, 63, 67, 71]);
+});
+
 test("scale snapping, dynamics, reverse, stretch and bar position", async () => {
     const m = await load("js/midiOps.js");
     const cMajor = { root: 0, type: "major" };
@@ -92,4 +113,68 @@ test("every shortcut shown in settings is also saved", async () => {
     await settings.set({ shortcuts: custom });
     assert.deepEqual(settings.get().shortcuts, custom);
     await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("MIDI generator stays in key, in range and inside the requested bars", async () => {
+    const gen = await load("js/midiGenerate.js");
+    const dMajor = new Set([2, 4, 6, 7, 9, 11, 1]);
+    for (const style of gen.STYLE_KEYS) {
+        for (const kind of ["melody", "chords"]) {
+            for (const instrument of [gen.STYLES[style].instruments[0], "bass"]) {
+                const notes = gen.generate({ kind, style, instrument, key: 2, mode: "major", bars: 4, bpm: 120, start: 1, seed: 42 });
+                assert.ok(notes.length > 0, `${style} ${kind} ${instrument}`);
+                for (const [p, s, e, v] of notes) {
+                    assert.ok(p >= 0 && p <= 127 && v >= 1 && v <= 127);
+                    assert.ok(s >= 1 && e > s && s < 1 + 8, `${style} ${kind}: ${s}`);   // 4 ölçü × 2 sn, 1 sn'den başlar
+                    // Caz melodisinde kromatik yaklaşma notası olabilir: yalnızca kısa ve hemen yarım ton üstüne çözülen.
+                    const approach = style === "jazz" && kind === "melody" && notes.some(n => n[0] === p + 1 && Math.abs(n[1] - e) < 0.05);
+                    assert.ok(dMajor.has(p % 12) || approach, `${style} ${kind} ${instrument}: ${p} out of key`);
+                }
+                if (kind === "melody") assert.ok(notes.every((n, i) => i === 0 || n[1] >= notes[i - 1][1]));
+            }
+        }
+    }
+    // Polifonik melodi tonda kalır ve aynı anda çalan notalar içerir; monofonikte üst üste nota yok.
+    for (const style of gen.STYLE_KEYS) {
+        const base = { kind: "melody", style, instrument: "piano", key: 2, mode: "major", bars: 4, bpm: 120, seed: 3 };
+        const poly = gen.generate({ ...base, texture: "poly" });
+        const mono = gen.generate({ ...base, texture: "mono" });
+        if (style !== "jazz") assert.ok(poly.every(([p]) => dMajor.has(p % 12)), style);
+        assert.ok(poly.length > mono.length, style);
+        assert.ok(mono.every((n, i) => i === 0 || n[1] >= mono[i - 1][2] - 1e-6), style);
+    }
+    // İnsan yazımı gibi: 8 ölçülük melodi toniğe oturur, motif tekrarlanır ve büyük sıçrama azdır.
+    for (const style of gen.STYLE_KEYS) {
+        for (const seed of [1, 2, 3, 4, 5]) {
+            const mel = gen.generate({ kind: "melody", style, instrument: "piano", key: 0, mode: "major", bars: 8, bpm: 120, seed });
+            assert.equal(mel.at(-1)[0] % 12, 0, `${style} #${seed}: last note not tonic`);
+            const leaps = mel.slice(1).filter((n, i) => Math.abs(n[0] - mel[i][0]) > 9).length;
+            assert.ok(leaps <= mel.length * 0.15, `${style} #${seed}: ${leaps} big leaps`);
+            const barOf = b => mel.filter(n => n[1] >= b * 2 - 0.3 && n[1] < b * 2 + 1.7).map(n => n[0]);
+            // İkinci cümle motifle açılır: notaların en az yarısı ilk ölçüdekilerle aynı (senkop/süsleme farkı olabilir).
+            const first = barOf(0), again = barOf(4).slice();
+            const same = first.filter(p => { const i = again.indexOf(p); if (i >= 0) again.splice(i, 1); return i >= 0; }).length;
+            assert.ok(same >= first.length / 2, `${style} #${seed}: motif not repeated`);
+        }
+    }
+    // İfade: sınırlar içinde; vurmalı enstrümanda vibrato yok (lo-fi kaset dalgalanması hariç), yaylıda uzun notada var.
+    const LIMITS = { pan: [-1, 1], vib: [0, 1], rate: [2, 10], tune: [-100, 100], fadeIn: [0, 1], fadeOut: [0, 1] };
+    for (const style of gen.STYLE_KEYS) {
+        for (const instrument of ["piano", "strings", "guitar"]) {
+            const notes = gen.generate({ kind: "melody", style, instrument, key: 0, bars: 8, bpm: 100, seed: 9, expression: true, texture: "poly" });
+            const fx = notes.map(n => n[4]).filter(Boolean);
+            assert.ok(fx.length > 0, `${style} ${instrument}: no expression`);
+            for (const f of fx) {
+                for (const [k, [a, b]] of Object.entries(LIMITS)) if (k in f) assert.ok(f[k] >= a && f[k] <= b, `${style} ${k}=${f[k]}`);
+                for (const k of ["vibAt", "tuneAt"]) if (f[k]) assert.ok(f[k][0] >= 0 && f[k][1] <= 1 && f[k][1] > f[k][0]);
+            }
+            if (instrument === "piano" && style !== "lofi") assert.ok(fx.every(f => !f.vib), `${style}: piano vibrato`);
+            if (instrument === "strings") assert.ok(fx.some(f => f.vib), `${style}: strings without vibrato`);
+        }
+        const plain = gen.generate({ kind: "melody", style, instrument: "strings", key: 0, bars: 4, bpm: 100, seed: 9 });
+        assert.ok(plain.every(n => n.length === 4), `${style}: fx without expression`);
+    }
+    // Aynı tohum aynı sonucu verir.
+    const opts = { kind: "melody", style: "jazz", instrument: "piano", key: 0, bars: 8, bpm: 100, seed: 7 };
+    assert.deepEqual(gen.generate(opts), gen.generate(opts));
 });

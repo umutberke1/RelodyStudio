@@ -129,13 +129,35 @@ test("MIDI note edits and track instruments are validated and stored", async () 
         settings: {}, seconds: 1, tracks: [{ key: "mix", program: 0, notes: [[60, 0, 1, 90]] }]
     });
     const updated = await library.updateMidi(p.id, {
-        tracks: { mix: { notes: [[72, 1, 1.5, 200, { pan: -3, vib: 0.5, tune: 12, junk: 1 }], [64, 0.25, 0.5, 80, { bad: 1 }], [999, 0, 1, 80], [60, 2, 1, 80]], instrument: "strings" } }
+        tracks: { mix: { notes: [[72, 1, 1.5, 200, { pan: -3, vib: 0.5, tune: 12, junk: 1 }], [64, 0.25, 0.5, 80, { bad: 1 }], [999, 0, 1, 80], [60, 2, 1, 80], [65, 2, 3, 80, { vib: 1, vibAt: [0.5, 2], fadeIn: 3, panAt: [0, 0.5] }]], instrument: "strings" } }
     });
-    assert.equal(updated.midi.tracks[0].count, 2);
+    assert.equal(updated.midi.tracks[0].count, 3);
     const data = await library.readMidi(p.id);
     // Nota ayarları sınırlanır, bilinmeyenler atılır; ayarsız notada 5. öğe olmaz.
-    assert.deepEqual(data.tracks[0].notes, [[64, 0.25, 0.5, 80], [72, 1, 1.5, 127, { pan: -1, vib: 0.5, tune: 12 }]]);
+    assert.deepEqual(data.tracks[0].notes, [[64, 0.25, 0.5, 80], [72, 1, 1.5, 127, { pan: -1, vib: 0.5, tune: 12 }], [65, 2, 3, 80, { vib: 1, fadeIn: 1, vibAt: [0.5, 1] }]]);
     assert.equal(data.tracks[0].instrument, "strings");
+});
+
+test("generated MIDI tracks are added, numbered and removable", async () => {
+    const [p] = await library.list();
+    await library.forgetMidi(p.id);
+    const first = await library.addMidiTrack(p.id, { name: "Pop · Melodi", instrument: "piano", notes: [[60, 0, 0.5, 90], [999, 0, 1, 90]] }, { bpm: 95 });
+    assert.equal(first.key, "g1");
+    assert.equal(first.project.midi.tracks[0].key, "g1");   // IPC ile gönderilebilir düz nesne (Promise değil)
+    structuredClone(first);
+    let data = await library.readMidi(p.id);
+    assert.equal(data.bpm, 95);
+    assert.deepEqual(data.tracks, [{ key: "g1", name: "Pop · Melodi", instrument: "piano", notes: [[60, 0, 0.5, 90]] }]);
+    const second = await library.addMidiTrack(p.id, { name: "x", instrument: "BAD!", notes: [[48, 0, 2, 70]] }, { bpm: 200 });
+    assert.equal(second.key, "g2");
+    data = await library.readMidi(p.id);
+    assert.equal(data.bpm, 95);                       // mevcut tempo korunur
+    assert.equal(data.tracks[1].instrument, undefined);
+    await assert.rejects(library.addMidiTrack(p.id, { notes: [] }), /No notes/);
+    await library.updateMidi(p.id, { removeTracks: ["g1"] });
+    assert.deepEqual((await library.readMidi(p.id)).tracks.map(t => t.key), ["g2"]);
+    await library.updateMidi(p.id, { removeTracks: ["g2"] });   // son iz silinmez
+    assert.deepEqual((await library.readMidi(p.id)).tracks.map(t => t.key), ["g2"]);
 });
 
 test("deleted MIDI notes are detected, restored from backup or forgotten", async () => {

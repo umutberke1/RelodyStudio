@@ -30,6 +30,82 @@ export function toScale(pitch, scale) {
     return pitch;
 }
 
+/* ---------- Ton ve akor ---------- */
+
+const mod12 = n => ((n % 12) + 12) % 12;
+// Krumhansl–Kessler ton profilleri.
+const PROFILES = {
+    major: [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
+    minor: [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+};
+
+/** Notaların süre ağırlıklı perde dağılımına en çok uyan majör/minör ton. */
+export function detectKey(notes) {
+    const hist = Array(12).fill(0);
+    for (const n of notes) hist[n[0] % 12] += n[2] - n[1];
+    const mean = list => list.reduce((s, v) => s + v, 0) / list.length;
+    const h = mean(hist);
+    let best = { root: 0, type: "major" }, top = -Infinity;
+    for (const [type, profile] of Object.entries(PROFILES)) {
+        const p = mean(profile), norm = Math.hypot(...profile.map(v => v - p));
+        for (let root = 0; root < 12; root++) {
+            const score = profile.reduce((s, v, i) => s + (v - p) * (hist[(root + i) % 12] - h), 0) / norm;
+            if (score > top) { top = score; best = { root, type }; }
+        }
+    }
+    return best;
+}
+
+/** Her nota dizideki derecesini korur (from → to, 7 sesli diziler); dizi dışı sesler aynı farkla taşınır. */
+export function changeKey(notes, from, to) {
+    const shift = mod12(to.root - from.root + 6) - 6;   // en yakın yöne aktarır
+    for (const n of notes) {
+        const rel = mod12(n[0] - from.root);
+        const degree = SCALES[from.type].findLastIndex(step => step <= rel);
+        n[0] = clamp(n[0] + shift + SCALES[to.type][degree] - SCALES[from.type][degree], 0, 127);
+    }
+}
+
+/** Akor türü → kökten üçlü ve beşli aralığı (yarım ton). */
+export const CHORDS = { major: [4, 7], minor: [3, 7], dim: [3, 6], aug: [4, 8], sus2: [2, 7], sus4: [5, 7] };
+
+/** Üçlü/beşli dizilişine en çok uyan ses kök sayılır (eşitlikte en pes olan), böylece çevrimler de tanınır. */
+function chordRoot(chord) {
+    const pcs = new Set(chord.map(n => n[0] % 12));
+    const score = root => {
+        const has = i => pcs.has((root + i) % 12);
+        return (has(3) || has(4) ? 4 : has(2) || has(5) ? 1 : 0) + (has(7) ? 4 : has(6) || has(8) ? 2 : 0);
+    };
+    const low = [...chord].sort((a, b) => a[0] - b[0]).map(n => n[0] % 12);
+    return low.reduce((best, pc) => (score(pc) > score(best) ? pc : best));
+}
+
+/**
+ * Aynı anda başlayan notaları bir akor sayıp üçlüsünü ve beşlisini istenen türe taşır (yedili vb. kalır).
+ * Hiç eşzamanlı nota yoksa (arpej) seçimin tamamı tek akordur.
+ */
+export function changeChord(notes, type) {
+    let chords = [];
+    for (const n of [...notes].sort((a, b) => a[1] - b[1])) {
+        const last = chords.at(-1);
+        if (last && n[1] - last[0][1] < 0.06) last.push(n);
+        else chords.push([n]);
+    }
+    if (chords.every(c => c.length === 1)) chords = [notes];
+    const [third, fifth] = CHORDS[type];
+    for (const chord of chords) {
+        if (new Set(chord.map(n => n[0] % 12)).size < 2) continue;
+        const root = chordRoot(chord), ivs = new Set(chord.map(n => mod12(n[0] - root)));
+        const thirds = ivs.has(3) || ivs.has(4) ? [3, 4] : [2, 5];
+        const fifths = ivs.has(7) ? [7] : [6, 8];
+        for (const n of chord) {
+            const iv = mod12(n[0] - root);
+            const to = thirds.includes(iv) ? third : fifths.includes(iv) ? fifth : iv;
+            n[0] = clamp(n[0] + to - iv, 0, 127);
+        }
+    }
+}
+
 /* ---------- Konum ---------- */
 
 /** Cubase gibi "ölçü.vuruş.onaltılık.tik" (4/4, vuruşta 480 tik). İlk vuruştan öncesi 1. ölçünün başı sayılır. */
@@ -142,11 +218,35 @@ export function snapToScale(notes, scale) {
     if (scale) for (const n of notes) n[0] = toScale(n[0], scale);
 }
 
+/** Ayarların notanın [a, b] oranındaki parçaya düşen kısmı: fade-in başta, fade-out sonda kalır. */
+function splitFx(fx, a, b) {
+    const out = { ...fx }, size = b - a;
+    delete out.fadeIn; delete out.fadeOut;
+    if (fx.fadeIn && a === 0) out.fadeIn = +Math.min(1, fx.fadeIn / size).toFixed(3);
+    if (fx.fadeOut && b === 1) out.fadeOut = +Math.min(1, fx.fadeOut / size).toFixed(3);
+    for (const k of ["pan", "vib", "tune"]) {
+        const at = fx[`${k}At`];
+        if (!at) continue;
+        const from = clamp((at[0] - a) / size, 0, 1), to = clamp((at[1] - a) / size, 0, 1);
+        delete out[`${k}At`];
+        if (to <= from) delete out[k];
+        else if (from > 0 || to < 1) out[`${k}At`] = [+from.toFixed(3), +to.toFixed(3)];
+    }
+    return Object.keys(out).length ? out : null;
+}
+
 /** Notayı "at" saniyesinden ikiye böler; parçalardan biri çok kısa kalacaksa null. */
 export function split(note, at) {
     if (at - note[1] < MIN_LEN || note[2] - at < MIN_LEN) return null;
-    const second = [note[0], round(at), note[2], note[3], ...(note[4] ? [note[4]] : [])];
+    const cut = (at - note[1]) / (note[2] - note[1]);
+    const second = [note[0], round(at), note[2], note[3]];
+    const fx = note[4];
     note[2] = round(at);
+    if (fx) {
+        const first = splitFx(fx, 0, cut), rest = splitFx(fx, cut, 1);
+        if (first) note[4] = first; else note.length = 4;
+        if (rest) second.push(rest);
+    }
     return second;
 }
 

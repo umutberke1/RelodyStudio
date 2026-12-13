@@ -320,6 +320,17 @@ test("writeMidi: nota ayarları notadan önce pan, modülasyon, vibrato hızı v
     assert.equal(plain.filter(e => e.kind === 0xb0 || e.kind === 0xe0).length, 0);
 });
 
+test("writeMidi: kısım aralığı ve fade, nota içinde denetleyici olayları yazar", () => {
+    const notes = [[60, 0, 1, 90, { vib: 1, vibAt: [0.5, 0.75], fadeIn: 0.25, fadeOut: 0.25 }], [62, 1, 1.5, 90]];
+    const ev = readMidi(writeMidi({ name: "x", bpm: 120, tracks: [{ name: "V", program: 0, notes }] })).tracks[1];
+    const cc = num => ev.filter(e => e.kind === 0xb0 && e.a === num).map(e => [e.tick, e.b]);
+    assert.deepEqual(cc(1), [[480, 127], [720, 0]]);
+    const expr = cc(11);
+    assert.deepEqual(expr[0], [0, 0]);
+    assert.ok(expr.some(([tick, v]) => tick === 240 && v === 127));
+    assert.deepEqual(expr.slice(-2), [[959, 0], [960, 127]]);   // sonraki nota tam sesle başlar
+});
+
 /** Sentetik davul kalıbı: 16 vuruş kick/snare, aralarda hi-hat, 8,6 sn'de zil. gain: vuruş genliği. */
 function drumPattern(gain = 0.5, kickGain = () => 1) {
     const { SR } = require("../electron/engine/drums");
