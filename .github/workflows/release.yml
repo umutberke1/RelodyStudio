@@ -31,7 +31,19 @@ jobs:
       - run: npm ci
       - run: node node_modules/electron/install.js
 
-      - name: Derle ve GitHub Release'e yükle
-        run: npm run notices && npx electron-builder --win nsis --publish always
+      - name: Derle
+        run: npm run notices && npx electron-builder --win nsis --publish never
+
+      # electron-builder'ın kendi yüklemesi paralel çalışıp aynı etiket için iki release
+      # oluşturabiliyor; bu yüzden release tek komutla, tüm dosyalarıyla birlikte açılıyor.
+      - name: GitHub Release oluştur
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/RelodyStudio-Setup-$V.exe" \
+            "dist/RelodyStudio-Setup-$V.exe.blockmap" \
+            dist/latest.yml \
+            --title "$V" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
