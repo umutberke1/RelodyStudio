@@ -371,6 +371,8 @@ function openGenerate(project) {
     const key = Number.isInteger(saved.key) && saved.key >= 0 && saved.key < 12 ? saved.key : 0;
     const texture = saved.texture === "poly" ? "poly" : "mono";
     const expression = saved.expression === true;
+    const validTone = x => Number.isInteger(x?.key) && x.key >= 0 && x.key < 12 && (x.mode === "major" || x.mode === "minor");
+    let tones = Array.isArray(saved.tones) && saved.tones.length && saved.tones.every(validTone) ? saved.tones : null;
     /** "İnce ayar kullan" altındaki açıklama: seçili tarz ve enstrümana göre ne ekleneceği. */
     const exprHint = (st, inst) => gen.expressionTraits(st, inst).features.map(f => t(`midi.gen.expr.${f}`)).join(" · ");
     const kinds = ["melody", "chords"].map(k => `
@@ -379,8 +381,8 @@ function openGenerate(project) {
             <span class="choice-title">${escapeHtml(t(`midi.gen.kind.${k}`))}</span>
             <span class="choice-body">${escapeHtml(t(`midi.gen.kind.${k}Hint`))}</span>
         </label>`).join("");
-    const keyOptions = mode => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
-        `<option value="${k}:${m}"${k === key && m === mode ? " selected" : ""}>${escapeHtml(keyLabel(k, m))}</option>`).join("")}</optgroup>`).join("");
+    const keyOptions = (mode, root = key) => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
+        `<option value="${k}:${m}"${k === root && m === mode ? " selected" : ""}>${escapeHtml(keyLabel(k, m))}</option>`).join("")}</optgroup>`).join("");
     const instOptions = (st, chosen) => gen.STYLES[st].instruments.map(k =>
         `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
     const chosenInst = gen.STYLES[style].instruments.includes(saved.instrument) ? saved.instrument : gen.STYLES[style].instruments[0];
@@ -410,11 +412,15 @@ function openGenerate(project) {
                     <span class="field-label">${escapeHtml(t("midi.gen.key"))}</span>
                     <select name="key">${keyOptions(mode)}</select>
                 </label>
-                <label class="select-field">
+                <div class="select-field gen-bars-field">
                     <span class="field-label">${escapeHtml(t("midi.gen.bars"))}</span>
-                    <select name="bars">${gen.BAR_OPTIONS.map(n => `<option value="${n}"${n === bars ? " selected" : ""}>${escapeHtml(t("midi.gen.barsN", { n }))}</option>`).join("")}</select>
-                </label>
+                    <div class="gen-bars">
+                        <select name="bars" aria-label="${escapeHtml(t("midi.gen.bars"))}">${gen.BAR_OPTIONS.map(n => `<option value="${n}"${n === bars ? " selected" : ""}>${escapeHtml(t("midi.gen.barsN", { n }))}</option>`).join("")}</select>
+                        <button class="btn" type="button" data-gen="tones">${escapeHtml(t("midi.gen.tones"))}</button>
+                    </div>
+                </div>
             </div>
+            <p class="field-hint gen-tones-summary" data-gen="tones-summary" hidden></p>
             <label class="check gen-expr" data-gen="expression"${kind === "melody" ? "" : " hidden"}>
                 <input type="checkbox" name="expression"${expression ? " checked" : ""}>
                 <span>${escapeHtml(t("midi.gen.expr"))}<span class="field-hint" data-gen="expr-hint">${escapeHtml(exprHint(style, chosenInst))}</span></span>
@@ -426,7 +432,27 @@ function openGenerate(project) {
         </form>`;
     dlg.setAttribute("aria-labelledby", "midi-generate-title");
     const form = dlg.querySelector("form");
+    const barCount = () => Number(form.elements.bars.value);
+    /** Ölçü sayısı değişirse seçilen tonlar döngüyle uzatılır ya da kısaltılır. */
+    const fitTones = list => Array.from({ length: barCount() }, (_, i) => list[i % list.length]);
+    const showTones = () => {
+        const el = form.querySelector('[data-gen="tones-summary"]');
+        const list = tones?.map(x => gen.KEY_NAMES[x.key] + (x.mode === "minor" ? "m" : "")).join(" · ");
+        el.hidden = !tones;
+        el.textContent = tones ? t("midi.gen.tones.summary", { list }) : "";
+    };
+    if (tones) tones = fitTones(tones);
+    showTones();
+    form.querySelector('[data-gen="tones"]').addEventListener("click", () => {
+        const [k, mode] = form.elements.key.value.split(":"), home = { key: Number(k), mode };
+        openBarTones({
+            owner: dlg.ownerDocument, keyOptions, bars: barCount(), tones, home,
+            auto: () => gen.autoTones({ ...home, style: form.elements.style.value, bars: barCount() }),
+            apply: next => { tones = next; showTones(); }
+        });
+    });
     form.addEventListener("change", e => {
+        if (e.target.name === "bars" && tones) { tones = fitTones(tones); showTones(); }
         for (const l of form.querySelectorAll(".scope-choice")) l.classList.toggle("is-checked", l.querySelector("input").checked);
         // Doku (tek/çok sesli) yalnızca melodide anlamlı: akorda gizlenir.
         if (e.target.name === "kind") {
@@ -452,11 +478,49 @@ function openGenerate(project) {
             style: form.elements.style.value, instrument: form.elements.instrument.value,
             key: Number(k), mode: m === "minor" ? "minor" : "major", bars: Number(form.elements.bars.value),
             texture: form.elements.texture.value === "poly" ? "poly" : "mono",
-            expression: form.elements.expression.checked
+            expression: form.elements.expression.checked,
+            tones
         };
         localStorage.setItem("midi.gen", JSON.stringify(choice));
         generateInto(project, choice).catch(err => { console.error(err); toast(t("midi.error.MIDI_FAILED"), { error: true }); });
     }, { once: true });
+}
+
+/** Her ölçünün tonunu ayrı ayrı (ya da tarza göre otomatik) seçtiren pencere. apply(null): tek tona dönüldü. */
+function openBarTones({ owner, keyOptions, bars, tones, home, auto, apply }) {
+    const dlg = owner.createElement("dialog");
+    dlg.className = "dialog dialog-wide dialog-tones";
+    dlg.setAttribute("aria-labelledby", "bar-tones-title");
+    const current = Array.from({ length: bars }, (_, i) => tones?.[i] ?? home);
+    dlg.innerHTML = `
+        <form method="dialog" class="export-form">
+            <h2 id="bar-tones-title" class="dialog-title">${escapeHtml(t("midi.gen.tones.title"))}</h2>
+            <p class="dialog-note">${escapeHtml(t("midi.gen.tones.body"))}</p>
+            <div class="bar-tones">${current.map((x, i) => `
+                <label class="select-field">
+                    <span class="field-label">${escapeHtml(t("midi.gen.tones.bar", { n: i + 1 }))}</span>
+                    <select>${keyOptions(x.mode, x.key)}</select>
+                </label>`).join("")}
+            </div>
+            <button class="btn bar-tones-auto" type="button" data-tones="auto">${escapeHtml(t("midi.gen.tones.auto"))}</button>
+            <div class="dialog-actions">
+                <button class="btn bar-tones-clear" value="clear">${escapeHtml(t("midi.gen.tones.clear"))}</button>
+                <button class="btn" value="cancel">${escapeHtml(t("common.cancel"))}</button>
+                <button class="btn btn-primary" value="ok">${escapeHtml(t("midi.gen.tones.ok"))}</button>
+            </div>
+        </form>`;
+    const selects = [...dlg.querySelectorAll("select")];
+    dlg.querySelector('[data-tones="auto"]').addEventListener("click", () => {
+        auto().forEach((x, i) => { selects[i].value = `${x.key}:${x.mode}`; });
+    });
+    dlg.addEventListener("close", () => {
+        if (dlg.returnValue === "ok") apply(selects.map(s => { const [k, mode] = s.value.split(":"); return { key: Number(k), mode }; }));
+        else if (dlg.returnValue === "clear") apply(null);
+        dlg.remove();
+    }, { once: true });
+    owner.body.append(dlg);
+    dlg.showModal();
+    selects[0].focus();
 }
 
 /** Notaları üretir ve projeye yeni iz olarak ekler. Düzenleyici açıksa tam oynatma imlecinin (işaret çizgisi) olduğu yerden başlar. */

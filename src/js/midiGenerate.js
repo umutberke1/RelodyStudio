@@ -1,6 +1,8 @@
 // MIDI oluşturma: seçilen tarz, ton ve enstrümana göre kural tabanlı melodi ya da akor üretir.
 // Saf modül (DOM yok): notalar [perde, başlangıç sn, bitiş sn, velocity] biçiminde döner.
 
+import { changeKey } from "./midiOps.js";
+
 const MAJOR = [0, 2, 4, 5, 7, 9, 11];
 const MINOR = [0, 2, 3, 5, 7, 8, 10];
 export const KEY_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -149,10 +151,36 @@ export function expressionTraits(style, instrument) {
 /** Tonun kök perdesini istenen bölgeye (lo..lo+11) taşır. */
 const rootIn = (key, lo) => lo + ((key - lo) % 12 + 12) % 12;
 
+const mod12 = n => ((n % 12) + 12) % 12;
+
+/** Dizinin d. derecesindeki üçlü majör mü minör mü (eksik beşlide null). */
+function triadMode(scale, d) {
+    const [third, fifth] = [2, 4].map(s => degreeSemis(scale, d + s) - degreeSemis(scale, d));
+    return fifth !== 7 ? null : third === 4 ? "major" : "minor";
+}
+
+/**
+ * Ölçü tonlarını tarza uygun biçimde otomatik seçer: her 4 ölçüde tarzın yürüyüşlerinden biri, ana tonun
+ * akorlarıyla. Dönüş: ölçü başına { key: 0–11, mode }.
+ */
+export function autoTones({ style, key = 0, mode, bars, seed }) {
+    const st = STYLES[style] || STYLES.pop;
+    const rand = rng(Number.isFinite(seed) ? seed : Math.floor(Math.random() * 2 ** 31));
+    const scale = (mode || st.mode) === "minor" ? MINOR : MAJOR;
+    let prog;
+    return Array.from({ length: bars }, (_, i) => {
+        if (i % 4 === 0) prog = pick(rand, st.progressions);
+        let d = i === bars - 1 && bars >= 4 && bars % 4 === 0 ? 0 : prog[i % 4];
+        if (!triadMode(scale, d)) d = 3;   // eksik akorun tonu olmaz: yerine dördüncü derece
+        return { key: mod12(key + scale[d]), mode: triadMode(scale, d) };
+    });
+}
+
 /**
  * opts: { kind: "melody"|"chords", style, instrument, key (0–11), mode ("major"|"minor"), bars, bpm, start (sn), seed,
  *         texture: "mono" (tek ses) | "poly" (melodinin altına armoni sesleri; yalnızca melodide),
- *         expression: true → melodiye tarza ve enstrümana uygun ince ayar (vibrato, fade, perde kaydırma) }
+ *         expression: true → melodiye tarza ve enstrümana uygun ince ayar (vibrato, fade, perde kaydırma),
+ *         tones: ölçü başına [{ key, mode }] — verilirse akor yürüyüşü yerine her ölçü kendi tonunda çalar }
  * İnce ayarlı notalarda 5. öğe: { vib, rate, vibAt, fadeIn, fadeOut, tune, tuneAt } (library.cleanFx sınırlarında).
  * Dönüş: notalar [[perde, başlangıç, bitiş, velocity]] (başlangıca göre sıralı).
  */
@@ -169,6 +197,16 @@ export function generate(opts) {
     const degrees = Array.from({ length: bars }, (_, i) => prog[i % prog.length]);
     // Son ölçü (4 ve üzeri ölçüde) tonikte bitsin: dinleyene "kapandı" hissi verir.
     if (bars >= 4 && bars % 4 === 0) degrees[bars - 1] = degrees[bars - 1] === 4 ? 4 : 0;
+    // Ölçü tonu ana tonun akorlarından biriyse o derece çalınır (ezgi ana dizide kalır); değilse ölçü, o tonun
+    // birinci derecesi olarak yazılıp "shift" kadar aktarılır.
+    const tones = opts.tones?.length ? degrees.map((_, i) => opts.tones[i % opts.tones.length]) : null;
+    const plan = degrees.map((deg, i) => {
+        if (!tones) return { deg, scale, shift: 0 };
+        const rel = mod12(tones[i].key - key), d = scale.indexOf(rel);
+        if (d >= 0 && triadMode(scale, d) === tones[i].mode) return { deg: d, scale, shift: 0 };
+        return { deg: 0, scale: tones[i].mode === "minor" ? MINOR : MAJOR, shift: mod12(rel + 6) - 6, to: tones[i] };
+    });
+    plan.forEach((p, i) => { degrees[i] = p.deg; });
     const swing = b => (style.swing && Math.abs((b % 1) - 0.5) < 1e-6 ? b + style.swing : b);
     const time = b => +(start + swing(b) * beat).toFixed(4);
     const vel = (accent, spread = 8) => clamp(Math.round(style.vel + (accent ? 10 : 0) + (rand() - 0.5) * spread), 1, 127);
@@ -182,7 +220,15 @@ export function generate(opts) {
     if (opts.kind === "chords") {
         if (bass) bassLine();
         else chordPart();
-    } else melodyPart();
+    } else {
+        melodyPart();
+        // Ana dizi dışındaki ölçüler: notalar o ölçünün tonuna taşınır (öne çekilen senkop sonraki ölçüye sayılır).
+        const home = { root: key, type: scale === MINOR ? "minor" : "major" };
+        const barOf = n => clamp(Math.floor(((n[1] - start) / beat + 0.55) / 4), 0, bars - 1);
+        plan.forEach((p, i) => {
+            if (p.to) changeKey(out.filter(n => barOf(n) === i), home, { root: p.to.key, type: p.to.mode });
+        });
+    }
     return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
 
     function chordPart() {
@@ -190,7 +236,7 @@ export function generate(opts) {
         const center = opts.instrument === "guitar" ? 58 : opts.instrument === "bell" ? 72 : 62;
         let prev = null;
         degrees.forEach((deg, bar) => {
-            const tones = chordTones(scale, root, deg, style.seventh);
+            const tones = chordTones(plan[bar].scale, root + plan[bar].shift, deg, style.seventh);
             const notes = voice(tones, center, prev);
             prev = notes;
             const b0 = bar * 4;
@@ -219,7 +265,7 @@ export function generate(opts) {
     function bassLine() {
         const root = rootIn(key, 36);
         degrees.forEach((deg, bar) => {
-            const r = root + degreeSemis(scale, deg);
+            const r = root + plan[bar].shift + degreeSemis(plan[bar].scale, deg);
             const p = r > 47 ? r - 12 : r;
             const b0 = bar * 4;
             const rhythm = style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || [[0, 1], [1, 1], [2, 1], [3, 1]];
@@ -345,8 +391,9 @@ export function generate(opts) {
             if (full) {
                 target = prev;
                 for (let k = 0; k < 7; k++) {
-                    if (mod7(prev + k) === 0) { target = prev + k; break; }
-                    if (mod7(prev - k) === 0) { target = prev - k; break; }
+                    // Ölçü tonları seçildiyse kapanış o ölçünün köküne iner.
+                    if (mod7(prev + k) === (tones ? c : 0)) { target = prev + k; break; }
+                    if (mod7(prev - k) === (tones ? c : 0)) { target = prev - k; break; }
                 }
             } else {
                 target = prev;   // yarım kapanış: tonik dışında bir akor notasında "soru" gibi asılı kalır
