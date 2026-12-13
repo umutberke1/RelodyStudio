@@ -43,6 +43,12 @@ const PROFILES = {
 export function detectKey(notes) {
     const hist = Array(12).fill(0);
     for (const n of notes) hist[n[0] % 12] += n[2] - n[1];
+    // Majör ile ilgili minör aynı sesleri kullanır: ilk ve son akorun kökü tonik ipucu sayılır.
+    const total = hist.reduce((s, v) => s + v, 0);
+    const starts = notes.map(n => n[1]);
+    if (notes.length) for (const at of [starts.reduce((a, b) => Math.min(a, b)), starts.reduce((a, b) => Math.max(a, b))]) {
+        hist[chordRoot(notes.filter(n => Math.abs(n[1] - at) < 0.06))] += total * 0.1;
+    }
     const mean = list => list.reduce((s, v) => s + v, 0) / list.length;
     const h = mean(hist);
     let best = { root: 0, type: "major" }, top = -Infinity;

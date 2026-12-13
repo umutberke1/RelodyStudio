@@ -70,6 +70,8 @@ test("key detection, major/minor key change and chord quality", async () => {
     const cMajor = { root: 0, type: "major" };
     const tune = [...at([60, 64, 67]), ...at([65, 69, 72], 1), ...at([67, 71, 74], 2), ...at([60, 64, 67], 3)];
     assert.deepEqual(m.detectKey(tune), cMajor);
+    const minor = [...at([57, 60, 64]), ...at([50, 53, 57], 1), ...at([52, 55, 59], 2), ...at([57, 60, 64], 3)];
+    assert.deepEqual(m.detectKey(minor), { root: 9, type: "minor" });
     const scale = at([60, 62, 63, 64, 69, 71]);
     m.changeKey(scale, cMajor, { root: 0, type: "minor" });
     assert.deepEqual(pitches(scale), [60, 62, 63, 63, 68, 70]);

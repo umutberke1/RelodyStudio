@@ -615,6 +615,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
      * midiOps işlemini düzenlenecek notalara (seçim, yoksa görünen izler) iz iz uygular.
      * fn(notalar, izinTümNotaları, iz) → { remove? }. Hiçbir şey değişmediyse geçmişe yazılmaz.
      */
+    /** İşlemlerin uygulanacağı davul dışı notalar (seçim, yoksa görünen izler). */
+    const pitchedTargets = () => targets().filter(x => !x.tr.drum).map(x => x.note);
+
     function transform(label, fn) {
         const byTrack = new Map();
         for (const { note, tr } of targets()) {
@@ -1704,7 +1707,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         },
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
-        zoom, zoomTo, fitNotes, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, transform, setLoop, loopSelection,
+        zoom, zoomTo, fitNotes, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, transform, pitchedTargets, setLoop, loopSelection,
         get loop() { return loop; },
         get end() { return data.duration; },
         get contentEnd() { return contentEnd; },
