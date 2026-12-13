@@ -1238,11 +1238,17 @@ function harmonyItems(r, { prepare = () => {}, disabled = false } = {}) {
     ];
 }
 
-/** Seçili notaları (seçim yoksa görünen izleri) bir tondan diğerine aktarır; kaynak ton notalardan tahmin edilir. */
+// Ton değiştirilen notaların bilinen tonu: tahmin majör/minörü karıştırabildiği için seçilen ton hatırlanır.
+// shortcut: yalnızca oturum boyunca; kalıcı olması gerekirse projeye yazılır.
+const knownKeys = new Map();
+const keySignature = notes => notes.map(n => `${n[1]}:${n[0]}`).sort().join();
+
+/** Seçili notaları (seçim yoksa görünen izleri) bir tondan diğerine aktarır; kaynak ton bilinmiyorsa o notalardan tahmin edilir. */
 function openKeyDialog(r) {
     const dlg = doc().getElementById("midi-generate-dialog");
     if (!dlg) return;
-    const from = ops.detectKey(r.data.tracks.filter(tr => !tr.drum).flatMap(tr => tr.notes));
+    const current = r.roll.pitchedTargets();
+    const from = knownKeys.get(keySignature(current)) || ops.detectKey(current);
     const select = (name, chosen) => `
         <label class="select-field">
             <span class="field-label">${escapeHtml(t(`midi.key.${name}`))}</span>
@@ -1270,7 +1276,9 @@ function openKeyDialog(r) {
         if (dlg.returnValue === "ok") {
             const read = name => { const [root, type] = dlg.querySelector(`select[name="${name}"]`).value.split(":"); return { root: Number(root), type }; };
             const a = read("from"), b = read("to");
+            knownKeys.set(keySignature(current), a);   // geri alınırsa eski ton yine bilinsin
             r.roll.transform("key", (notes, _all, tr) => { if (!tr.drum) ops.changeKey(notes, a, b); });
+            knownKeys.set(keySignature(r.roll.pitchedTargets()), b);
         }
         r.roll.focus();
     }, { once: true });
