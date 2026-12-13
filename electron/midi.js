@@ -153,6 +153,7 @@ function shutdown() {
 
 /**
  * .mid dosyası yazar. options: { keys (izler), quantize (QUANTIZE dizini), labels { key: ad },
+ *                                 volumes { key: 0..1.5 } (iz ses düzeyi),
  *                                 range? { start, end } saniye: yalnızca döngü bölümü }
  * Kullanıcı kaydetme penceresini kapatırsa null döner.
  */
@@ -185,9 +186,12 @@ async function exportFile(win, projectId, options) {
     }
     const bytes = writeMidi({
         ...song,
-        tracks: song.tracks.map(t => t.drum || t.key === "drums"
-            ? { name: label(t.key), program: DRUM_KIT_PROGRAMS[t.instrument] ?? t.program ?? 0, drum: true, notes: t.notes }
-            : { name: label(t.key), program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, drum: false, notes: t.notes })
+        tracks: song.tracks.map(t => {
+            const out = { name: label(t.key), volume: Number(options?.volumes?.[t.key] ?? 1), notes: t.notes };
+            return t.drum || t.key === "drums"
+                ? { ...out, program: DRUM_KIT_PROGRAMS[t.instrument] ?? t.program ?? 0, drum: true }
+                : { ...out, program: INSTRUMENT_PROGRAMS[t.instrument] ?? t.program, drum: false };
+        })
     });
     await fs.writeFile(file, bytes);
     written.add(file);

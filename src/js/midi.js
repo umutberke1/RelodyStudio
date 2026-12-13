@@ -1633,9 +1633,10 @@ function openExport(project, only = null) {
             ? QUANTIZE_OPTIONS.find(([k]) => k === autoDivision(r.data.bpm))[1]
             : choice);
         const labels = Object.fromEntries(r.data.tracks.map(tr => [tr.key, trackLabel(tr)]));
+        const volumes = Object.fromEntries(keys.map(k => [k, trackVolume(r.projectId, k) / 100]));
         try {
             const out = await api.midi.exportFile(project.id, {
-                keys, quantize, labels,
+                keys, quantize, labels, volumes,
                 range: loop && form.range.value === "loop" ? { start: loop.start, end: loop.end } : null
             });
             if (!out) return;

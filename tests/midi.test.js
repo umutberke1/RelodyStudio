@@ -474,3 +474,9 @@ test("cropSong: yalnızca döngüdeki notalar kalır, sınırda kesilip başa ka
     assert.deepStrictEqual(song.tracks.map(t => t.notes), [[[62, 0, 1, 80], [64, 0.5, 1, 70], [65, 3, 4, 60]]]);
     assert.ok(Math.abs(song.firstBeat - 0.1) < 1e-9);   // 4 s = 2 ölçü: ızgara kaymaz
 });
+
+test("writeMidi: iz ses düzeyi CC7 olarak yazılır", () => {
+    const track = volume => ({ name: "a", program: 0, volume, notes: [[60, 0, 1, 90]] });
+    const bytes = writeMidi({ bpm: 120, tracks: [track(1), track(0.25), track(1.5), track(0)] });
+    [[0xb0, 100], [0xb1, 50], [0xb2, 122], [0xb3, 0]].forEach(([status, v]) => assert.ok(bytes.includes(Buffer.from([status, 7, v]))));
+});

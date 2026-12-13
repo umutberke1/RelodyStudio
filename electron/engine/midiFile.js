@@ -86,7 +86,8 @@ function cropSong(song, { start, end }) {
 
 /**
  * song: { name, bpm, firstBeat, quantize (vuruş cinsinden ızgara, 0 = kapalı),
- *         tracks: [{ name, program, drum?, notes: [[pitch, start, end, velocity, fx?]] }] }
+ *         tracks: [{ name, program, drum?, volume?, notes: [[pitch, start, end, velocity, fx?]] }] }
+ * volume = iz ses düzeyi (1 = %100): CC7 olarak yazılır. GM eğrisinde kazanç (CC7/127)² olduğundan karekök alınır.
  * fx = { pan -1..1, vib 0..1, rate Hz, tune cent }: notadan hemen önce kanal denetleyicileri olarak yazılır
  * (CC10 pan, CC1 modülasyon, CC76 vibrato hızı, CC11 fade, pitch bend ±2 yarım ses aralığında akort).
  * drum: true olan iz General MIDI davul kanalına (10) yazılır; program > 0 ise GS davul kiti seçilir.
@@ -127,8 +128,11 @@ function writeMidi(song) {
             { tick: 0, order: 0, data: [0xff, 0x03, ...vlq(text(tr.name).length), ...text(tr.name)] },
             ...(tr.drum && !tr.program ? [] : [{ tick: 0, order: 0, data: [0xc0 | ch, (tr.program ?? 0) & 0x7f] }])
         ];
+        if (Number.isFinite(tr.volume)) {
+            events.push({ tick: 0, order: 0, data: [0xb0 | ch, 7, clip(Math.round(100 * Math.sqrt(Math.max(0, tr.volume))), 0, 127)] });
+        }
         for (const n of notes) {
-            if (n.b <= n.a) continue;   // aynı ızgara karesine sıkışan tekrar
+            if (n.b <= n.a) continue;// aynı ızgara karesine sıkışan tekrar
             const vel = Math.max(1, Math.min(127, Math.round(n.vel)));
             events.push({ tick: n.a, order: 2, data: [0x90 | ch, n.pitch & 0x7f, vel] });
             events.push({ tick: n.b, order: 1, data: [0x80 | ch, n.pitch & 0x7f, 0] });
