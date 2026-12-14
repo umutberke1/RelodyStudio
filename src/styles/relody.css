@@ -247,10 +247,10 @@ input[type="range"]:hover::-webkit-slider-thumb { background: #8055ff; }
 .toolbar-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
 .toolbar-row + .toolbar-row { padding-top: var(--sp-2); border-top: 1px solid var(--card-line); }
 .tool-sep { align-self: stretch; width: 1px; min-height: 18px; background: var(--card-line); }
-.toolbar-end { margin-left: auto; display: inline-flex; align-items: center; gap: var(--sp-2); }
+.toolbar-end { display: inline-flex; align-items: center; gap: var(--sp-2); }
 .midi-toolbar .btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .midi-foot { display: flex; align-items: center; gap: var(--sp-3); min-height: 18px; }
-.midi-foot .midi-tempo-hint { margin-left: auto; text-align: right; }
+.midi-foot .midi-tempo-hint { margin-left: var(--sp-3); }
 .roll-wrap { border-radius: var(--radius-md); }
 .roll { cursor: crosshair; }
 
@@ -283,7 +283,7 @@ input[type="range"]::-webkit-slider-thumb { width: 14px; height: 14px; margin-to
 /* ---------- Stem dalga paneli: araç çubuğu, kırpma bölgesi, kaydırma ---------- */
 .lane-tools { display: flex; align-items: center; gap: var(--sp-3); min-height: 36px; }
 .lane-tools .region-bar { flex: 1; min-width: 0; }
-.region-range { font-variant-numeric: tabular-nums; color: var(--text-1); margin-right: auto; }
+.region-range { font-variant-numeric: tabular-nums; color: var(--text-1); }
 .region-hint { color: var(--text-3); }
 .stem-region { top: 0; bottom: auto; z-index: 2; }
 .tracks.is-cropping .track-lane { cursor: crosshair; }
@@ -315,7 +315,6 @@ input[type="range"]::-webkit-slider-thumb { width: 14px; height: 14px; margin-to
 .gen-expr .field-hint { display: block; margin: 2px 0 0; }
 /* MIDI başlığı: düğmeler yazıyı kırmak yerine alt satıra geçer. */
 #midi-section:focus { outline: none; }   /* yalnızca boşluk tuşu panele ait olsun diye odaklanır */
-#midi-section .panel-actions { flex-wrap: wrap; justify-content: flex-end; }
 #midi-section .panel-actions .btn { white-space: nowrap; }
 .scope-choice { display: grid; gap: 2px; padding: var(--sp-3); border-radius: var(--radius-md); cursor: pointer; }
 .scope-choice input { position: absolute; opacity: 0; pointer-events: none; }

@@ -1,8 +1,6 @@
 // MIDI oluşturma: seçilen tarz, ton ve enstrümana göre kural tabanlı melodi ya da akor üretir.
 // Saf modül (DOM yok): notalar [perde, başlangıç sn, bitiş sn, velocity] biçiminde döner.
 
-import { changeKey } from "./midiOps.js";
-
 const MAJOR = [0, 2, 4, 5, 7, 9, 11];
 const MINOR = [0, 2, 3, 5, 7, 8, 10];
 export const KEY_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -153,34 +151,102 @@ const rootIn = (key, lo) => lo + ((key - lo) % 12 + 12) % 12;
 
 const mod12 = n => ((n % 12) + 12) % 12;
 
-/** Dizinin d. derecesindeki üçlü majör mü minör mü (eksik beşlide null). */
-function triadMode(scale, d) {
-    const [third, fifth] = [2, 4].map(s => degreeSemis(scale, d + s) - degreeSemis(scale, d));
-    return fifth !== 7 ? null : third === 4 ? "major" : "minor";
+/* ---------- Akor şeması ---------- */
+
+/** Akor eki → kökten aralıklar (yarım ton). */
+const QUALITIES = {
+    "": [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 7, 10], maj7: [0, 4, 7, 11], m7: [0, 3, 7, 10], 6: [0, 4, 7, 9], m6: [0, 3, 7, 9],
+    9: [0, 4, 7, 10, 14], maj9: [0, 4, 7, 11, 14], m9: [0, 3, 7, 10, 14], add9: [0, 4, 7, 14], dim: [0, 3, 6], dim7: [0, 3, 6, 9],
+    m7b5: [0, 3, 6, 10], aug: [0, 4, 8], sus2: [0, 2, 7], sus4: [0, 5, 7], "7sus4": [0, 5, 7, 10], 5: [0, 7]
+};
+const ALIASES = { maj: "", M: "", min: "m", "-": "m", M7: "maj7", "Δ": "maj7", min7: "m7", "-7": "m7", "°": "dim", "°7": "dim7", "ø": "m7b5", "+": "aug", sus: "sus4" };
+const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const notePc = text => mod12(NOTE_PC[text[0].toUpperCase()] + (text[1] === "#" ? 1 : text[1] === "b" ? -1 : 0));
+
+/** "Am7", "F#", "Bb/D" → { root, quality, bass } (perde sınıfları); tanınmazsa null. */
+export function parseChord(text) {
+    const m = /^([A-Ga-g][#b]?)([^/]*)(?:\/([A-Ga-g][#b]?))?$/.exec(text);
+    if (!m) return null;
+    const quality = Object.hasOwn(ALIASES, m[2]) ? ALIASES[m[2]] : m[2];
+    if (!Object.hasOwn(QUALITIES, quality)) return null;
+    return { root: notePc(m[1]), quality, bass: notePc(m[3] || m[1]) };
 }
 
+/** Bir ölçünün yazısı ("C" ya da "Dm7 G7", en çok 4 akor) → akor listesi; boşsa [], hatalıysa null. */
+export function parseBar(text) {
+    const chords = String(text ?? "").trim().split(/\s+/).filter(Boolean).map(parseChord);
+    return chords.length > 4 || chords.includes(null) ? null : chords;
+}
+
+/** Akor sayısına göre ölçünün vuruş paylaşımı. */
+const SPLITS = [[4], [2, 2], [2, 1, 1], [1, 1, 1, 1]];
+
 /**
- * Ölçü tonlarını tarza uygun biçimde otomatik seçer: her 4 ölçüde tarzın yürüyüşlerinden biri, ana tonun
- * akorlarıyla. Dönüş: ölçü başına { key: 0–11, mode }.
+ * Tarza uygun akor şeması: her 4 ölçüde tarzın yürüyüşlerinden biri, ana tonun akorlarıyla (yedili tarzlarda
+ * yedili), cümle sonlarında ara sıra dönüş akoru. Dönüş: ölçü başına yazı.
  */
-export function autoTones({ style, key = 0, mode, bars, seed }) {
+export function autoChart({ style, key = 0, mode, bars, seed }) {
     const st = STYLES[style] || STYLES.pop;
     const rand = rng(Number.isFinite(seed) ? seed : Math.floor(Math.random() * 2 ** 31));
     const scale = (mode || st.mode) === "minor" ? MINOR : MAJOR;
+    const name = (d, seventh) => {
+        const iv = (seventh ? [0, 2, 4, 6] : [0, 2, 4]).map(s => degreeSemis(scale, d + s) - degreeSemis(scale, d)).join();
+        const quality = Object.keys(QUALITIES).find(q => QUALITIES[q].join() === iv) ?? "";
+        return KEY_NAMES[mod12(key + degreeSemis(scale, d))] + quality;
+    };
+    const turnaround = KEY_NAMES[mod12(key + 7)] + "7";
     let prog;
     return Array.from({ length: bars }, (_, i) => {
         if (i % 4 === 0) prog = pick(rand, st.progressions);
-        let d = i === bars - 1 && bars >= 4 && bars % 4 === 0 ? 0 : prog[i % 4];
-        if (!triadMode(scale, d)) d = 3;   // eksik akorun tonu olmaz: yerine dördüncü derece
-        return { key: mod12(key + scale[d]), mode: triadMode(scale, d) };
+        const last = i === bars - 1;
+        const d = last && bars >= 4 && bars % 4 === 0 ? 0 : prog[i % 4];
+        const text = name(d, st.seventh);
+        return i % 4 === 3 && !last && d !== 4 && rand() < 0.4 ? `${text} ${turnaround}` : text;
     });
 }
+
+/** Akor ana dizinin dışındaysa o akorun üstünde kullanılacak dizi (kökten aralıklar). */
+function chordScale(quality) {
+    const iv = QUALITIES[quality];
+    if (quality === "dim7") return [0, 2, 3, 5, 6, 8, 9, 11];
+    if (quality === "aug") return [0, 2, 4, 6, 8, 10];
+    if (iv.includes(6)) return [0, 1, 3, 5, 6, 8, 10];                                   // lokriyen
+    if (iv.includes(3)) return [0, 2, 3, 5, 7, 9, 10];                                   // dorian
+    return iv.includes(10) || iv.includes(5) ? [0, 2, 4, 5, 7, 9, 10] : MAJOR;            // miksolidyen / majör
+}
+
+/** Perdeye en yakın, sınıfı kümede olan perde. */
+function snapPc(pitch, pcs) {
+    for (let d = 0; d < 7; d++) {
+        if (pcs.has(mod12(pitch - d))) return pitch - d;
+        if (pcs.has(mod12(pitch + d))) return pitch + d;
+    }
+    return pitch;
+}
+
+/* ---------- Davul ---------- */
+
+const EIGHTHS = [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5];
+const SIXTEENTHS = Array.from({ length: 16 }, (_, i) => i / 4);
+/** Tarz başına bir ölçülük davul kalıbı: [GM perdesi, vuruşlar, şiddet]. */
+const DRUMS = {
+    pop: [[36, [0, 2, 2.5], 100], [38, [1, 3], 96], [42, EIGHTHS, 66]],
+    rock: [[36, [0, 1.5, 2], 112], [38, [1, 3], 110], [42, EIGHTHS, 82]],
+    jazz: [[51, [0, 1, 1.5, 2, 3, 3.5], 72], [44, [1, 3], 70], [36, [0], 45]],
+    lofi: [[36, [0, 1.75, 2.5], 86], [37, [1, 3], 80], [42, EIGHTHS, 52]],
+    trap: [[36, [0, 0.75, 2.5], 110], [39, [2], 104], [42, SIXTEENTHS, 62]],
+    edm: [[36, [0, 1, 2, 3], 115], [39, [1, 3], 100], [46, [0.5, 1.5, 2.5, 3.5], 80]],
+    classical: [[36, [0], 60], [51, [0, 2], 45]],
+    ambient: [[36, [0], 55], [51, [0, 1, 2, 3], 42]]
+};
 
 /**
  * opts: { kind: "melody"|"chords", style, instrument, key (0–11), mode ("major"|"minor"), bars, bpm, start (sn), seed,
  *         texture: "mono" (tek ses) | "poly" (melodinin altına armoni sesleri; yalnızca melodide),
  *         expression: true → melodiye tarza ve enstrümana uygun ince ayar (vibrato, fade, perde kaydırma),
- *         tones: ölçü başına [{ key, mode }] — verilirse akor yürüyüşü yerine her ölçü kendi tonunda çalar }
+ *         chords: ölçü başına akor yazısı ["C", "Dm7 G7"] — verilirse tarzın yürüyüşü yerine bu şema çalınır
+ *         (boş ölçü önceki akoru sürdürür) }
+ * kind "drums": tarzın davul kalıbı (enstrüman, ton ve akorlardan bağımsız).
  * İnce ayarlı notalarda 5. öğe: { vib, rate, vibAt, fadeIn, fadeOut, tune, tuneAt } (library.cleanFx sınırlarında).
  * Dönüş: notalar [[perde, başlangıç, bitiş, velocity]] (başlangıca göre sıralı).
  */
@@ -197,16 +263,41 @@ export function generate(opts) {
     const degrees = Array.from({ length: bars }, (_, i) => prog[i % prog.length]);
     // Son ölçü (4 ve üzeri ölçüde) tonikte bitsin: dinleyene "kapandı" hissi verir.
     if (bars >= 4 && bars % 4 === 0) degrees[bars - 1] = degrees[bars - 1] === 4 ? 4 : 0;
-    // Ölçü tonu ana tonun akorlarından biriyse o derece çalınır (ezgi ana dizide kalır); değilse ölçü, o tonun
-    // birinci derecesi olarak yazılıp "shift" kadar aktarılır.
-    const tones = opts.tones?.length ? degrees.map((_, i) => opts.tones[i % opts.tones.length]) : null;
-    const plan = degrees.map((deg, i) => {
-        if (!tones) return { deg, scale, shift: 0 };
-        const rel = mod12(tones[i].key - key), d = scale.indexOf(rel);
-        if (d >= 0 && triadMode(scale, d) === tones[i].mode) return { deg: d, scale, shift: 0 };
-        return { deg: 0, scale: tones[i].mode === "minor" ? MINOR : MAJOR, shift: mod12(rel + 6) - 6, to: tones[i] };
+    // Akor şeması verildiyse çalınacak akorlar ondan gelir; boş ölçü öncekini sürdürür.
+    let held = [parseChord(KEY_NAMES[key] + (scale === MINOR ? "m" : ""))];
+    const chart = opts.chords?.length ? degrees.map((_, i) => {
+        const bar = parseBar(opts.chords[i % opts.chords.length]);
+        if (!bar?.length) return [held[held.length - 1]];
+        return (held = bar);
+    }) : null;
+    // Ezgi dizi dereceleriyle yazılır: şemadaki ilk akorun köküne en yakın derece.
+    if (chart) chart.forEach(([chord], i) => { degrees[i] = Math.max(0, scale.findLastIndex(s => s <= mod12(chord.root - key))); });
+    /** Ölçüler akor dilimlerine bölünür: { bar, from (ölçü içi vuruş), len, tones (perdeler), bass, fifth, pcs, scale }. */
+    const segments = degrees.flatMap((deg, bar) => {
+        if (!chart) {
+            const r = rootIn(key, 36) + degreeSemis(scale, deg);
+            return [{ bar, from: 0, len: 4, tones: chordTones(scale, rootIn(key, 48), deg, style.seventh), bass: r > 47 ? r - 12 : r, fifth: 7 }];
+        }
+        let from = 0;
+        return chart[bar].map((chord, i, all) => {
+            const len = SPLITS[all.length - 1][i], iv = QUALITIES[chord.quality];
+            const pcs = new Set(iv.map(x => mod12(chord.root + x)));
+            const homePcs = new Set(scale.map(x => mod12(key + x)));
+            const seg = {
+                bar, from, len, pcs, tones: iv.map(x => 48 + chord.root + x), bass: 36 + chord.bass,
+                fifth: iv.find(x => x >= 6 && x <= 8) ?? 12,
+                scale: [...pcs].every(p => homePcs.has(p)) ? homePcs : new Set(chordScale(chord.quality).map(x => mod12(chord.root + x)))
+            };
+            from += len;
+            return seg;
+        });
     });
-    plan.forEach((p, i) => { degrees[i] = p.deg; });
+    /** Bir dilime düşen ritim vuruşları; akor değiştiği anda her zaman bir vuruş vardır. */
+    const hitsIn = (rhythm, { from, len }) => {
+        const hits = rhythm.filter(([b]) => b >= from && b < from + len).map(([b, l]) => [b, Math.min(l, from + len - b)]);
+        if (!hits.length || (from && !hits.some(([b]) => b === from))) hits.unshift([from, (hits[0]?.[0] ?? from + len) - from]);
+        return hits;
+    };
     const swing = b => (style.swing && Math.abs((b % 1) - 0.5) < 1e-6 ? b + style.swing : b);
     const time = b => +(start + swing(b) * beat).toFixed(4);
     const vel = (accent, spread = 8) => clamp(Math.round(style.vel + (accent ? 10 : 0) + (rand() - 0.5) * spread), 1, 127);
@@ -217,40 +308,35 @@ export function generate(opts) {
         if (p >= 0 && p <= 127 && e > s) out.push([p, s, e, v]);
     };
 
-    if (opts.kind === "chords") {
+    if (opts.kind === "drums") drumPart();
+    else if (opts.kind === "chords") {
         if (bass) bassLine();
         else chordPart();
     } else {
         melodyPart();
-        // Ana dizi dışındaki ölçüler: notalar o ölçünün tonuna taşınır (öne çekilen senkop sonraki ölçüye sayılır).
-        const home = { root: key, type: scale === MINOR ? "minor" : "major" };
-        const barOf = n => clamp(Math.floor(((n[1] - start) / beat + 0.55) / 4), 0, bars - 1);
-        plan.forEach((p, i) => {
-            if (p.to) changeKey(out.filter(n => barOf(n) === i), home, { root: p.to.key, type: p.to.mode });
-        });
+        if (chart) fitToChart();
     }
     return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
 
     function chordPart() {
-        const root = rootIn(key, 48);
         const center = opts.instrument === "guitar" ? 58 : opts.instrument === "bell" ? 72 : 62;
         let prev = null;
-        degrees.forEach((deg, bar) => {
-            const tones = chordTones(plan[bar].scale, root + plan[bar].shift, deg, style.seventh);
+        for (const seg of segments) {
+            const tones = seg.tones;
             const notes = voice(tones, center, prev);
             prev = notes;
-            const b0 = bar * 4;
+            const b0 = seg.bar * 4;
             if (style.chords === "arp") {
                 // Arpın altında akorun kökü (en alt sesin altındaki ilk kök): klasik "Alberti" duygusu.
                 const low = notes[0] - 1 - ((notes[0] - 1 - tones[0]) % 12 + 12) % 12;
                 const seq = [low, ...notes];
-                for (let i = 0, b = 0; b < 4 - 1e-6; i++, b += style.step) {
+                for (let i = 0, b = seg.from; b < seg.from + seg.len - 1e-6; i++, b += style.step) {
                     const idx = i === 0 ? 0 : 1 + (style.arp[i % style.arp.length] % notes.length);
                     push(seq[idx], b0 + b, style.step, vel(b === 0, 6));
                 }
-                return;
+                continue;
             }
-            for (const [b, len] of style.rhythm) {
+            for (const [b, len] of hitsIn(style.rhythm, seg)) {
                 const accent = b % 2 === 0;
                 notes.forEach((p, i) => {
                     // Gitar vuruşu: notalar 12 ms arayla, aşağı/yukarı vuruşa göre sırayla gelir.
@@ -259,21 +345,61 @@ export function generate(opts) {
                     push(p, b0 + b + off, len - off, vel(accent));
                 });
             }
-        });
+        }
     }
 
     function bassLine() {
-        const root = rootIn(key, 36);
-        degrees.forEach((deg, bar) => {
-            const r = root + plan[bar].shift + degreeSemis(plan[bar].scale, deg);
-            const p = r > 47 ? r - 12 : r;
-            const b0 = bar * 4;
-            const rhythm = style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || [[0, 1], [1, 1], [2, 1], [3, 1]];
-            rhythm.forEach(([b, len], i) => {
-                // Arada beşli ya da oktav: düz kök tekrarından daha canlı.
-                const alt = i > 0 && rand() < 0.3 ? (rand() < 0.5 ? 7 : 12) : 0;
-                push(p + alt, b0 + b, len, vel(i === 0));
+        // Caz şemasında yürüyen bas: kök, akor sesleri, sonraki akora yarım tondan yaklaşma.
+        if (chart && style === STYLES.jazz) {
+            segments.forEach((seg, i) => {
+                const next = segments[i + 1];
+                for (let k = 0; k < seg.len; k++) {
+                    let p = seg.bass;
+                    if (k && k === seg.len - 1 && next) p = next.bass + (rand() < 0.5 ? 1 : -1);
+                    else if (k) p = seg.bass + seg.tones[k % seg.tones.length] - seg.tones[0];
+                    push(p, seg.bar * 4 + seg.from + k, 1, vel(k === 0));
+                }
             });
+            return;
+        }
+        const rhythm = style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || [[0, 1], [1, 1], [2, 1], [3, 1]];
+        for (const seg of segments) {
+            hitsIn(rhythm, seg).forEach(([b, len], i) => {
+                // Arada beşli ya da oktav: düz kök tekrarından daha canlı.
+                const alt = i > 0 && rand() < 0.3 ? (rand() < 0.5 ? seg.fifth : 12) : 0;
+                push(seg.bass + alt, seg.bar * 4 + b, len, vel(i === 0));
+            });
+        }
+    }
+
+    /** Tarzın kalıbı; 8 ölçüde bir ve sonda tom geçişi, yeni bölümün başında zil. */
+    function drumPart() {
+        const pattern = DRUMS[opts.style] || DRUMS.pop;
+        const soft = style === STYLES.ambient || style === STYLES.classical;
+        for (let bar = 0; bar < bars; bar++) {
+            const fill = !soft && bars >= 4 && (bar % 8 === 7 || bar === bars - 1);
+            const hit = (p, b, v) => push(p, bar * 4 + b, 0.2, clamp(Math.round(v + (rand() - 0.5) * 10), 1, 127));
+            for (const [p, beats, v] of pattern) for (const b of beats) if (!fill || b < 3) hit(p, b, b % 1 ? v - 12 : v);
+            if (fill) [38, 47, 45, 43].forEach((p, i) => hit(p, 3 + i / 4, 84 + i * 8));
+            if (!soft && bar % 8 === 0) hit(49, 0, 92);
+        }
+    }
+
+    /** Şemalı melodide güçlü ve uzun notalar akor sesine, diğerleri akorun dizisine oturur. */
+    function fitToChart() {
+        const seen = new Set();
+        const sorted = out.splice(0).sort((a, b) => a[1] - b[1] || b[0] - a[0]);
+        sorted.forEach((n, i) => {
+            const at = (n[1] - start) / beat;
+            // Öne çekilen senkop (yarım vuruş) sonraki akora sayılır.
+            const pos = clamp(at + 0.55, 0, bars * 4 - 0.01);
+            const seg = segments.findLast(s => s.bar * 4 + s.from <= pos);
+            const strong = Math.abs(at - Math.round(at / 2) * 2) < 0.15 || (n[2] - n[1]) / beat >= 0.9;
+            // Yarım ton üstüne çözülen kısa yaklaşma notasına dokunulmaz.
+            const approach = !strong && sorted[i + 1]?.[0] === n[0] + 1 && sorted[i + 1][1] - n[2] < 0.05;
+            if (!approach) n[0] = clamp(snapPc(n[0], strong ? seg.pcs : seg.scale), 0, 127);
+            const id = `${n[0]}:${n[1]}`;
+            if (!seen.has(id)) { seen.add(id); out.push(n); }
         });
     }
 
@@ -391,9 +517,9 @@ export function generate(opts) {
             if (full) {
                 target = prev;
                 for (let k = 0; k < 7; k++) {
-                    // Ölçü tonları seçildiyse kapanış o ölçünün köküne iner.
-                    if (mod7(prev + k) === (tones ? c : 0)) { target = prev + k; break; }
-                    if (mod7(prev - k) === (tones ? c : 0)) { target = prev - k; break; }
+                    // Akor şeması varsa kapanış son akorun köküne iner.
+                    if (mod7(prev + k) === (chart ? c : 0)) { target = prev + k; break; }
+                    if (mod7(prev - k) === (chart ? c : 0)) { target = prev - k; break; }
                 }
             } else {
                 target = prev;   // yarım kapanış: tonik dışında bir akor notasında "soru" gibi asılı kalır

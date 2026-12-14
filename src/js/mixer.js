@@ -143,7 +143,6 @@ function view(project) {
             </div>
         </div>
         <div class="lane-tools">
-            <div class="region-bar" data-stem-region-bar></div>
             <div class="view-tools" role="toolbar" aria-label="${escapeHtml(t("zoom.toolbar"))}">
                 ${tool("crop", "mixer.crop", ICONS.crop, ' aria-pressed="false"')}
                 <span class="tool-sep" aria-hidden="true"></span>
@@ -152,6 +151,7 @@ function view(project) {
                 ${tool("zoom-region", "mixer.zoomRegion", ICONS.zoomRegion)}
                 ${tool("zoom-fit", "zoom.fit", ICONS.fit)}
             </div>
+            <div class="region-bar" data-stem-region-bar></div>
         </div>
         <div class="tracks" role="group" aria-label="${escapeHtml(t("mixer.title"))}">
             ${rows}

@@ -181,23 +181,41 @@ test("MIDI generator stays in key, in range and inside the requested bars", asyn
     assert.deepEqual(gen.generate(opts), gen.generate(opts));
 });
 
-test("MIDI generator: each bar can play in its own key", async () => {
+test("chord chart: parsing and auto fill", async () => {
     const gen = await load("js/midiGenerate.js");
-    const { SCALES } = await load("js/midiOps.js");
-    // C majör ana ton: C, F# majör (dizi dışı), Am (dizinin akoru), Eb majör (dizi dışı)
-    const tones = [{ key: 0, mode: "major" }, { key: 6, mode: "major" }, { key: 9, mode: "minor" }, { key: 3, mode: "major" }];
-    const allowed = [[0, "major"], [6, "major"], [0, "major"], [3, "major"]].map(([k, m]) => new Set(SCALES[m].map(s => (s + k) % 12)));
-    for (const style of gen.STYLE_KEYS.filter(s => s !== "jazz")) {
-        for (const [kind, instrument] of [["chords", "piano"], ["chords", "bass"], ["melody", "piano"]]) {
-            const notes = gen.generate({ kind, style, instrument, key: 0, mode: "major", bars: 4, bpm: 120, seed: 7, tones });
-            for (const [p, s] of notes) {
-                const bar = Math.min(3, Math.floor((s / 0.5 + (kind === "melody" ? 0.55 : 0.01)) / 4));
-                assert.ok(allowed[bar].has(p % 12), `${style} ${kind} ${instrument} bar ${bar + 1}: ${p}`);
-            }
+    assert.deepEqual(gen.parseChord("Bbm7"), { root: 10, quality: "m7", bass: 10 });
+    assert.deepEqual(gen.parseChord("D/F#"), { root: 2, quality: "", bass: 6 });
+    assert.equal(gen.parseChord("H7"), null);
+    assert.equal(gen.parseBar("C xx"), null);
+    assert.deepEqual(gen.parseBar("  "), []);
+    for (const style of gen.STYLE_KEYS) {
+        for (const mode of ["major", "minor"]) {
+            const chart = gen.autoChart({ style, key: 2, mode, bars: 8, seed: 5 });
+            assert.equal(chart.length, 8);
+            assert.ok(chart.every(x => gen.parseBar(x)?.length), chart.join("|"));
+            assert.equal(gen.parseBar(chart.at(-1))[0].root, 2);
         }
     }
-    const auto = gen.autoTones({ style: "pop", key: 2, mode: "major", bars: 8, seed: 1 });
-    assert.equal(auto.length, 8);
-    assert.deepEqual(auto.at(-1), { key: 2, mode: "major" });
-    assert.ok(new Set(auto.map(x => x.key)).size > 2);
+});
+
+test("chord chart: every part follows the written chords", async () => {
+    const gen = await load("js/midiGenerate.js");
+    const chords = ["C", "F#7 Bm", "", "Eb/G"];
+    // [ölçü, vuruş başı, vuruş sonu, akor sesleri, bas sesi]
+    const spans = [[0, 4, [0, 4, 7], 0], [4, 6, [6, 10, 1, 4], 6], [6, 8, [11, 2, 6], 11], [8, 12, [11, 2, 6], 11], [12, 16, [3, 7, 10], 7]];
+    for (const style of gen.STYLE_KEYS) {
+        for (const instrument of ["piano", "bass"]) {
+            const notes = gen.generate({ kind: "chords", style, instrument, key: 0, mode: "major", bars: 4, bpm: 120, seed: 11, chords });
+            for (const [from, to, pcs, bass] of spans) {
+                const inside = notes.filter(n => n[1] / 0.5 >= from - 0.01 && n[1] / 0.5 < to - 0.01);
+                assert.ok(inside.length, `${style} ${instrument}: silent at beat ${from}`);
+                if (instrument !== "bass") assert.ok(inside.every(n => pcs.includes(n[0] % 12)), `${style} beat ${from}`);
+                else if (style !== "jazz") assert.equal(inside[0][0] % 12, bass, `${style} bass at ${from}`);
+            }
+        }
+        const melody = gen.generate({ kind: "melody", style, instrument: "piano", key: 0, mode: "major", bars: 4, bpm: 120, seed: 11, chords, texture: "poly" });
+        assert.ok(melody.length > 0, style);
+        const drums = gen.generate({ kind: "drums", style, bars: 4, bpm: 120, seed: 11 });
+        assert.ok(drums.length > 0 && drums.every(([p, s, e]) => p >= 35 && p <= 59 && s < 8 && e > s), style);
+    }
 });

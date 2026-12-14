@@ -45,7 +45,6 @@ export function playerMarkup(p) {
             <div class="wave-scroll" aria-hidden="true" hidden><div class="wave-thumb" title="${escapeHtml(t("zoom.scroll"))}"></div></div>
             <div class="player-time"><span class="now">${formatClock(0)}</span><span class="total">${formatDuration(p.durationSec)}</span></div>
             <div class="player-tools">
-                <div class="region-bar"></div>
                 <label class="player-volume" title="${escapeHtml(t("player.volume"))}">
                     <span class="visually-hidden">${escapeHtml(t("player.volume"))}</span>${ICONS.volume}
                     <input type="range" min="0" max="100" step="1" value="${readVolume()}" aria-valuetext="${readVolume()}%">
@@ -61,6 +60,7 @@ export function playerMarkup(p) {
                     ${toolButton('data-tool="zoom-region"', "zoom.region", ICON_ZOOM_REGION)}
                     ${toolButton('data-tool="zoom-fit"', "zoom.fit", ICONS.fit)}
                 </div>
+                <div class="region-bar"></div>
             </div>
         </section>`;
 }

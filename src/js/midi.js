@@ -366,25 +366,30 @@ function openGenerate(project) {
     if (!dlg) return;
     const saved = genPrefs();
     const style = gen.STYLE_KEYS.includes(saved.style) ? saved.style : "pop";
-    const kind = saved.kind === "chords" ? "chords" : "melody";
+    const kind = ["melody", "chords"].includes(saved.kind) ? saved.kind : "band";
     const bars = gen.BAR_OPTIONS.includes(saved.bars) ? saved.bars : gen.DEFAULT_BARS;
     const key = Number.isInteger(saved.key) && saved.key >= 0 && saved.key < 12 ? saved.key : 0;
     const texture = saved.texture === "poly" ? "poly" : "mono";
     const expression = saved.expression === true;
-    const validTone = x => Number.isInteger(x?.key) && x.key >= 0 && x.key < 12 && (x.mode === "major" || x.mode === "minor");
-    let tones = Array.isArray(saved.tones) && saved.tones.length && saved.tones.every(validTone) ? saved.tones : null;
+    let chart = Array.isArray(saved.chords) && saved.chords.length && saved.chords.every(x => typeof x === "string" && gen.parseBar(x)) ? saved.chords : null;
+    const parts = PARTS.filter(p => (Array.isArray(saved.parts) ? saved.parts.includes(p) : true));
+    const melodic = kind !== "chords";
     /** "İnce ayar kullan" altındaki açıklama: seçili tarz ve enstrümana göre ne ekleneceği. */
     const exprHint = (st, inst) => gen.expressionTraits(st, inst).features.map(f => t(`midi.gen.expr.${f}`)).join(" · ");
-    const kinds = ["melody", "chords"].map(k => `
+    const kinds = ["band", "melody", "chords"].map(k => `
         <label class="choice scope-choice${k === kind ? " is-checked" : ""}">
             <input type="radio" name="kind" value="${k}"${k === kind ? " checked" : ""}>
             <span class="choice-title">${escapeHtml(t(`midi.gen.kind.${k}`))}</span>
             <span class="choice-body">${escapeHtml(t(`midi.gen.kind.${k}Hint`))}</span>
         </label>`).join("");
-    const keyOptions = (mode, root = key) => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
-        `<option value="${k}:${m}"${k === root && m === mode ? " selected" : ""}>${escapeHtml(keyLabel(k, m))}</option>`).join("")}</optgroup>`).join("");
+    const keyOptions = mode => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
+        `<option value="${k}:${m}"${k === key && m === mode ? " selected" : ""}>${escapeHtml(keyLabel(k, m))}</option>`).join("")}</optgroup>`).join("");
     const instOptions = (st, chosen) => gen.STYLES[st].instruments.map(k =>
         `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
+    const comp = st => gen.STYLES[st].instruments.filter(k => k !== "bass");
+    const compOptions = (st, chosen) => comp(st).map(k =>
+        `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
+    const chosenComp = comp(style).includes(saved.comp) ? saved.comp : comp(style)[1] ?? comp(style)[0];
     const chosenInst = gen.STYLES[style].instruments.includes(saved.instrument) ? saved.instrument : gen.STYLES[style].instruments[0];
     const mode = saved.style === style && (saved.mode === "major" || saved.mode === "minor") ? saved.mode : gen.STYLES[style].mode;
     dlg.innerHTML = `
@@ -404,7 +409,7 @@ function openGenerate(project) {
                     <span class="field-label">${escapeHtml(t("midi.instrument"))}</span>
                     <select name="instrument">${instOptions(style, chosenInst)}</select>
                 </label>
-                <label class="select-field" data-gen="texture"${kind === "melody" ? "" : " hidden"}>
+                <label class="select-field" data-gen="texture"${melodic ? "" : " hidden"}>
                     <span class="field-label">${escapeHtml(t("midi.gen.texture"))}</span>
                     <select name="texture">${["mono", "poly"].map(k => `<option value="${k}"${k === texture ? " selected" : ""}>${escapeHtml(t(`midi.gen.texture.${k}`))}</option>`).join("")}</select>
                 </label>
@@ -416,12 +421,22 @@ function openGenerate(project) {
                     <span class="field-label">${escapeHtml(t("midi.gen.bars"))}</span>
                     <div class="gen-bars">
                         <select name="bars" aria-label="${escapeHtml(t("midi.gen.bars"))}">${gen.BAR_OPTIONS.map(n => `<option value="${n}"${n === bars ? " selected" : ""}>${escapeHtml(t("midi.gen.barsN", { n }))}</option>`).join("")}</select>
-                        <button class="btn" type="button" data-gen="tones">${escapeHtml(t("midi.gen.tones"))}</button>
+                        <button class="btn" type="button" data-gen="chart">${escapeHtml(t("midi.gen.chart"))}</button>
                     </div>
                 </div>
             </div>
-            <p class="field-hint gen-tones-summary" data-gen="tones-summary" hidden></p>
-            <label class="check gen-expr" data-gen="expression"${kind === "melody" ? "" : " hidden"}>
+            <p class="field-hint gen-chart-summary" data-gen="chart-summary" hidden></p>
+            <fieldset class="field gen-band" data-gen="band"${kind === "band" ? "" : " hidden"}>
+                <legend class="field-label">${escapeHtml(t("midi.gen.parts"))}</legend>
+                <div class="gen-parts">${PARTS.map(p => `
+                    <label class="check"><input type="checkbox" name="part" value="${p}"${parts.includes(p) ? " checked" : ""}><span>${escapeHtml(t(`midi.gen.part.${p}`))}</span></label>`).join("")}
+                </div>
+                <label class="select-field">
+                    <span class="field-label">${escapeHtml(t("midi.gen.comp"))}</span>
+                    <select name="comp">${compOptions(style, chosenComp)}</select>
+                </label>
+            </fieldset>
+            <label class="check gen-expr" data-gen="expression"${melodic ? "" : " hidden"}>
                 <input type="checkbox" name="expression"${expression ? " checked" : ""}>
                 <span>${escapeHtml(t("midi.gen.expr"))}<span class="field-hint" data-gen="expr-hint">${escapeHtml(exprHint(style, chosenInst))}</span></span>
             </label>
@@ -433,37 +448,34 @@ function openGenerate(project) {
     dlg.setAttribute("aria-labelledby", "midi-generate-title");
     const form = dlg.querySelector("form");
     const barCount = () => Number(form.elements.bars.value);
-    /** Ölçü sayısı değişirse seçilen tonlar döngüyle uzatılır ya da kısaltılır. */
-    const fitTones = list => Array.from({ length: barCount() }, (_, i) => list[i % list.length]);
-    const showTones = () => {
-        const el = form.querySelector('[data-gen="tones-summary"]');
-        const list = tones?.map(x => gen.KEY_NAMES[x.key] + (x.mode === "minor" ? "m" : "")).join(" · ");
-        el.hidden = !tones;
-        el.textContent = tones ? t("midi.gen.tones.summary", { list }) : "";
+    /** Ölçü sayısı değişirse şema döngüyle uzatılır ya da kısaltılır. */
+    const fitChart = list => Array.from({ length: barCount() }, (_, i) => list[i % list.length]);
+    const showChart = () => {
+        const el = form.querySelector('[data-gen="chart-summary"]');
+        el.hidden = !chart;
+        el.textContent = chart ? `| ${chart.map(x => x || "%").join(" | ")} |` : "";
     };
-    if (tones) tones = fitTones(tones);
-    showTones();
-    form.querySelector('[data-gen="tones"]').addEventListener("click", () => {
-        const [k, mode] = form.elements.key.value.split(":"), home = { key: Number(k), mode };
-        openBarTones({
-            owner: dlg.ownerDocument, keyOptions, bars: barCount(), tones, home,
-            auto: () => gen.autoTones({ ...home, style: form.elements.style.value, bars: barCount() }),
-            apply: next => { tones = next; showTones(); }
-        });
+    if (chart) chart = fitChart(chart);
+    showChart();
+    const home = () => { const [k, mode] = form.elements.key.value.split(":"); return { key: Number(k), mode }; };
+    const auto = () => gen.autoChart({ ...home(), style: form.elements.style.value, bars: barCount() });
+    form.querySelector('[data-gen="chart"]').addEventListener("click", () => {
+        openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), chart, auto, apply: next => { chart = next; showChart(); } });
     });
     form.addEventListener("change", e => {
-        if (e.target.name === "bars" && tones) { tones = fitTones(tones); showTones(); }
+        if (e.target.name === "bars" && chart) { chart = fitChart(chart); showChart(); }
         for (const l of form.querySelectorAll(".scope-choice")) l.classList.toggle("is-checked", l.querySelector("input").checked);
-        // Doku (tek/çok sesli) yalnızca melodide anlamlı: akorda gizlenir.
+        // Doku ve ifade yalnızca ezgide, grup parçaları yalnızca grupta anlamlı.
         if (e.target.name === "kind") {
-            for (const sel of ['[data-gen="texture"]', '[data-gen="expression"]']) form.querySelector(sel).hidden = e.target.value !== "melody";
+            for (const sel of ['[data-gen="texture"]', '[data-gen="expression"]']) form.querySelector(sel).hidden = e.target.value === "chords";
+            form.querySelector('[data-gen="band"]').hidden = e.target.value !== "band";
         }
         if (e.target.name === "style") {
-            // Tarz değişince enstrüman listesi o tarza göre yenilenir; ton, tarzın doğal moduna (majör/minör) geçer.
-            const st = e.target.value, inst = form.elements.instrument.value;
+            // Tarz değişince enstrüman listeleri o tarza göre yenilenir; ton, tarzın doğal moduna (majör/minör) geçer.
+            const st = e.target.value, inst = form.elements.instrument.value, chosen = form.elements.comp.value;
             form.elements.instrument.innerHTML = instOptions(st, gen.STYLES[st].instruments.includes(inst) ? inst : gen.STYLES[st].instruments[0]);
-            const k = Number(form.elements.key.value.split(":")[0]);
-            form.elements.key.value = `${k}:${gen.STYLES[st].mode}`;
+            form.elements.comp.innerHTML = compOptions(st, comp(st).includes(chosen) ? chosen : comp(st)[1] ?? comp(st)[0]);
+            form.elements.key.value = `${home().key}:${gen.STYLES[st].mode}`;
         }
         form.querySelector('[data-gen="expr-hint"]').textContent = exprHint(form.elements.style.value, form.elements.instrument.value);
     });
@@ -472,55 +484,69 @@ function openGenerate(project) {
     dlg.querySelector('button[value="ok"]').focus();
     dlg.addEventListener("close", () => {
         if (dlg.returnValue !== "ok") return;
-        const [k, m] = form.elements.key.value.split(":");
+        const kind = form.querySelector('input[name="kind"]:checked')?.value ?? "band";
+        const chosen = [...form.querySelectorAll('input[name="part"]:checked')].map(i => i.value);
+        if (kind === "band" && !chosen.length) { toast(t("midi.gen.noParts"), { error: true }); return; }
         const choice = {
-            kind: form.querySelector('input[name="kind"]:checked')?.value === "chords" ? "chords" : "melody",
-            style: form.elements.style.value, instrument: form.elements.instrument.value,
-            key: Number(k), mode: m === "minor" ? "minor" : "major", bars: Number(form.elements.bars.value),
+            kind, style: form.elements.style.value, instrument: form.elements.instrument.value,
+            ...home(), bars: barCount(), parts: chosen, comp: form.elements.comp.value,
             texture: form.elements.texture.value === "poly" ? "poly" : "mono",
             expression: form.elements.expression.checked,
-            tones
+            chords: chart
         };
         localStorage.setItem("midi.gen", JSON.stringify(choice));
         generateInto(project, choice).catch(err => { console.error(err); toast(t("midi.error.MIDI_FAILED"), { error: true }); });
     }, { once: true });
 }
 
-/** Her ölçünün tonunu ayrı ayrı (ya da tarza göre otomatik) seçtiren pencere. apply(null): tek tona dönüldü. */
-function openBarTones({ owner, keyOptions, bars, tones, home, auto, apply }) {
+const PARTS = ["drums", "bass", "chords", "melody"];
+const DRUM_KIT_FOR = { rock: "rock", jazz: "jazz", lofi: "analog", trap: "analog", edm: "electronic" };
+
+/**
+ * Akor şeması (Band-in-a-Box gibi): her ölçüye akor yazılır ya da tarza göre doldurulur.
+ * apply(null): şema kaldırılır, tarzın kendi yürüyüşü kullanılır.
+ */
+function openChordSheet({ owner, bars, chart, auto, apply }) {
     const dlg = owner.createElement("dialog");
-    dlg.className = "dialog dialog-wide dialog-tones";
-    dlg.setAttribute("aria-labelledby", "bar-tones-title");
-    const current = Array.from({ length: bars }, (_, i) => tones?.[i] ?? home);
+    dlg.className = "dialog dialog-wide dialog-chart";
+    dlg.setAttribute("aria-labelledby", "chord-chart-title");
     dlg.innerHTML = `
         <form method="dialog" class="export-form">
-            <h2 id="bar-tones-title" class="dialog-title">${escapeHtml(t("midi.gen.tones.title"))}</h2>
-            <p class="dialog-note">${escapeHtml(t("midi.gen.tones.body"))}</p>
-            <div class="bar-tones">${current.map((x, i) => `
-                <label class="select-field">
-                    <span class="field-label">${escapeHtml(t("midi.gen.tones.bar", { n: i + 1 }))}</span>
-                    <select>${keyOptions(x.mode, x.key)}</select>
+            <h2 id="chord-chart-title" class="dialog-title">${escapeHtml(t("midi.gen.chart.title"))}</h2>
+            <p class="dialog-note">${escapeHtml(t("midi.gen.chart.body"))}</p>
+            <div class="chord-chart">${Array.from({ length: bars }, (_, i) => `
+                <label class="chord-bar">
+                    <span class="chord-num">${i + 1}</span>
+                    <input type="text" spellcheck="false" autocomplete="off" maxlength="32" value="${escapeHtml(chart?.[i] ?? "")}" aria-label="${escapeHtml(t("midi.gen.chart.bar", { n: i + 1 }))}">
                 </label>`).join("")}
             </div>
-            <button class="btn bar-tones-auto" type="button" data-tones="auto">${escapeHtml(t("midi.gen.tones.auto"))}</button>
+            <button class="btn chord-auto" type="button" data-chart="auto">${escapeHtml(t("midi.gen.chart.auto"))}</button>
             <div class="dialog-actions">
-                <button class="btn bar-tones-clear" value="clear">${escapeHtml(t("midi.gen.tones.clear"))}</button>
-                <button class="btn" value="cancel">${escapeHtml(t("common.cancel"))}</button>
-                <button class="btn btn-primary" value="ok">${escapeHtml(t("midi.gen.tones.ok"))}</button>
+                <button class="btn" value="clear" formnovalidate>${escapeHtml(t("midi.gen.chart.clear"))}</button>
+                <button class="btn" value="cancel" formnovalidate>${escapeHtml(t("common.cancel"))}</button>
+                <button class="btn btn-primary" value="ok">${escapeHtml(t("midi.gen.chart.ok"))}</button>
             </div>
         </form>`;
-    const selects = [...dlg.querySelectorAll("select")];
-    dlg.querySelector('[data-tones="auto"]').addEventListener("click", () => {
-        auto().forEach((x, i) => { selects[i].value = `${x.key}:${x.mode}`; });
+    const inputs = [...dlg.querySelectorAll("input")];
+    const check = input => input.setCustomValidity(gen.parseBar(input.value) ? "" : t("midi.gen.chart.invalid"));
+    dlg.addEventListener("input", e => check(e.target));
+    inputs.forEach(check);
+    dlg.querySelector('[data-chart="auto"]').addEventListener("click", () => {
+        auto().forEach((x, i) => { inputs[i].value = x; check(inputs[i]); });
+    });
+    // Enter "Uygula" demektir (formdaki ilk düğme "kaldır" olduğundan elle yönlendirilir).
+    dlg.querySelector("form").addEventListener("keydown", e => {
+        if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); dlg.querySelector('button[value="ok"]').click(); }
     });
     dlg.addEventListener("close", () => {
-        if (dlg.returnValue === "ok") apply(selects.map(s => { const [k, mode] = s.value.split(":"); return { key: Number(k), mode }; }));
+        const values = inputs.map(i => i.value.trim());
+        if (dlg.returnValue === "ok") apply(values.some(Boolean) ? values : null);
         else if (dlg.returnValue === "clear") apply(null);
         dlg.remove();
     }, { once: true });
     owner.body.append(dlg);
     dlg.showModal();
-    selects[0].focus();
+    inputs[0].focus();
 }
 
 /** Notaları üretir ve projeye yeni iz olarak ekler. Düzenleyici açıksa tam oynatma imlecinin (işaret çizgisi) olduğu yerden başlar. */
@@ -529,19 +555,43 @@ async function generateInto(project, choice) {
     if (open) await flushSave(open);   // bekleyen düzenleme kaybolmasın
     const bpm = open?.data.bpm || project.midi?.bpm || project.tempo?.bpm || 120;
     const start = open ? Math.max(0, open.roll.playhead ?? open.position ?? 0) : 0;
-    const notes = gen.generate({ ...choice, bpm, start });
-    const kindLabel = choice.kind === "melody" && choice.texture === "poly" ? t("midi.gen.kind.melodyPoly") : t(`midi.gen.kind.${choice.kind}`);
-    const name = `${t(`midi.gen.style.${choice.style}`)} · ${kindLabel}`;
-    const r = await api.midi.addTrack(project.id, { name, instrument: choice.instrument, notes }, { bpm });
-    if (r.error) {
-        const key = `midi.error.${r.error}`;
-        toast(t(key) === key ? t("midi.error.MIDI_FAILED") : t(key), { error: true });
-        return;
+    const styleName = t(`midi.gen.style.${choice.style}`);
+    const poly = choice.texture === "poly" ? t("midi.gen.kind.melodyPoly") : null;
+    let tracks;
+    if (choice.kind === "band") {
+        // Parçalar aynı şemayı çalmalı: şema yazılmadıysa önce tarza göre bir tane kurulur.
+        const chords = choice.chords ?? gen.autoChart(choice);
+        const base = { ...choice, bpm, start, chords };
+        const part = {
+            drums: { kind: "drums", instrument: DRUM_KIT_FOR[choice.style] ?? "standard", drum: true },
+            bass: { kind: "chords", instrument: "bass" },
+            chords: { kind: "chords", instrument: choice.comp },
+            melody: { kind: "melody", instrument: choice.instrument === "bass" ? choice.comp : choice.instrument }
+        };
+        tracks = choice.parts.map(p => ({
+            name: `${styleName} · ${p === "melody" && poly ? poly : t(`midi.gen.part.${p}`)}`,
+            instrument: part[p].instrument, drum: part[p].drum, notes: gen.generate({ ...base, ...part[p] })
+        }));
+    } else {
+        const kindLabel = choice.kind === "melody" && poly ? poly : t(`midi.gen.kind.${choice.kind}`);
+        tracks = [{ name: `${styleName} · ${kindLabel}`, instrument: choice.instrument, notes: gen.generate({ ...choice, bpm, start }) }];
     }
+    let updated = null, count = 0;
+    for (const track of tracks) {
+        const r = await api.midi.addTrack(project.id, track, { bpm });
+        if (r.error) {
+            const key = `midi.error.${r.error}`;
+            toast(t(key) === key ? t("midi.error.MIDI_FAILED") : t(key), { error: true });
+            break;
+        }
+        updated = r.project;
+        count += track.notes.length;
+    }
+    if (!updated) return;
     lastError = null;
     formOpenFor = null;
-    toast(name, { title: t("toast.midi.generated", { n: notes.length, bars: choice.bars }), kind: "info" });
-    host.onProjectUpdated(r.project);
+    toast(tracks.length > 1 ? styleName : tracks[0].name, { title: t("toast.midi.generated", { n: count, bars: choice.bars }), kind: "info" });
+    host.onProjectUpdated(updated);
     rerender(project.id);
     host.rerenderLibrary();
 }
@@ -665,9 +715,9 @@ function formView(project) {
         <div class="panel-foot">
             <p class="panel-note">${escapeHtml(t("midi.note"))}${project.midi ? " · " + escapeHtml(t("midi.replaces")) : ""}</p>
             ${blocker ? `<p class="panel-note is-warn">${escapeHtml(blocker)}</p>` : ""}
+            <button class="btn btn-primary btn-large" type="button" data-midi-action="start"${blocker || !picked.length ? " disabled" : ""}>${ICONS.midi}<span>${escapeHtml(t("midi.start"))}</span></button>
             <button class="btn btn-large" type="button" data-midi-action="generate" title="${escapeHtml(t("midi.gen.hint"))}"${otherBusy ? " disabled" : ""}>${ICONS.plus}<span>${escapeHtml(t("midi.gen"))}</span></button>
             <button class="btn btn-large" type="button" data-midi-action="import" title="${escapeHtml(t("midi.import.hint"))}">${escapeHtml(t("midi.import"))}</button>
-            <button class="btn btn-primary btn-large" type="button" data-midi-action="start"${blocker || !picked.length ? " disabled" : ""}>${ICONS.midi}<span>${escapeHtml(t("midi.start"))}</span></button>
         </div>`;
 }
 
