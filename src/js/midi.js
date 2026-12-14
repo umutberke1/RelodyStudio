@@ -14,6 +14,7 @@ import * as gen from "./midiGenerate.js";
 import { regenerate, contextKey } from "./midiRegen.js";
 import * as groups from "./channelGroups.js";
 import { channelsHtml, syncGroupChecks, renameGroup, wireChannelDrag } from "./channelList.js";
+import { barSeconds, totalBars, retime, DRUM_KIT_FOR } from "./songBuilder.js";
 
 const api = window.studio;
 const RATE = 22050;
@@ -117,6 +118,8 @@ export const sourceLabel = key => (key === "mix" ? t("midi.source.mix") : stemLa
 const trackLabel = tr => (/^t\d+$/.test(tr.key) ? tr.name || t("midi.import.track", { n: tr.key.slice(1) })
     : isGenerated(tr.key) ? tr.name || t("midi.gen.track", { n: tr.key.slice(1) }) : sourceLabel(tr.key));
 const isGenerated = key => /^g\d+$/.test(key);
+/** MIDI Stüdyo çalışması: kaynak sesi yok; ses → MIDI ve orijinal ses denetimleri gösterilmez. */
+const isComposition = project => project?.kind === "composition";
 
 function trackColor(key) {
     const probe = document.createElement("span");
@@ -293,8 +296,8 @@ function missingView(project, damaged = false) {
     const steps = [
         backup && step(t("midi.missing.step.backup"), btn("restore", "midi.missing.restore", true)),
         step(t("midi.missing.step.recycle"), btn("reveal-project", "midi.missing.openFolder") + btn("retry", "midi.missing.retry")),
-        step(t("midi.missing.step.redo"), btn("redo", "midi.redo", !backup)),
-        step(t("midi.missing.step.forget"), btn("forget", "midi.missing.forget"))
+        !isComposition(project) && step(t("midi.missing.step.redo"), btn("redo", "midi.redo", !backup)),
+        !isComposition(project) && step(t("midi.missing.step.forget"), btn("forget", "midi.missing.forget"))
     ].filter(Boolean).join("");
     return `
         <div class="panel-head"><div>
@@ -503,7 +506,6 @@ function openGenerate(project) {
 }
 
 const PARTS = ["drums", "bass", "chords", "melody"];
-const DRUM_KIT_FOR = { rock: "rock", jazz: "jazz", lofi: "analog", trap: "analog", edm: "electronic" };
 
 /**
  * Akor şeması (Band-in-a-Box gibi): her ölçüye akor yazılır ya da tarza göre doldurulur.
@@ -1062,9 +1064,10 @@ const trackRow = (tr, on = true) => `
         </div>`;
 
 function resultView(project, data) {
+    const composing = isComposition(project);
     const total = data.tracks.reduce((s, tr) => s + tr.notes.length, 0);
     const tracks = channelsHtml(groups.toLayout(data.tracks, data.groups), key => trackRow(data.tracks.find(tr => tr.key === key)));
-    const tempoHint = data.detectedBpm
+    const tempoHint = composing ? t("studio.tempoHint") : data.detectedBpm
         ? t(data.imported ? "midi.tempo.imported" : "midi.tempo.detected", { bpm: data.detectedBpm })
         : t("midi.tempo.none");
     const origPicked = originalPicks(project);
@@ -1079,7 +1082,7 @@ function resultView(project, data) {
     return `
         <div class="panel-head">
             <div>
-                <h2 id="midi-heading" class="panel-title">${escapeHtml(t("midi.result.title"))}</h2>
+                <h2 id="midi-heading" class="panel-title">${escapeHtml(t(composing ? "studio.editor" : "midi.result.title"))}</h2>
                 <p class="panel-sub">${escapeHtml(t(data.imported ? "midi.result.imported" : data.generated ? "midi.result.generated" : "midi.result.sub", { tracks: data.tracks.length, notes: total, sec: data.seconds.toFixed(1), file: data.imported }))}${data.region ? " · " + escapeHtml(regionText(data.region)) : ""}</p>
             </div>
             <div class="panel-actions">
@@ -1087,7 +1090,7 @@ function resultView(project, data) {
                 ${detached
                     ? `<button class="btn" type="button" data-midi-action="attach" title="${escapeHtml(t("midi.window.attachHint"))}">${ICONS.attach}<span>${escapeHtml(t("midi.window.attach"))}</span></button>`
                     : `<button class="btn" type="button" data-midi-action="detach" title="${escapeHtml(t("midi.window.detachHint"))}">${ICONS.detach}<span>${escapeHtml(t("midi.window.detach"))}</span></button>`}
-                <button class="btn" type="button" data-midi-action="redo">${ICONS.redo}<span>${escapeHtml(t("midi.redo"))}</span></button>
+                ${composing ? "" : `<button class="btn" type="button" data-midi-action="redo">${ICONS.redo}<span>${escapeHtml(t("midi.redo"))}</span></button>`}
                 <button class="btn" type="button" data-midi-action="generate" title="${escapeHtml(t("midi.gen.hint"))}">${ICONS.plus}<span>${escapeHtml(t("midi.gen"))}</span></button>
                 <button class="btn" type="button" data-midi-action="import" title="${escapeHtml(t("midi.import.hint"))}">${escapeHtml(t("midi.import"))}</button>
                 <button class="btn btn-primary" type="button" data-midi-action="export"${total ? "" : " disabled"}>${ICONS.download}<span>${escapeHtml(t("midi.export"))}</span></button>
@@ -1102,7 +1105,7 @@ function resultView(project, data) {
             <span class="midi-position" data-midi="bars" title="${escapeHtml(t("midi.position"))}">${ops.formatPosition(0, data.bpm, data.firstBeat)}</span>
             <button class="btn btn-ghost btn-icon midi-toggle" type="button" data-midi-action="loop" aria-pressed="false" title="${escapeHtml(t("midi.loop.hint"))}" aria-label="${escapeHtml(t("midi.loop"))}">${ICONS.loop}</button>
             <button class="btn btn-ghost btn-icon midi-toggle" type="button" data-midi-action="metronome" aria-pressed="${pref("metronome", "0") === "1"}" title="${escapeHtml(t("midi.metronome"))}" aria-label="${escapeHtml(t("midi.metronome"))}">${ICONS.metronome}</button>
-            <label class="check midi-orig"><input type="checkbox" name="midi-original">
+            <label class="check midi-orig"${composing ? " hidden" : ""}><input type="checkbox" name="midi-original">
                 <span>${escapeHtml(t("midi.preview.original"))}</span></label>
             <label class="bpm-field" title="${escapeHtml(tempoHint)}">
                 <span class="field-label">BPM</span>
@@ -1220,7 +1223,8 @@ async function mountResult(el, project) {
     }
     if (section() !== el || el.dataset.view !== "result") return;
     const region = data.region || null;
-    const duration = Math.max(region ? region.end - region.start : project.durationSec || 0, ...data.tracks.flatMap(tr => tr.notes.length ? [tr.notes[tr.notes.length - 1][2]] : [0]), 1);
+    const songSeconds = isComposition(project) ? totalBars(project.arrangement.sections) * barSeconds(data.bpm) : project.durationSec || 0;
+    const duration = Math.max(region ? region.end - region.start : songSeconds, ...data.tracks.flatMap(tr => tr.notes.length ? [tr.notes[tr.notes.length - 1][2]] : [0]), 1);
     data.duration = duration;
     el.innerHTML = resultView(project, data);
 
@@ -1623,7 +1627,8 @@ function onNotesEdited(r, { before, label }) {
     if (r.preview.playing) startPreview();
     // Oluşturulan bir izin tüm notaları silinince iz de kaldırılır (son iz değilse).
     const emptied = [...before.keys()].filter(k => isGenerated(k) && !r.data.tracks.find(tr => tr.key === k)?.notes.length);
-    if (emptied.length && r.data.tracks.length > emptied.length) {
+    // Stüdyoda boşalan parça izi kalır: düzenlemeden yeniden üretilebilir.
+    if (emptied.length && r.data.tracks.length > emptied.length && !isComposition(host.getProject(projectId))) {
         removeEmptied(r, emptied, before).catch(err => { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); });
     }
 }
@@ -1746,6 +1751,12 @@ export function pause() {
 
 export const isPlaying = () => Boolean(res?.preview.playing);
 export const hasPreview = () => Boolean(res);
+/** Stüdyo taşıma çubuğu bu çalışmanın açık düzenleyicisini buradan sürer. */
+export const editorRoot = projectId => (res?.projectId === projectId ? res.el : null);
+export function setTrackLevel(projectId, key, percent) {
+    setPref(`vol.${projectId}.${key}`, percent);
+    if (res?.projectId === projectId) res.preview.setTrackVolume(key, percent / 100);
+}
 
 export function togglePreview() {
     if (!res) return;
@@ -2471,8 +2482,8 @@ export async function handleChange(e) {
         try {
             const before = res.data.bpm;
             await applyBpm(project.id, bpm);
-            if (before !== res.data.bpm) {
-                const after = res.data.bpm;
+            const after = Math.round(bpm * 100) / 100;   // applyBpm düzenleyiciyi yeniden kurmuş olabilir
+            if (before !== after) {
                 history.record({
                     projectId: project.id, label: t("history.tempo"),
                     undo: () => applyBpm(project.id, before ?? res?.data.detectedBpm ?? 120), redo: () => applyBpm(project.id, after)
@@ -2488,9 +2499,18 @@ export async function handleChange(e) {
 
 /** Tempoyu kaydeder; sonuç görünümü bu projede açıksa piyano rulosunu ve alanı da günceller. */
 async function applyBpm(projectId, bpm) {
-    const updated = await api.midi.update(projectId, { bpm });
+    const patch = { bpm: Math.round(bpm * 100) / 100 };
+    // Stüdyo çalışmasında notalar ölçüye bağlıdır: tempo değişince zamanları da orantılanır.
+    let moved = null;
+    if (isComposition(host.getProject(projectId))) {
+        const data = await readNotes(projectId);
+        moved = new Map(data.tracks.map(tr => [tr.key, retime(tr.notes, data.bpm || 120, patch.bpm)]));
+        patch.tracks = Object.fromEntries([...moved].map(([k, notes]) => [k, { notes }]));
+    }
+    const updated = await api.midi.update(projectId, patch);
     if (res?.projectId === projectId) {
-        res.data.bpm = Math.round(bpm * 100) / 100;
+        res.data.bpm = patch.bpm;
+        if (moved) for (const [k, notes] of moved) res.roll.setNotes(k, notes);
         res.createdAt = updated.midi.createdAt;
         res.roll.setTempo(res.data.bpm);
         const input = res.el.querySelector('input[name="midi-bpm"]');
@@ -2501,6 +2521,32 @@ async function applyBpm(projectId, bpm) {
         if (res.preview.playing) startPreview();
     }
     host.onProjectUpdated(updated);
+    if (moved) redraw(projectId);   // parçanın uzunluğu da değişti
+}
+
+/* ---------------- MIDI Stüdyo ---------------- */
+
+/** Bekleyen düzenlemeyi yazıp notaları okur. */
+export async function readNotes(projectId) {
+    if (res?.projectId === projectId) await flushSave(res);
+    return api.midi.get(projectId);
+}
+
+/** map: iz anahtarı → yeni notalar. Açık düzenleyiciye ve diske yazar. */
+export const writeNotes = (projectId, map) => applyNotes(projectId, map);
+
+/** Düzenleyiciyi yeniden kurar (iz, enstrüman ya da uzunluk değişince); imleç yerinde kalır. */
+export function redraw(projectId) {
+    if (section()?.dataset.projectId === projectId) rerender(projectId);
+}
+
+/** Verilen aralığı döngüye alıp baştan çalar. */
+export function playRange(projectId, start, end) {
+    if (res?.projectId !== projectId) return;
+    res.roll.setLoop({ start, end, on: true });
+    res.seek(start);
+    syncLoop(res);
+    if (!res.preview.playing) startPreview();
 }
 
 /** Kaydırıcı sürüklenirken değeri canlı göster (kaydetme "change" olayında). */

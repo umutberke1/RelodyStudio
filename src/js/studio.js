@@ -1,0 +1,1024 @@
+// MIDI Stüdyo: sesli projeden bağımsız, sıfırdan şarkı yazma çalışma alanı.
+// Üstte taşıma çubuğu ve konum göstergesi, ortada zaman çizelgesi (parça başlıkları + klipler) ve denetçi,
+// altta ortak nota düzenleyicisi (midi.js). Taşıma denetimleri düzenleyicinin kendi denetimlerini sürer.
+import { t, formatDuration, formatClock, formatDate } from "./i18n.js";
+import { $, escapeHtml, ICONS, toast, openMenu } from "./ui.js";
+import { DRUM_KIT_KEYS, INSTRUMENT_KEYS } from "./midiPreview.js";
+import { STYLES, STYLE_KEYS, KEY_NAMES } from "./midiGenerate.js";
+import { exportAudio, AUDIO_FORMATS } from "./studioAudio.js";
+import * as song from "./songBuilder.js";
+import * as midi from "./midi.js";
+import * as history from "./history.js";
+
+const api = window.studio;
+const MAX_SECTIONS = 64;
+const MORE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01"/></svg>';
+const BACK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>';
+const START_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10M12.5 3.5 6.5 8l6 4.5z"/></svg>';
+
+let host = null;            // { getProject, onProjectUpdated, compositions, open, rename, reveal, remove }
+let ws = null;              // çalışma alanı kökü (#studio-mount)
+let projectId = null;
+let busy = false;
+let tracks = [];            // klip önizlemeleri için diskteki izler
+let tab = "section";
+let frame = 0;
+let seen = null;            // en son bağlanılan düzenleyici tuvali: yeniden kurulunca sustur/solo yeniden uygulanır
+let drag = null;            // sürüklenen bölüm kimliği
+let notesTimer = 0;
+let resize = null;
+const picked = new Map();   // çalışma kimliği → { section, part }
+
+export function init(h) { host = h; }
+
+export function unmount() {
+    cancelAnimationFrame(frame);
+    clearTimeout(notesTimer);
+    resize?.disconnect();
+    ws = null;
+    projectId = null;
+    seen = null;
+    tracks = [];
+}
+
+const report = err => { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); };
+const option = (value, label, current) => `<option value="${value}"${String(value) === String(current) ? " selected" : ""}>${escapeHtml(label)}</option>`;
+const select = (name, options, label) => `
+    <label class="select-field"><span class="field-label">${escapeHtml(label)}</span><select name="${name}" data-focus="${name}">${options}</select></label>`;
+const styleOptions = current => STYLE_KEYS.map(k => option(k, t(`midi.gen.style.${k}`), current)).join("");
+const keyOptions = (key, mode) => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${KEY_NAMES.map((n, k) =>
+    option(`${k}:${m}`, `${n} ${t(`midi.gen.${m}`)}`, `${key}:${mode}`)).join("")}</optgroup>`).join("");
+const bpmOf = project => project.midi?.bpm || 120;
+const current = () => host.getProject(projectId);
+const sectionName = (sections, i) => {
+    const type = sections[i].type;
+    const n = sections.slice(0, i + 1).filter(s => s.type === type).length;
+    const many = sections.filter(s => s.type === type).length > 1;
+    return `${t(`studio.section.${type}`)}${many ? ` ${n}` : ""}`;
+};
+const iconBtn = (action, key, icon, extra = "") => {
+    const label = escapeHtml(t(key));
+    return `<button type="button" class="btn btn-ghost btn-icon" data-studio-action="${action}" title="${label}" aria-label="${label}"${extra}>${icon}</button>`;
+};
+/** Şarkı yapısını renkli şerit olarak gösterir (giriş ekranı). Genişlikler CSSOM ile verilir (CSP). */
+const strip = sections => `<span class="ws-strip" aria-hidden="true">${sections.map(s => `<i data-type="${s.type}" data-grow="${s.bars}"></i>`).join("")}</span>`;
+
+/* ---------------- Giriş ekranı ---------------- */
+
+const DEFAULT_BPM = { pop: 110, rock: 124, jazz: 120, lofi: 78, trap: 140, edm: 126, classical: 96, ambient: 72 };
+
+/* Kartların sırası kullanıcının sürüklediği gibi kalır; henüz sıralanmamış (yeni) çalışmalar başta durur. */
+const ORDER_KEY = "studio.order";
+function ordered(list) {
+    let order = [];
+    try { order = JSON.parse(localStorage.getItem(ORDER_KEY)) || []; } catch { /* bozuk kayıt */ }
+    return [...list].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+}
+
+/** Aynı adlı başka bir çalışma var mı (büyük/küçük harf ayrımı olmadan)? */
+export const nameTaken = (name, exceptId = null) => host.compositions()
+    .some(p => p.id !== exceptId && p.name.localeCompare(name, "tr", { sensitivity: "accent" }) === 0);
+
+/** Kullanılmayan ilk "Beste n". */
+function defaultName() {
+    let n = 1;
+    while (nameTaken(t("studio.defaultName", { n }))) n++;
+    return t("studio.defaultName", { n });
+}
+
+export function homeMarkup() {
+    const list = ordered(host.compositions());
+    const templates = Object.keys(song.TEMPLATES).map((k, i) => `
+        <label class="choice studio-template">
+            <input type="radio" name="studio-template" value="${k}"${i === 0 ? " checked" : ""}>
+            <span class="choice-title">${escapeHtml(t(`studio.template.${k}`))}</span>
+            <span class="choice-body">${escapeHtml(t(`studio.template.${k}.body`))}</span>
+            ${strip(song.TEMPLATES[k].map(type => ({ type, bars: song.SECTION_TYPES[type].bars })))}
+        </label>`).join("");
+    return `
+        <div class="main-inner studio-home" id="studio-home">
+            <header class="studio-hero">
+                <h1>${escapeHtml(t("studio.title"))}</h1>
+                <p>${escapeHtml(t("studio.intro"))}</p>
+            </header>
+            <form id="studio-new" class="panel studio-new" novalidate>
+                <h2 class="panel-title">${escapeHtml(t("studio.new"))}</h2>
+                <fieldset class="field studio-templates">
+                    <legend class="field-label">${escapeHtml(t("studio.template"))}</legend>
+                    ${templates}
+                </fieldset>
+                <div class="studio-fields">
+                    <label class="select-field studio-name"><span class="field-label">${escapeHtml(t("studio.name"))}</span>
+                        <input type="text" name="studio-name" maxlength="100" autocomplete="off" spellcheck="false" value="${escapeHtml(defaultName())}"></label>
+                    ${select("studio-new-style", styleOptions("pop"), t("midi.gen.style"))}
+                    ${select("studio-new-key", keyOptions(0, "major"), t("midi.gen.key"))}
+                    <label class="select-field"><span class="field-label">${escapeHtml(t("studio.tempo"))}</span>
+                        <input type="number" name="studio-new-bpm" min="40" max="240" value="${DEFAULT_BPM.pop}"></label>
+                </div>
+                <button class="btn btn-primary btn-large" type="submit">${ICONS.plus}<span>${escapeHtml(t("studio.create"))}</span></button>
+            </form>
+            ${list.length ? `
+            <section class="panel" aria-labelledby="studio-recent">
+                <h2 id="studio-recent" class="panel-title">${escapeHtml(t("studio.recent"))}</h2>
+                <p class="field-hint">${escapeHtml(t("studio.recentHint"))}</p>
+                <ul class="studio-list">${list.map(p => `
+                    <li><button type="button" class="studio-item" draggable="true" data-studio-open="${p.id}" aria-haspopup="menu">
+                        <span class="studio-item-name">${escapeHtml(p.name)}</span>
+                        ${strip(p.arrangement.sections)}
+                        <span class="studio-item-meta">${escapeHtml([
+                            t(`midi.gen.style.${p.arrangement.style}`), `${KEY_NAMES[p.arrangement.key]} ${t(`midi.gen.${p.arrangement.mode}`)}`,
+                            `${bpmOf(p)} BPM`, formatDate(p.updatedAt)
+                        ].join(" · "))}</span>
+                    </button></li>`).join("")}
+                </ul>
+            </section>` : ""}
+        </div>`;
+}
+
+/** Çalışma kartları: sağ tık menüsü, sürükleyerek (ya da Alt+↑↓) sıralama, F2 ve Delete. */
+function bindList(list) {
+    let row = null;   // sürüklenen satır
+    const card = e => e.target.closest?.(".studio-item");
+    const save = () => localStorage.setItem(ORDER_KEY, JSON.stringify([...list.querySelectorAll(".studio-item")].map(b => b.dataset.studioOpen)));
+    list.addEventListener("contextmenu", e => {
+        const btn = card(e);
+        if (!btn) return;
+        e.preventDefault();
+        const id = btn.dataset.studioOpen;
+        const r = btn.getBoundingClientRect();
+        openMenu({
+            x: e.clientX || r.left, y: e.clientY || r.bottom, restoreFocus: btn, title: btn.querySelector(".studio-item-name").textContent,
+            items: [
+                { label: t("project.reveal.short"), icon: ICONS.folder, run: () => host.reveal(id) },
+                { label: t("project.rename.short"), icon: ICONS.rename, shortcut: "F2", run: () => renameCard(btn) },
+                "-",
+                { label: t("studio.delete"), icon: ICONS.trash, shortcut: "Del", danger: true, run: () => host.remove(id) }
+            ]
+        });
+    });
+    list.addEventListener("keydown", e => {
+        const btn = card(e);
+        if (!btn) return;
+        const li = btn.parentElement;
+        if (e.key === "F2") renameCard(btn);
+        else if (e.key === "Delete") host.remove(btn.dataset.studioOpen);
+        else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            const other = e.key === "ArrowUp" ? li.previousElementSibling : li.nextElementSibling;
+            if (other) { other[e.key === "ArrowUp" ? "before" : "after"](li); btn.focus(); save(); }
+        } else return;
+        e.preventDefault();
+    });
+    list.addEventListener("dragstart", e => {
+        const btn = card(e);
+        if (!btn) return;
+        row = btn.parentElement;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", btn.dataset.studioOpen);
+        btn.classList.add("is-dragging");
+    });
+    list.addEventListener("dragover", e => {
+        if (!row) return;
+        e.preventDefault();
+        const li = e.target.closest("li");
+        if (!li || li === row) return;
+        const r = li.getBoundingClientRect();
+        const after = e.clientY > r.top + r.height / 2;
+        if ((after ? li.nextElementSibling : li.previousElementSibling) !== row) li[after ? "after" : "before"](row);
+    });
+    list.addEventListener("drop", e => { if (row) e.preventDefault(); });
+    list.addEventListener("dragend", () => {
+        if (!row) return;
+        row.firstElementChild.classList.remove("is-dragging");
+        row = null;
+        save();
+    });
+}
+
+/** Kartın yerinde ad düzenleme: Enter ya da odak kaybı kaydeder, Esc vazgeçer. */
+function renameCard(btn) {
+    const id = btn.dataset.studioOpen;
+    const old = btn.querySelector(".studio-item-name").textContent;
+    const input = document.createElement("input");
+    input.className = "studio-item-rename";
+    input.value = old;
+    input.maxLength = 200;
+    input.setAttribute("aria-label", t("project.rename"));
+    btn.hidden = true;
+    btn.after(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = async (commit, refocus) => {
+        if (done) return;
+        done = true;
+        const name = input.value.trim();
+        input.remove();
+        btn.hidden = false;
+        if (refocus) btn.focus();
+        if (commit && name && name !== old) await host.renameTo(id, old, name).catch(report);
+    };
+    input.addEventListener("keydown", e => {
+        e.stopPropagation();   // genel kısayollar ve liste tuşları devreye girmesin
+        if (e.key === "Enter") { e.preventDefault(); finish(true, true); }
+        else if (e.key === "Escape") { e.preventDefault(); finish(false, true); }
+    });
+    input.addEventListener("blur", () => finish(true, false));
+}
+
+export function bindHome(root) {
+    const cards = root.querySelector(".studio-list");
+    if (cards) bindList(cards);
+    for (const i of root.querySelectorAll("[data-grow]")) i.style.flexGrow = i.dataset.grow;
+    const form = root.querySelector("#studio-new");
+    form.addEventListener("input", e => { if (e.target.name === "studio-name") e.target.removeAttribute("aria-invalid"); });
+    form.addEventListener("change", e => {
+        if (e.target.name !== "studio-new-style") return;
+        const style = e.target.value;
+        form.elements["studio-new-bpm"].value = String(DEFAULT_BPM[style]);
+        form.elements["studio-new-key"].value = `${form.elements["studio-new-key"].value.split(":")[0]}:${STYLES[style].mode}`;
+    });
+    form.addEventListener("submit", e => {
+        e.preventDefault();
+        create(form).catch(report);
+    });
+}
+
+async function create(form) {
+    if (busy) return;
+    const name = form.elements["studio-name"].value.trim();
+    if (!name) { form.elements["studio-name"].focus(); return; }
+    if (nameTaken(name)) {
+        toast(t("studio.nameTaken", { name }), { error: true });
+        form.elements["studio-name"].setAttribute("aria-invalid", "true");
+        form.elements["studio-name"].select();
+        return;
+    }
+    const bpm = Number(form.elements["studio-new-bpm"].value);
+    if (!(bpm >= 40 && bpm <= 240)) { toast(t("midi.tempo.range"), { error: true }); return; }
+    const template = form.querySelector('input[name="studio-template"]:checked').value;
+    const [key, mode] = form.elements["studio-new-key"].value.split(":");
+    const arrangement = song.createArrangement({ template, style: form.elements["studio-new-style"].value, key: Number(key), mode });
+    busy = true;
+    try {
+        const trackNames = Object.fromEntries(song.PARTS.map(p => [p, t(`midi.gen.part.${p}`)]));
+        const out = await api.composer.create({ name, bpm, arrangement, trackNames, groupName: t(`midi.gen.style.${arrangement.style}`) });
+        if (out.error) throw new Error(out.message);
+        const project = out.project;
+        if (template !== "blank") {
+            const data = await api.midi.get(project.id);
+            const patch = {};
+            for (const part of song.PARTS) {
+                const track = data.tracks.find(x => x.key === project.arrangement.parts[part].track);
+                patch[track.key] = { notes: project.arrangement.sections.flatMap((_, i) => song.buildPart(project.arrangement, i, part, bpm)) };
+            }
+            await host.open(await api.midi.update(project.id, { tracks: patch }));
+        } else await host.open(project);
+    } finally { busy = false; }
+}
+
+/* ---------------- Sustur / solo / ses düzeyi ---------------- */
+
+const mixKey = () => `studio.mix.${projectId}`;
+function mixState() {
+    try {
+        const v = JSON.parse(localStorage.getItem(mixKey()));
+        if (Array.isArray(v?.mute) && Array.isArray(v?.solo)) return v;
+    } catch { /* bozuk kayıt */ }
+    return { mute: [], solo: [] };
+}
+const audible = (mix, key) => (mix.solo.length ? mix.solo.includes(key) : !mix.mute.includes(key));
+const volumeOf = key => { const v = Number(localStorage.getItem(`midi.vol.${projectId}.${key}`) ?? 100); return Number.isFinite(v) ? v : 100; };
+
+/** Düzenleyicinin kanal onay kutuları üzerinden uygulanır: çalma ve .mid dışa aktarma aynı durumu görür. */
+function applyMix() {
+    const editor = midi.editorRoot(projectId);
+    if (!editor) return;
+    const mix = mixState();
+    for (const part of song.PARTS) {
+        const key = current().arrangement.parts[part].track;
+        const box = editor.querySelector(`input[name="midi-track"][value="${key}"]`);
+        if (box && box.checked !== audible(mix, key)) box.click();
+    }
+}
+
+function toggleMix(kind, key) {
+    const mix = mixState();
+    mix[kind] = mix[kind].includes(key) ? mix[kind].filter(k => k !== key) : [...mix[kind], key];
+    localStorage.setItem(mixKey(), JSON.stringify(mix));
+    applyMix();
+    renderTimeline();
+}
+
+/* ---------------- Çalışma alanı ---------------- */
+
+export function mount(el, project) {
+    ws = el;
+    projectId = project.id;
+    const back = escapeHtml(t("studio.back"));
+    el.innerHTML = `
+        <header class="ws-bar">
+            <div class="ws-bar-group ws-id">
+                <button type="button" class="btn btn-ghost btn-icon" data-action="studio-home" title="${back}" aria-label="${back}">${BACK_ICON}</button>
+                <div class="ws-title"><h1 class="project-title" id="project-title" title="${escapeHtml(project.name)}">${escapeHtml(project.name)}</h1></div>
+                ${iconBtn("more", "studio.more", MORE_ICON, ' aria-haspopup="menu"')}
+            </div>
+            <div class="ws-bar-group ws-transport" role="group" aria-label="${escapeHtml(t("studio.transport"))}">
+                ${iconBtn("start", "studio.toStart", START_ICON)}
+                <button type="button" class="play-btn" data-studio-action="play" data-studio="play"></button>
+                ${iconBtn("loop", "midi.loop", ICONS.loop, ' aria-pressed="false"')}
+                ${iconBtn("metronome", "midi.metronome", ICONS.metronome, ' aria-pressed="false"')}
+            </div>
+            <div class="ws-bar-group ws-lcd">
+                <div class="ws-readout"><span class="ws-cap">${escapeHtml(t("studio.position"))}</span><output data-studio="bars">1.1.1</output></div>
+                <div class="ws-readout"><span class="ws-cap">${escapeHtml(t("studio.time"))}</span><output data-studio="time">${formatClock(0)}</output></div>
+                <label class="ws-readout"><span class="ws-cap">BPM</span><input type="number" name="studio-bpm" min="40" max="240" step="0.01" value="${bpmOf(project)}"></label>
+                <label class="ws-readout"><span class="ws-cap">${escapeHtml(t("midi.gen.key"))}</span><select name="studio-key">${keyOptions(project.arrangement.key, project.arrangement.mode)}</select></label>
+            </div>
+            <div class="ws-bar-group ws-end">
+                <button type="button" class="btn btn-ghost btn-icon" data-action="undo">${ICONS.undo}</button>
+                <button type="button" class="btn btn-ghost btn-icon" data-action="redo">${ICONS.redo}</button>
+                <button type="button" class="btn btn-primary" data-studio-action="export" data-studio="export" aria-haspopup="menu">${ICONS.download}<span>${escapeHtml(t("studio.export"))}</span></button>
+            </div>
+        </header>
+        <div class="ws-body">
+            <section class="ws-arrange" aria-label="${escapeHtml(t("studio.arrangement"))}">
+                <div class="ws-arrange-head">
+                    <h2>${escapeHtml(t("studio.arrangement"))}</h2>
+                    <span class="ws-summary" data-studio="summary"></span>
+                    <span class="ws-spacer"></span>
+                    <select name="studio-add-type" aria-label="${escapeHtml(t("studio.sectionType"))}">${Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), "chorus")).join("")}</select>
+                    <button type="button" class="btn btn-small" data-studio-action="add">${ICONS.plus}<span>${escapeHtml(t("studio.add"))}</span></button>
+                </div>
+                <div class="ws-scroll" data-studio="timeline"></div>
+                <p class="ws-keys">${escapeHtml(t("studio.keys"))}</p>
+            </section>
+            <aside class="ws-inspector" data-studio="inspector" aria-label="${escapeHtml(t("studio.inspector"))}"></aside>
+        </div>`;
+    el.addEventListener("keydown", onKey);
+    el.addEventListener("input", onInput);
+    el.addEventListener("contextmenu", onContext);
+    el.addEventListener("dragstart", onDrag);
+    el.addEventListener("dragover", onDrag);
+    el.addEventListener("drop", onDrag);
+    el.addEventListener("dragend", () => { drag = null; });
+    resize = new ResizeObserver(() => drawClips());
+    resize.observe(el.querySelector('[data-studio="timeline"]'));
+    render(project);
+    loadNotes();
+    frame = requestAnimationFrame(tick);
+}
+
+/** Proje değişince (nota düzenleme, tempo, ad): özet, gösterge ve klipler yenilenir. */
+export function refresh(project) {
+    if (project.id !== projectId || !ws) return;
+    renderSummary(project);
+    const bpm = ws.querySelector('[name="studio-bpm"]');
+    if (document.activeElement !== bpm) bpm.value = String(bpmOf(project));
+    clearTimeout(notesTimer);
+    notesTimer = setTimeout(loadNotes, 60);
+}
+
+async function loadNotes() {
+    const id = projectId;
+    try {
+        const data = await api.midi.get(id);
+        if (id !== projectId) return;
+        tracks = data.tracks;
+        drawClips();
+    } catch (err) { console.error(err); }
+}
+
+/** Taşıma göstergelerini düzenleyiciden okur; yalnız değişeni yazar. */
+function tick() {
+    if (!ws) return;
+    frame = requestAnimationFrame(tick);
+    const editor = midi.editorRoot(projectId);
+    const roll = editor?.querySelector("canvas.roll");
+    if (!roll) return;
+    if (roll !== seen) { seen = roll; applyMix(); }
+    const set = (name, value) => {
+        const el = ws.querySelector(`[data-studio="${name}"]`);
+        if (el.textContent !== value) el.textContent = value;
+    };
+    set("bars", editor.querySelector('[data-midi="bars"]')?.textContent ?? "");
+    set("time", editor.querySelector('[data-midi="now"]')?.textContent ?? "");
+    const play = ws.querySelector('[data-studio="play"]');
+    const playing = midi.isPlaying();
+    if (play.dataset.playing !== String(playing)) {
+        play.dataset.playing = String(playing);
+        play.innerHTML = playing ? ICONS.pause : ICONS.play;
+        const label = t(playing ? "midi.preview.pause" : "midi.preview.play");
+        play.title = label;
+        play.setAttribute("aria-label", label);
+    }
+    for (const name of ["loop", "metronome"]) {
+        const value = editor.querySelector(`[data-midi-action="${name}"]`)?.getAttribute("aria-pressed") ?? "false";
+        ws.querySelector(`[data-studio-action="${name}"]`).setAttribute("aria-pressed", value);
+    }
+    movePlayhead(Number(editor.querySelector('input[name="midi-seek"]')?.value) || 0);
+}
+
+function movePlayhead(sec) {
+    const head = ws.querySelector(".ws-playhead");
+    const project = current();
+    if (!head || !project) return;
+    const { sections } = project.arrangement;
+    const bpm = bpmOf(project);
+    let i = 0, range = song.sectionRange(sections, 0, bpm);
+    while (i < sections.length - 1 && sec >= range.end) range = song.sectionRange(sections, ++i, bpm);
+    const cell = ws.querySelectorAll(".ws-ruler")[i];
+    if (!cell) return;
+    const f = Math.min(1, Math.max(0, (sec - range.start) / (range.end - range.start)));
+    head.style.transform = `translateX(${cell.offsetLeft + f * cell.offsetWidth}px)`;
+}
+
+/** Düzenleyicinin bir denetimine değer yazar (üst çubuk aynı işi onun üzerinden yapar). */
+function drive(name, value) {
+    const input = midi.editorRoot(projectId)?.querySelector(`input[name="${name}"]`);
+    if (!input) return;
+    input.value = String(value);
+    input.dispatchEvent(new input.ownerDocument.defaultView.Event("change", { bubbles: true }));
+}
+const press = action => midi.editorRoot(projectId)?.querySelector(`[data-midi-action="${action}"]`)?.click();
+
+/* ---------------- Çizim ---------------- */
+
+function selection(arr = current().arrangement) {
+    const p = picked.get(projectId) || {};
+    const index = Math.max(0, arr.sections.findIndex(s => s.id === p.section));
+    return { index, section: arr.sections[index], part: p.part || null };
+}
+const pick = (section, part = null) => picked.set(projectId, { section, part });
+
+function renderSummary(project) {
+    const { sections } = project.arrangement;
+    const bars = song.totalBars(sections);
+    ws.querySelector('[data-studio="summary"]').textContent =
+        t("studio.summary", { sections: sections.length, bars, time: formatDuration(bars * song.barSeconds(bpmOf(project))) });
+}
+
+function render(project = current()) {
+    if (!ws || !project || project.id !== projectId) return;
+    const focus = ws.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+    renderSummary(project);
+    ws.querySelector('[name="studio-key"]').value = `${project.arrangement.key}:${project.arrangement.mode}`;
+    ws.querySelector('[data-studio-action="add"]').disabled = project.arrangement.sections.length >= MAX_SECTIONS;
+    renderTimeline();
+    renderInspector();
+    if (focus) ws.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
+}
+
+function renderTimeline() {
+    const arr = current().arrangement;
+    const box = ws.querySelector('[data-studio="timeline"]');
+    const { index, part: activePart } = selection(arr);
+    const mix = mixState();
+    const scroll = box.scrollLeft;
+    const focus = box.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+    let bar = 1;
+    const heads = arr.sections.map((s, i) => {
+        const first = bar;
+        bar += s.bars;
+        return `<button type="button" class="ws-section" draggable="true" data-type="${s.type}" data-studio-section="${s.id}" data-focus="head-${s.id}" aria-pressed="${i === index}">
+            <span class="ws-section-name">${escapeHtml(sectionName(arr.sections, i))}</span>
+            <span class="ws-section-meta"><span>${first}–${bar - 1}</span><span aria-label="${escapeHtml(t("studio.energy"))}">${"▮".repeat(s.energy)}${"▯".repeat(3 - s.energy)}</span></span>
+        </button>`;
+    }).join("");
+    bar = 1;
+    const rulers = arr.sections.map(s => {
+        const first = bar;
+        bar += s.bars;
+        return `<div class="ws-ruler" data-studio-ruler="${s.id}" data-bars="${s.bars}"><span>${first}</span></div>`;
+    }).join("");
+    const rows = song.PARTS.map(part => {
+        const name = t(`midi.gen.part.${part}`);
+        const { instrument, track } = arr.parts[part];
+        const options = part === "drums" ? DRUM_KIT_KEYS.map(k => option(k, t(`midi.kit.${k}`), instrument)).join("")
+            : INSTRUMENT_KEYS.filter(k => k !== "auto" && (part === "bass" || k !== "bass")).map(k => option(k, t(`midi.instrument.${k}`), instrument)).join("");
+        const toggle = (kind, letter, key) => `<button type="button" class="ws-toggle is-${kind}" data-studio-mix="${kind}" data-track="${track}" data-focus="${kind}-${part}"
+            aria-pressed="${mix[kind].includes(track)}" title="${escapeHtml(t(key, { stem: name }))}" aria-label="${escapeHtml(t(key, { stem: name }))}">${letter}</button>`;
+        return `
+            <div class="ws-track${audible(mix, track) ? "" : " is-silent"}" data-stem="${track}" data-part="${part}">
+                <span class="ws-track-name">${escapeHtml(name)}</span>
+                ${toggle("mute", "M", "mixer.muteStem")}${toggle("solo", "S", "mixer.soloStem")}
+                <select name="studio-inst" data-part="${part}" data-focus="inst-${part}" aria-label="${escapeHtml(t("midi.instrument.for", { track: name }))}">${options}</select>
+                <input type="range" name="studio-volume" min="0" max="150" step="1" value="${volumeOf(track)}" data-track="${track}" data-focus="vol-${part}"
+                    aria-label="${escapeHtml(t("mixer.level", { stem: name }))}" title="${escapeHtml(t("studio.volumeHint"))}">
+            </div>
+            ${arr.sections.map((s, i) => {
+                const on = s.parts[part];
+                const label = t(on ? "studio.clip" : "studio.clipEmpty", { part: name, section: sectionName(arr.sections, i) });
+                return `<button type="button" class="ws-clip${on ? "" : " is-empty"}${audible(mix, track) ? "" : " is-silent"}" data-part="${part}" data-studio-clip="${s.id}"
+                    data-focus="clip-${part}-${s.id}" aria-pressed="${on && i === index && activePart === part}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
+                    ${on ? "<canvas></canvas>" : ICONS.plus}</button>`;
+            }).join("")}`;
+    }).join("");
+    const chords = arr.sections.map((s, i) => `
+        <button type="button" class="ws-chords${i === index ? " is-current" : ""}" data-studio-section="${s.id}" tabindex="-1" title="${escapeHtml(s.chords)}">${escapeHtml(s.chords)}</button>`).join("");
+    box.innerHTML = `
+        <div class="ws-grid">
+            <span class="ws-label">${escapeHtml(t("studio.sections"))}</span>${heads}
+            <span class="ws-label">${escapeHtml(t("studio.ruler"))}</span>${rulers}
+            ${rows}
+            <span class="ws-label">${escapeHtml(t("studio.chords"))}</span>${chords}
+            <i class="ws-playhead" aria-hidden="true"></i>
+        </div>`;
+    // CSP satır içi style özniteliğine izin vermez; ölçüler CSSOM ile verilir.
+    box.querySelector(".ws-grid").style.gridTemplateColumns = `var(--ws-head) ${arr.sections.map(s => `minmax(${Math.max(72, s.bars * 11)}px, ${s.bars}fr)`).join(" ")}`;
+    for (const r of box.querySelectorAll(".ws-ruler")) r.style.setProperty("--bars", r.dataset.bars);
+    box.scrollLeft = scroll;
+    if (focus) box.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
+    drawClips();
+}
+
+/** Kliplere notaların küçük görünümünü çizer (DAW'lardaki klip önizlemesi). */
+function drawClips() {
+    const project = ws && current();
+    if (!project || !tracks.length) return;
+    const { sections, parts } = project.arrangement;
+    const bpm = bpmOf(project);
+    const dpr = window.devicePixelRatio || 1;
+    for (const part of song.PARTS) {
+        const notes = tracks.find(x => x.key === parts[part].track)?.notes || [];
+        let lo = 127, hi = 0;
+        for (const n of notes) { lo = Math.min(lo, n[0]); hi = Math.max(hi, n[0]); }
+        const span = Math.max(8, hi - lo + 1);
+        for (const clip of ws.querySelectorAll(`.ws-clip[data-part="${part}"]`)) {
+            const canvas = clip.querySelector("canvas");
+            const i = sections.findIndex(s => s.id === clip.dataset.studioClip);
+            if (!canvas || i < 0) continue;
+            const w = canvas.clientWidth, h = canvas.clientHeight;
+            canvas.width = Math.round(w * dpr);
+            canvas.height = Math.round(h * dpr);
+            const g = canvas.getContext("2d");
+            g.scale(dpr, dpr);
+            g.fillStyle = getComputedStyle(clip).getPropertyValue("--c").trim() || getComputedStyle(clip).color;
+            const { start, end } = song.sectionRange(sections, i, bpm);
+            for (const n of notes) {
+                if (n[1] < start - 0.001 || n[1] >= end - 0.001) continue;
+                const x = (n[1] - start) / (end - start) * w;
+                const y = h - 2 - (n[0] - lo + 0.5) / span * (h - 4);
+                g.fillRect(x, y - 1, Math.max(1.5, (n[2] - n[1]) / (end - start) * w - 0.5), 2);
+            }
+        }
+    }
+}
+
+/** Ölçü başına akor yazıları (şema kısaysa döngüyle doldurulur). */
+function chordBars(section) {
+    const chart = song.splitChart(section.chords);
+    return Array.from({ length: section.bars }, (_, i) => (chart.length ? chart[i % chart.length] : ""));
+}
+/** Tek ölçülük çok akorlu yazı "|" olmadan ölçülere bölünürdü; "%" ölçüsüyle korunur. */
+const chartText = bars => (bars.length === 1 && /\s/.test(bars[0]) ? `${bars[0]} | %` : song.joinChart(bars));
+
+function renderInspector() {
+    const arr = current().arrangement;
+    const { index, section: sec, part } = selection(arr);
+    const box = ws.querySelector('[data-studio="inspector"]');
+    const scroll = box.scrollTop;
+    const act = (action, label, { icon = "", disabled = false, cls = "" } = {}) =>
+        `<button type="button" class="btn btn-small ${cls}" data-studio-action="${action}" data-focus="act-${action}"${disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(t(label))}</span></button>`;
+    const tabs = ["section", "song"].map(k => `<button type="button" role="tab" class="ws-tab" data-studio-tab="${k}" data-focus="tab-${k}" aria-selected="${tab === k}">${escapeHtml(t(`studio.tab.${k}`))}</button>`).join("");
+
+    const sectionPane = () => `
+        <h3 class="ws-sec-title" data-type="${sec.type}">${escapeHtml(sectionName(arr.sections, index))}</h3>
+        <div class="ws-fields">
+            ${select("studio-type", Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), sec.type)).join(""), t("studio.sectionType"))}
+            ${select("studio-bars", song.SECTION_BARS.map(n => option(n, t("midi.gen.barsN", { n }), sec.bars)).join(""), t("midi.gen.bars"))}
+        </div>
+        <div class="ws-field">
+            <span class="field-label">${escapeHtml(t("studio.energy"))}</span>
+            <div class="ws-seg" role="group" aria-label="${escapeHtml(t("studio.energy"))}">${[1, 2, 3].map(n =>
+                `<button type="button" data-studio-energy="${n}" data-focus="energy-${n}" aria-pressed="${sec.energy === n}">${escapeHtml(t(`studio.energy.${n}`))}</button>`).join("")}</div>
+        </div>
+        <div class="ws-field">
+            <div class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.chords"))}</span>${act("chords-auto", "studio.chords.auto", { cls: "btn-ghost" })}</div>
+            <div class="ws-chord-grid">${chordBars(sec).map((c, i) => `
+                <input type="text" name="studio-bar" data-bar="${i}" data-focus="bar-${i}" value="${escapeHtml(c)}" maxlength="32" spellcheck="false" autocomplete="off"
+                    aria-label="${escapeHtml(t("midi.gen.chart.bar", { n: i + 1 }))}" aria-invalid="${!song.chartValid(`${c} |`)}">`).join("")}</div>
+        </div>
+        ${part && sec.parts[part] ? `
+        <div class="ws-field ws-clip-box">
+            <span class="field-label">${escapeHtml(t("studio.clipTitle", { part: t(`midi.gen.part.${part}`) }))}</span>
+            <div class="ws-buttons">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost" })}</div>
+        </div>` : ""}
+        <div class="ws-buttons">
+            ${act("listen", "studio.listen", { icon: ICONS.play })}
+            ${act("regenerate", "studio.regenerate", { icon: ICONS.redo })}
+            ${act("variation", "studio.variation")}
+        </div>
+        <div class="ws-buttons">
+            ${act("left", "studio.moveLeft", { disabled: index === 0, cls: "btn-ghost" })}
+            ${act("right", "studio.moveRight", { disabled: index === arr.sections.length - 1, cls: "btn-ghost" })}
+            ${act("duplicate", "midi.duplicate", { icon: ICONS.copy, disabled: arr.sections.length >= MAX_SECTIONS, cls: "btn-ghost" })}
+            ${act("remove", "studio.remove", { icon: ICONS.trash, disabled: arr.sections.length < 2, cls: "btn-ghost is-danger" })}
+        </div>
+        <p class="field-hint">${escapeHtml(t("studio.regenerateHint"))}</p>`;
+    const songPane = () => `
+        ${select("studio-style", styleOptions(arr.style), t("midi.gen.style"))}
+        ${select("studio-texture", ["mono", "poly"].map(k => option(k, t(`midi.gen.texture.${k}`), arr.texture)).join(""), t("midi.gen.texture"))}
+        <label class="check"><input type="checkbox" name="studio-expression" data-focus="expression"${arr.expression ? " checked" : ""}><span>${escapeHtml(t("midi.gen.expr"))}</span></label>
+        <div class="ws-buttons">${act("generate-all", "studio.generateAll", { icon: ICONS.redo })}</div>
+        <p class="field-hint">${escapeHtml(t("studio.songHint"))}</p>`;
+
+    box.innerHTML = `<div class="ws-tabs" role="tablist">${tabs}</div><div class="ws-pane" role="tabpanel">${tab === "song" ? songPane() : sectionPane()}</div>`;
+    box.scrollTop = scroll;
+}
+
+/* ---------------- Değişiklikler ---------------- */
+
+/** Düzenleyiciyi yeniden kurarken sayfa yukarı sıçramasın diye yerini tutar. */
+function redrawEditor(id) {
+    const point = $("#midi-mount");
+    if (point) {
+        point.style.minHeight = `${point.offsetHeight}px`;
+        setTimeout(() => { point.style.minHeight = ""; }, 600);
+    }
+    midi.redraw(id);
+}
+
+async function saveArrangement(id, arrangement) {
+    const out = await api.composer.save(id, arrangement);
+    if (out.error) throw new Error(out.message);
+    host.onProjectUpdated(out.project);
+    return out.project.arrangement;
+}
+
+/** Parçanın izi silinmişse boş olarak yeniden açar. */
+async function ensureTracks(id, arr, data) {
+    let added = false;
+    for (const part of song.PARTS) {
+        if (data.tracks.some(x => x.key === arr.parts[part].track)) continue;
+        const out = await api.midi.addTrack(id, {
+            name: t(`midi.gen.part.${part}`), instrument: arr.parts[part].instrument, drum: part === "drums", notes: [], empty: true
+        });
+        if (out.error) throw new Error(out.message);
+        arr.parts[part].track = out.key;
+        host.onProjectUpdated(out.project);
+        added = true;
+    }
+    return added ? api.midi.get(id) : data;
+}
+
+/**
+ * Tek geri alınabilir adım: düzenlemeyi ve (varsa) notaları birlikte değiştirir.
+ * mutate(arr): düzenlemeyi değiştirir. notes(data, arr, before): { izAnahtarı: yeni notalar } döndürür.
+ */
+async function change(mutate, notes) {
+    if (busy || !projectId) return;
+    busy = true;
+    const id = projectId;
+    try {
+        const prev = host.getProject(id).arrangement;
+        const next = structuredClone(prev);
+        mutate(next);
+        const before = new Map(), after = new Map();
+        if (notes) {
+            const data = await ensureTracks(id, next, await midi.readNotes(id));
+            for (const [key, list] of Object.entries(notes(data, next, prev))) {
+                const old = data.tracks.find(x => x.key === key).notes;
+                if (JSON.stringify(old) === JSON.stringify(list)) continue;
+                before.set(key, old.map(n => n.slice()));
+                after.set(key, list);
+            }
+        }
+        const saved = await saveArrangement(id, next);
+        if (after.size) await midi.writeNotes(id, after);
+        const restore = async (arr, map) => {
+            await saveArrangement(id, arr);
+            if (map.size) await midi.writeNotes(id, map);
+            render();
+            redrawEditor(id);
+        };
+        history.record({ projectId: id, label: t("studio.history"), undo: () => restore(prev, before), redo: () => restore(saved, after) });
+        render();
+        if (after.size || next.sections.length !== prev.sections.length || song.totalBars(next.sections) !== song.totalBars(prev.sections)) redrawEditor(id);
+    } finally { busy = false; }
+}
+
+/** Seçili bölümlerin seçili parçalarını yeniden üretir. */
+const generateInto = (indexes, parts) => (data, arr) => Object.fromEntries(parts.map(part => {
+    const key = arr.parts[part].track;
+    let list = data.tracks.find(x => x.key === key).notes;
+    for (const i of indexes) list = song.replaceRange(list, song.sectionRange(arr.sections, i, data.bpm), song.buildPart(arr, i, part, data.bpm));
+    return [key, list];
+}));
+
+/** Bölümler yer ya da boy değiştirince bütün izlerin notaları onlarla gider. */
+const carryNotes = (data, arr, prev) => Object.fromEntries(data.tracks.map(tr =>
+    [tr.key, song.rearrange(tr.notes, prev.sections, arr.sections, data.bpm)]));
+
+const dropFrom = arr => { for (const s of arr.sections) delete s.from; };
+
+/** Bölüm listesini değiştirir; `fill` verilen yeni bölüm, çalışmada nota varsa hemen üretilir. */
+function restructure(mutate, fill) {
+    return change(mutate, (data, arr, prev) => {
+        const map = carryNotes(data, arr, prev);
+        dropFrom(arr);
+        const index = fill ? arr.sections.findIndex(s => s.id === fill) : -1;
+        if (index >= 0 && data.tracks.some(tr => tr.notes.length)) {
+            const merged = { ...data, tracks: data.tracks.map(tr => ({ ...tr, notes: map[tr.key] })) };
+            Object.assign(map, generateInto([index], song.PARTS)(merged, arr));
+        }
+        return map;
+    });
+}
+
+const moveSection = (from, to) => restructure(a => { const [s] = a.sections.splice(from, 1); a.sections.splice(to, 0, s); });
+
+/** Bir parçayı bir bölümde açar (üretir) ya da kapatır (notalarını kaldırır). */
+function setClip(index, part, on) {
+    pick(current().arrangement.sections[index].id, on ? part : null);
+    return change(a => { a.sections[index].parts[part] = on; }, generateInto([index], [part]));
+}
+
+function runAction(action, anchor) {
+    const project = current();
+    const arr = project.arrangement;
+    const { index: i, part } = selection(arr);
+    const id = arr.sections[i].id;
+    const at = a => a.sections.findIndex(s => s.id === id);
+    switch (action) {
+        case "play": return midi.togglePreview();
+        case "start": return drive("midi-seek", 0);
+        case "loop": case "metronome": return press(action);
+        case "more": return openMore(anchor);
+        case "export": return openExportMenu(anchor);
+        case "generate-all":
+            return change(() => {}, generateInto(arr.sections.map((_, n) => n), song.PARTS)).then(() => toast(t("studio.generated"), { kind: "info" }));
+        case "regenerate": return change(() => {}, generateInto([i], song.PARTS));
+        case "variation": return change(a => { a.sections[at(a)].seed = Math.floor(Math.random() * 2 ** 31); }, generateInto([i], song.PARTS));
+        case "clip-regenerate": return change(() => {}, generateInto([i], [part]));
+        case "clip-remove": return setClip(i, part, false);
+        case "listen": {
+            const { start, end } = song.sectionRange(arr.sections, i, bpmOf(project));
+            return midi.playRange(projectId, start, end);
+        }
+        case "chords-auto":
+            return change(a => { const s = a.sections[at(a)]; s.chords = song.autoChords(a, s.bars, Math.floor(Math.random() * 2 ** 31)); }, generateInto([i], ["bass", "chords", "melody"]));
+        case "left": return i > 0 ? moveSection(i, i - 1) : null;
+        case "right": return i < arr.sections.length - 1 ? moveSection(i, i + 1) : null;
+        case "duplicate": {
+            if (arr.sections.length >= MAX_SECTIONS) return null;
+            const copy = song.newSectionId();
+            pick(copy);
+            return restructure(a => a.sections.splice(i + 1, 0, { ...structuredClone(a.sections[i]), id: copy, from: id }));
+        }
+        case "remove":
+            if (arr.sections.length < 2) return null;
+            pick(arr.sections[i + 1]?.id ?? arr.sections[i - 1]?.id);
+            return restructure(a => a.sections.splice(i, 1));
+        case "add": {
+            if (arr.sections.length >= MAX_SECTIONS) return null;
+            const section = song.makeSection(arr, ws.querySelector('[name="studio-add-type"]').value);
+            pick(section.id);
+            return restructure(a => a.sections.splice(i + 1, 0, section), section.id);
+        }
+        default: return null;
+    }
+}
+const run = (action, anchor) => Promise.resolve(runAction(action, anchor)).catch(report);
+
+function openMore(btn) {
+    const r = btn.getBoundingClientRect();
+    openMenu({
+        x: r.left, y: r.bottom + 4, restoreFocus: btn,
+        items: [
+            { label: t("project.rename.short"), icon: ICONS.rename, shortcut: "F2", run: () => host.rename() },
+            { label: t("project.reveal.short"), icon: ICONS.folder, run: () => host.reveal() },
+            "-",
+            { label: t("studio.delete"), icon: ICONS.trash, danger: true, run: () => host.remove() }
+        ]
+    });
+}
+
+function openExportMenu(btn) {
+    const r = btn.getBoundingClientRect();
+    openMenu({
+        x: r.right - 240, y: r.bottom + 4, restoreFocus: btn, title: t("studio.export"),
+        items: [
+            { label: t("studio.export.midi"), icon: ICONS.midi, run: () => press("export") },
+            "-",
+            ...AUDIO_FORMATS.map(format => ({ label: t("studio.export.audio", { format: t(`format.${format}`) }), run: () => bounce(format) }))
+        ]
+    });
+}
+
+/** Karışımı (sustur/solo ve ses düzeyleriyle) ses dosyasına yazar. */
+async function bounce(format) {
+    const project = current();
+    const btn = ws.querySelector('[data-studio="export"]');
+    const label = btn.querySelector("span");
+    btn.disabled = true;
+    try {
+        const data = await midi.readNotes(project.id);
+        const mix = mixState();
+        const list = data.tracks.filter(tr => tr.notes.length && audible(mix, tr.key)).map(tr => ({
+            key: tr.key, notes: tr.notes, instrument: tr.instrument || "auto", drum: tr.drum === true, volume: volumeOf(tr.key) / 100
+        }));
+        if (!list.length) { toast(t("studio.export.empty"), { error: true }); return; }
+        const seconds = song.totalBars(project.arrangement.sections) * song.barSeconds(data.bpm);
+        await exportAudio({ project, tracks: list, seconds, format, onStage: stage => { label.textContent = t(`studio.export.${stage}`); } });
+    } catch (err) {
+        console.error(err);
+        toast(t("studio.export.failed"), { error: true });
+    } finally {
+        btn.disabled = false;
+        label.textContent = t("studio.export");
+    }
+}
+
+/* ---------------- Olaylar ---------------- */
+
+export function handleClick(e) {
+    const open = e.target.closest("[data-studio-open]");
+    if (open) { host.open(open.dataset.studioOpen); return true; }
+    if (!ws?.contains(e.target)) return false;
+    const action = e.target.closest("[data-studio-action]");
+    const mixBtn = e.target.closest("[data-studio-mix]");
+    const clip = e.target.closest("[data-studio-clip]");
+    const head = e.target.closest("[data-studio-section]");
+    const ruler = e.target.closest("[data-studio-ruler]");
+    const tabBtn = e.target.closest("[data-studio-tab]");
+    const energy = e.target.closest("[data-studio-energy]");
+    if (action) run(action.dataset.studioAction, action);
+    else if (mixBtn) toggleMix(mixBtn.dataset.studioMix, mixBtn.dataset.track);
+    else if (tabBtn) { tab = tabBtn.dataset.studioTab; render(); }
+    else if (energy) {
+        const { index } = selection();
+        change(a => { a.sections[index].energy = Number(energy.dataset.studioEnergy); }, generateInto([index], song.PARTS)).catch(report);
+    } else if (clip) {
+        const id = clip.dataset.studioClip, part = clip.dataset.part;
+        const index = current().arrangement.sections.findIndex(s => s.id === id);
+        tab = "section";
+        if (clip.classList.contains("is-empty")) setClip(index, part, true).catch(report);
+        else { pick(id, part); render(); }
+    } else if (head) {
+        pick(head.dataset.studioSection);
+        tab = "section";
+        render();
+    } else if (ruler) {
+        const { sections } = current().arrangement;
+        const i = sections.findIndex(s => s.id === ruler.dataset.studioRuler);
+        const { start, end } = song.sectionRange(sections, i, bpmOf(current()));
+        const r = ruler.getBoundingClientRect();
+        drive("midi-seek", (start + (end - start) * (e.clientX - r.left) / r.width).toFixed(2));
+    } else return false;
+    return true;
+}
+
+function onContext(e) {
+    const clip = e.target.closest("[data-studio-clip]");
+    const head = e.target.closest("[data-studio-section]");
+    if (!clip && !head) return;
+    e.preventDefault();
+    const id = clip ? clip.dataset.studioClip : head.dataset.studioSection;
+    const part = clip && !clip.classList.contains("is-empty") ? clip.dataset.part : null;
+    pick(id, part);
+    render();
+    const anchor = ws.querySelector(part ? `[data-focus="clip-${part}-${id}"]` : `[data-focus="head-${id}"]`);
+    const { sections } = current().arrangement;
+    const index = sections.findIndex(s => s.id === id);
+    const r = anchor.getBoundingClientRect();
+    const item = (action, label, extra = {}) => ({ label: t(label), run: () => run(action), ...extra });
+    openMenu({
+        x: e.clientX || r.left, y: e.clientY || r.bottom, restoreFocus: anchor,
+        title: part ? `${t(`midi.gen.part.${part}`)} · ${sectionName(sections, index)}` : sectionName(sections, index),
+        items: [
+            ...(part ? [item("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo }), item("clip-remove", "studio.clipRemove", { icon: ICONS.trash, shortcut: "Del" }), "-"] : []),
+            item("listen", "studio.listen", { icon: ICONS.play, shortcut: "Enter" }),
+            item("regenerate", "studio.regenerate"),
+            item("variation", "studio.variation"),
+            "-",
+            item("duplicate", "midi.duplicate", { icon: ICONS.copy, shortcut: "Ctrl+D" }),
+            item("left", "studio.moveLeft", { shortcut: "Alt+←", disabled: index === 0 }),
+            item("right", "studio.moveRight", { shortcut: "Alt+→", disabled: index === sections.length - 1 }),
+            item("remove", "studio.remove", { icon: ICONS.trash, danger: true, disabled: sections.length < 2 })
+        ]
+    });
+}
+
+/** Zaman çizelgesi klavyesi: ← → bölüm seç, Alt ile taşı, Delete sil, Ctrl+D çoğalt, Enter dinle, Boşluk çal. */
+function onKey(e) {
+    if (e.defaultPrevented || !e.target.closest(".ws-scroll") || e.target.closest("select, input")) return;
+    const arr = current().arrangement;
+    const { index, part } = selection(arr);
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (e.code === "Space") run("play");
+    else if (step && e.altKey) run(step < 0 ? "left" : "right");
+    else if (step) {
+        const next = arr.sections[index + step];
+        if (next) {
+            pick(next.id, part);
+            render();
+            ws.querySelector(part && next.parts[part] ? `[data-focus="clip-${part}-${next.id}"]` : `[data-focus="head-${next.id}"]`)?.focus();
+        }
+    } else if (e.key === "Delete" || e.key === "Backspace") run(part ? "clip-remove" : "remove");
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") run("duplicate");
+    else if (e.key === "Enter" && e.target.closest("[data-studio-section], [data-studio-clip]:not(.is-empty)")) run("listen");
+    else return;
+    e.preventDefault();   // genel kısayollar (ör. Delete = projeyi sil) devreye girmesin
+}
+
+/** Bölüm başlığını sürükleyip bırakarak sıralama. */
+function onDrag(e) {
+    const head = e.target.closest?.(".ws-section");
+    if (e.type === "dragstart") {
+        drag = head?.dataset.studioSection ?? null;
+        if (drag) e.dataTransfer.setData("text/plain", drag);
+        return;
+    }
+    if (!drag || !head) return;
+    e.preventDefault();
+    e.stopPropagation();   // pencereye dosya bırakma katmanı açılmasın
+    if (e.type !== "drop") return;
+    const { sections } = current().arrangement;
+    const from = sections.findIndex(s => s.id === drag), to = sections.findIndex(s => s.id === head.dataset.studioSection);
+    drag = null;
+    if (from >= 0 && to >= 0 && from !== to) {
+        pick(sections[from].id);
+        moveSection(from, to)?.catch(report);
+    }
+}
+
+function onInput(e) {
+    if (e.target.name === "studio-volume") midi.setTrackLevel(projectId, e.target.dataset.track, Number(e.target.value));
+}
+
+/** Tarz ya da ton değişince: aynı modda akorlar yeni tona taşınır, aksi hâlde tarza göre yeniden yazılır. */
+function setTone(arr, style, key, mode) {
+    const refill = style !== arr.style || mode !== arr.mode;
+    const shift = key - arr.key;
+    if (style !== arr.style) {
+        const fresh = song.createArrangement({ template: "blank", style, key, mode });
+        for (const part of song.PARTS) arr.parts[part].instrument = fresh.parts[part].instrument;
+    }
+    Object.assign(arr, { style, key, mode });
+    const cache = new Map();   // aynı akorları paylaşan bölümler yine aynı kalsın
+    for (const s of arr.sections) {
+        if (!refill) { s.chords = song.transposeChart(s.chords, shift); continue; }
+        const id = `${s.seed}:${s.bars}`;
+        if (!cache.has(id)) cache.set(id, song.autoChords(arr, s.bars, s.seed));
+        s.chords = cache.get(id);
+    }
+}
+
+export async function handleChange(e) {
+    if (!ws?.contains(e.target)) return false;
+    const { name, value } = e.target;
+    const arr = current().arrangement;
+    const { index } = selection(arr);
+    if (name === "studio-style" || name === "studio-key") {
+        const style = name === "studio-style" ? value : arr.style;
+        const [key, mode] = name === "studio-key" ? value.split(":") : [arr.key, STYLES[style].mode];
+        const all = arr.sections.map((_, i) => i);
+        // Ton ve tarz bütün şarkıyı değiştirir: nota varsa hepsi yeni akorlarla yeniden üretilir (geri alınabilir).
+        await change(a => setTone(a, style, Number(key), mode), (data, a) =>
+            data.tracks.some(tr => tr.notes.length) ? generateInto(all, song.PARTS)(data, a) : {});
+        await applyInstruments(projectId);
+    } else if (name === "studio-bpm") {
+        const bpm = Number(value);
+        if (bpm >= 40 && bpm <= 240) drive("midi-bpm", bpm);
+        else { toast(t("midi.tempo.range"), { error: true }); e.target.value = String(bpmOf(current())); }
+    } else if (name === "studio-texture") await change(a => { a.texture = value; });
+    else if (name === "studio-expression") await change(a => { a.expression = e.target.checked; });
+    else if (name === "studio-inst") {
+        await change(a => { a.parts[e.target.dataset.part].instrument = value; });
+        await applyInstruments(projectId);
+    } else if (name === "studio-type") await change(a => { a.sections[index].type = value; });
+    else if (name === "studio-bars") {
+        const bars = Number(value);
+        const id = arr.sections[index].id;
+        await restructure(a => {
+            const s = a.sections[index];
+            const hadChords = song.splitChart(s.chords).length > 0;
+            s.bars = bars;
+            if (hadChords) s.chords = chartText(chordBars(s));
+        }, id);
+    } else if (name === "studio-bar") {
+        if (!song.chartValid(`${value} |`)) {
+            e.target.setAttribute("aria-invalid", "true");
+            toast(t("midi.gen.chart.invalid"), { error: true });
+            return true;
+        }
+        const bars = chordBars(arr.sections[index]);
+        bars[Number(e.target.dataset.bar)] = value.trim();
+        await change(a => { a.sections[index].chords = chartText(bars); }, generateInto([index], ["bass", "chords", "melody"]));
+    } else if (name !== "studio-add-type" && name !== "studio-volume") return false;
+    return true;
+}
+
+/** Düzenlemede seçilen enstrümanları izlere de yazar. */
+async function applyInstruments(id) {
+    const arr = host.getProject(id).arrangement;
+    const data = await midi.readNotes(id);
+    const patch = {};
+    for (const part of song.PARTS) {
+        const tr = data.tracks.find(x => x.key === arr.parts[part].track);
+        if (tr && tr.instrument !== arr.parts[part].instrument) patch[tr.key] = { instrument: arr.parts[part].instrument };
+    }
+    if (!Object.keys(patch).length) return;
+    host.onProjectUpdated(await api.midi.update(id, { tracks: patch }));
+    redrawEditor(id);
+}

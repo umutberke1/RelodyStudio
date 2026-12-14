@@ -189,6 +189,12 @@ test("tracks created together are grouped", async () => {
     assert.equal(data.groups.at(-1).name, "Pop");
     await library.addMidiTrack(p.id, { name: "c", notes: [], empty: true }, { group: { name: "Pop" } });
     assert.equal((await library.readMidi(p.id)).groups.at(-1).name, "Pop 2");
+
+    const made = await library.createComposition({ name: "Grup denemesi", groupName: "Rock", arrangement: { sections: [{}] } });
+    data = await library.readMidi(made.id);
+    assert.deepEqual(data.tracks.map(t => t.group), ["c1", "c1", "c1", "c1"]);
+    assert.deepEqual(data.groups, [{ id: "c1", name: "Rock", collapsed: false }]);
+    await library.remove(made.id);
 });
 
 test("deleted MIDI notes are detected, restored from backup or forgotten", async () => {
@@ -245,4 +251,18 @@ test("deleted stem files are detected; missing ones can be dropped or the record
     const gone = await library.forgetStems(p.id);
     assert.equal(gone.stems, null);
     assert.equal(gone.mix, null);
+});
+
+test("studio compositions live in their own folder, old ones are moved there", async () => {
+    const made = await library.createComposition({ name: "Klasör denemesi", arrangement: { sections: [{}] } });
+    const projects = path.join(library.getRoot(), "Projects");   // önceki testler kitaplığı taşır
+    const studioDir = path.join(projects, "MIDI Studio");
+    assert.equal(path.dirname(library.projectDir(made.id)), studioDir);
+    await library.rename(made.id, "Yeni klasör");
+    assert.equal(library.projectDir(made.id), path.join(studioDir, "Yeni klasör"));
+
+    await fs.rename(library.projectDir(made.id), path.join(projects, "Yeni klasör"));   // eski düzen
+    await library.init(library.getRoot(), { trash: p => fs.rm(p, { recursive: true, force: true }) });
+    assert.equal(library.projectDir(made.id), path.join(studioDir, "Yeni klasör"));
+    await library.remove(made.id);
 });

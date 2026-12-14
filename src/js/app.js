@@ -5,6 +5,7 @@ import * as stems from "./stems.js";
 import * as mixer from "./mixer.js";
 import * as exportDialog from "./exportDialog.js";
 import * as midi from "./midi.js";
+import * as studio from "./studio.js";
 import { createSourcePlayer, playerMarkup } from "./sourcePlayer.js";
 import * as settingsDialog from "./settingsDialog.js";
 import * as history from "./history.js";
@@ -21,6 +22,7 @@ const state = {
     multi: new Set(),     // kitaplıkta çoklu seçim
     anchorId: null,       // Shift ile aralık seçiminin başlangıcı
     query: "",
+    studio: false,        // MIDI Stüdyo sayfası açık (giriş ekranı ya da bir çalışma)
     settings: null,
     appInfo: null,
     systemLocale: "en"
@@ -31,6 +33,9 @@ let view = null;                  // açık projenin oynatıcı durumu
 
 const mediaUrl = p => `media://lib/${p.id}/source?v=${encodeURIComponent(p.source.mtimeMs || 0)}`;
 const selected = () => state.projects.find(p => p.id === state.selectedId) || null;
+const isComposition = p => p?.kind === "composition";
+/** Kitaplık listesinde yalnızca şarkılar; stüdyo çalışmaları stüdyo sayfasında listelenir. */
+const songs = () => state.projects.filter(p => !isComposition(p));
 
 function reportError(err) {
     console.error(err);
@@ -59,7 +64,7 @@ const sortCmp = () => ({
 
 function matchingProjects() {
     const q = fold(state.query.trim());
-    const list = q ? state.projects.filter(p => fold(p.name).includes(q) || fold(p.source.folder || "").includes(q)) : state.projects;
+    const list = q ? songs().filter(p => fold(p.name).includes(q) || fold(p.source.folder || "").includes(q)) : songs();
     return [...list].sort(sortCmp());
 }
 
@@ -182,12 +187,13 @@ function renderLibrary() {
     const list = $("#library-list");
     const items = visibleProjects();
     const matching = matchingProjects();
-    $("#library-count").textContent = state.projects.length ? t("library.count", { n: state.projects.length }) : "";
+    $("#studio-btn").setAttribute("aria-pressed", String(state.studio));
+    $("#library-count").textContent = songs().length ? t("library.count", { n: songs().length }) : "";
     for (const id of state.multi) if (!state.projects.some(p => p.id === id)) state.multi.delete(id);
 
     const empty = $("#library-empty");
     empty.hidden = matching.length > 0;
-    empty.textContent = state.projects.length ? t("library.noMatch", { query: state.query.trim() }) : t("library.empty");
+    empty.textContent = songs().length ? t("library.noMatch", { query: state.query.trim() }) : t("library.empty");
 
     if (state.activeIndex >= items.length) state.activeIndex = items.length - 1;
     const activeId = items[state.activeIndex]?.id;
@@ -212,7 +218,7 @@ function renderSelectionBar() {
     const bar = $("#library-selbar");
     if (!bar) return;
     const n = state.multi.size;
-    bar.hidden = !state.projects.length;
+    bar.hidden = !songs().length;
     bar.classList.toggle("has-selection", n > 0);
     $("#library-list").classList.toggle("is-selecting", n > 0);
     const mode = sortMode();
@@ -255,8 +261,9 @@ function toggleFolder(path) {
 function select(id) {
     if (state.selectedId === id) return;
     state.selectedId = id;
+    state.studio = isComposition(selected());
     state.activeIndex = visibleProjects().findIndex(p => p.id === id);
-    if (state.activeIndex < 0 && grouped()) {
+    if (state.activeIndex < 0 && grouped() && !state.studio) {
         // Kapalı bir klasördeyse aç.
         const p = state.projects.find(x => x.id === id);
         const dir = p?.source.folder;
@@ -504,9 +511,9 @@ async function removeMany(ids) {
     if (!targets.length) return;
     const one = targets.length === 1 ? state.projects.find(p => p.id === targets[0]) : null;
     const ok = await confirmDialog({
-        title: one ? t("confirm.delete.title", { name: one.name }) : t("confirm.deleteMany.title", { n: targets.length }),
-        body: t("confirm.delete.body"),
-        ok: t("confirm.delete.ok")
+        title: one ? t(isComposition(one) ? "studio.delete.title" : "confirm.delete.title", { name: one.name }) : t("confirm.deleteMany.title", { n: targets.length }),
+        body: t(isComposition(one) ? "studio.delete.body" : "confirm.delete.body"),
+        ok: t(isComposition(one) ? "studio.delete" : "confirm.delete.ok")
     });
     if (!ok) return;
     const order = visibleProjects();
@@ -529,6 +536,7 @@ async function removeMany(ids) {
     if (removed) toast(one ? one.name : t("toast.removedMany", { n: removed }), { title: t("toast.removed.title"), kind: "info" });
     if (failed) toast(t("library.removeFailed", { n: failed }), { error: true });
     if (removedSelected) { if (next) select(next.id); else renderMain(); }
+    else if (state.studio && !state.selectedId) renderMain();   // stüdyo ana ekranındaki kartlar da güncellensin
 }
 
 /* ---------------- İçe aktarma ---------------- */
@@ -583,15 +591,24 @@ function renderMain() {
     const main = $("#main");
     const p = selected();
     // Yalnızca proje değişince yumuşak giriş; aynı projenin yeniden çizimi titremesin.
-    const key = p ? p.id : state.projects.length ? "select" : "empty";
+    const key = p ? p.id : state.studio ? "studio" : songs().length ? "select" : "empty";
     if (key !== shownKey) {
         shownKey = key;
         main.classList.remove("enter");
         void main.offsetWidth;
         main.classList.add("enter");
     }
+    if (!p && state.studio) {
+        main.innerHTML = studio.homeMarkup();
+        studio.bindHome(main);
+        return;
+    }
+    if (isComposition(p)) {
+        renderComposition(main, p);
+        return;
+    }
     if (!p) {
-        main.innerHTML = state.projects.length ? `
+        main.innerHTML = songs().length ? `
             <div class="welcome"><p class="hint">${escapeHtml(t("welcome.select"))}</p></div>` : `
             <div class="welcome">
                 <div class="welcome-card">
@@ -655,13 +672,37 @@ function renderMain() {
     setupSectionNav();
 }
 
+/** MIDI Stüdyo çalışması: düzenleme ızgarası ve altında ortak nota düzenleyicisi. */
+function renderComposition(main, p) {
+    main.innerHTML = `
+        <div class="main-inner studio-work">
+            <div id="studio-mount"></div>
+            <div id="midi-mount"></div>
+        </div>`;
+    studio.mount($("#studio-mount"), p);
+    renderHistoryButtons();
+    midi.mount($("#midi-mount"), p);
+}
+
+function openStudio() {
+    state.studio = true;
+    state.selectedId = null;
+    renderLibrary();
+    renderMain();
+    $("#main").scrollTop = 0;
+}
+
 /** Ayırma bitince ya da meta değişince projeyi günceller; oynatıcıyı bozmadan yalnızca ilgili bölümleri çizer. */
 function onProjectUpdated(project) {
     const i = state.projects.findIndex(p => p.id === project.id);
     if (i < 0) return;
     state.projects[i] = project;
     renderLibrary();
-    if (state.selectedId === project.id) {
+    if (state.selectedId === project.id && isComposition(project)) {
+        studio.refresh(project);
+        const midiMount = $("#midi-mount");
+        if (midiMount) midi.mount(midiMount, project);
+    } else if (state.selectedId === project.id) {
         refreshProjectMeta(project);
         const mount = $("#stem-mount");
         if (mount) stems.mount(mount, project);
@@ -821,6 +862,7 @@ function refreshProjectMeta(p) {
 function teardownView() {
     stems.unmount();
     midi.unmount();
+    studio.unmount();
     view?.destroy();
     view = null;
 }
@@ -830,6 +872,7 @@ function togglePlay(target) {
     if (view && !view.audio.paused) { view.audio.pause(); return; }
     if (midi.isPlaying() || (midi.hasPreview() && target?.closest?.("#midi-section"))) { midi.togglePreview(); return; }
     if (mixer.isMounted()) { mixer.toggle(); return; }
+    if (!view && midi.hasPreview()) { midi.togglePreview(); return; }
     toggleSourcePlay();
 }
 
@@ -842,7 +885,19 @@ async function applyName(id, name) {
     state.projects = state.projects.map(x => (x.id === id ? updated : x));
     const title = $("#project-title");
     if (state.selectedId === id && title) { title.textContent = updated.name; title.title = updated.name; }
+    const card = $(`#main [data-studio-open="${id}"] .studio-item-name`);
+    if (card) card.textContent = updated.name;
     renderLibrary();
+}
+
+/** Adı değiştirir ve geri alınabilir adım olarak kaydeder. */
+async function renameProject(id, before, name) {
+    if (isComposition(state.projects.find(p => p.id === id)) && studio.nameTaken(name, id)) {
+        toast(t("studio.nameTaken", { name }), { error: true });
+        return;
+    }
+    await applyName(id, name);
+    history.record({ projectId: id, label: t("history.rename"), undo: () => applyName(id, before), redo: () => applyName(id, name) });
 }
 
 function startRename() {
@@ -864,14 +919,8 @@ function startRename() {
         done = true;
         const name = input.value.trim();
         if (commit && name && name !== p.name) {
-            try {
-                await applyName(p.id, name);
-                const before = p.name;
-                history.record({
-                    projectId: p.id, label: t("history.rename"),
-                    undo: () => applyName(p.id, before), redo: () => applyName(p.id, name)
-                });
-            } catch (err) { reportError(err); }
+            try { await renameProject(p.id, p.name, name); }
+            catch (err) { reportError(err); }
         }
         input.replaceWith(title);
         title.textContent = selected()?.name ?? p.name;
@@ -905,9 +954,9 @@ async function removeSelected() {
     if (stems.jobFor(p.id)) { toast(t("error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "stems" }, goLabel: t("toast.go.progress") }); return; }
     if (midi.jobFor(p.id)) { toast(t("midi.error.BUSY_DELETE"), { error: true, go: { projectId: p.id, section: "midi" }, goLabel: t("toast.go.progress") }); return; }
     const ok = await confirmDialog({
-        title: t("confirm.delete.title", { name: p.name }),
-        body: t("confirm.delete.body"),
-        ok: t("confirm.delete.ok")
+        title: t(isComposition(p) ? "studio.delete.title" : "confirm.delete.title", { name: p.name }),
+        body: t(isComposition(p) ? "studio.delete.body" : "confirm.delete.body"),
+        ok: t(isComposition(p) ? "studio.delete" : "confirm.delete.ok")
     });
     if (!ok) return;
     try {
@@ -921,7 +970,7 @@ async function removeSelected() {
         state.selectedId = null;
         await refreshLibrary();
         toast(p.name, { title: t("toast.removed.title"), kind: "info" });
-        if (next) select(next.id); else renderMain();
+        if (isComposition(p)) openStudio(); else if (next) select(next.id); else renderMain();
     } catch (err) {
         reportError(err);
         renderMain();
@@ -946,7 +995,7 @@ async function runHistory(which) {
 /** Başlıktaki düğmeler: etkinlik ve hangi adımın geri alınacağını gösteren ipucu. */
 function renderHistoryButtons() {
     for (const [action, peek, key] of [["undo", history.peekUndo, "history.undo"], ["redo", history.peekRedo, "history.redo"]]) {
-        const btn = document.querySelector(`.project-actions [data-action="${action}"]`);
+        const btn = document.querySelector(`.project-actions [data-action="${action}"], .ws-bar [data-action="${action}"]`);
         if (!btn) continue;
         const entry = peek();
         btn.disabled = !entry;
@@ -1159,12 +1208,13 @@ function bindEvents() {
         }
     });
 
+    $("#studio-btn").addEventListener("click", openStudio);
     $("#main").addEventListener("change", e => {
-        midi.handleChange(e).then(done => done || stems.handleChange(e)).catch(reportError);
+        studio.handleChange(e).then(mine => mine || midi.handleChange(e)).then(done => done || stems.handleChange(e)).catch(reportError);
     });
     $("#main").addEventListener("input", e => midi.handleInput(e));
     $("#main").addEventListener("click", e => {
-        if (stems.handleClick(e) || midi.handleClick(e)) return;
+        if (studio.handleClick(e) || stems.handleClick(e) || midi.handleClick(e)) return;
         const action = e.target.closest("[data-action]")?.dataset.action;
         if (action === "pick") pickFiles();
         else if (action === "toggle-play") toggleSourcePlay();
@@ -1172,6 +1222,7 @@ function bindEvents() {
         else if (action === "reveal") api.library.reveal(state.selectedId).catch(reportError);
         else if (action === "delete") removeSelected();
         else if (action === "relink") relinkSelected();
+        else if (action === "studio-home") openStudio();
         else if (action === "undo") runHistory("undo");
         else if (e.target.closest("[data-section]")) goToSection(e.target.closest("[data-section]").dataset.section, e.detail === 0);
         else if (action === "redo") runHistory("redo");
@@ -1318,6 +1369,22 @@ async function start() {
         confirm: confirmDialog,
         onPreviewPlay: () => { view?.audio.pause(); mixer.pause(); },
         onKey: onGlobalKey
+    });
+    studio.init({
+        getProject: id => state.projects.find(p => p.id === id) || null,
+        onProjectUpdated,
+        compositions: () => state.projects.filter(isComposition),
+        rename: startRename,
+        renameTo: renameProject,
+        reveal: (id = state.selectedId) => api.library.reveal(id).catch(reportError),
+        remove: (id = null) => (id ? removeMany([id]) : removeSelected()),
+        // Yeni çalışma listede henüz yoksa kitaplık yeniden okunur.
+        open: async project => {
+            const id = typeof project === "string" ? project : project.id;
+            if (!state.projects.some(p => p.id === id)) await refreshLibrary();
+            select(id);
+            $("#main").scrollTop = 0;
+        }
     });
     exportDialog.init();
     bindEvents();

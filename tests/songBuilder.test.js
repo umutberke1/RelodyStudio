@@ -1,0 +1,49 @@
+const { test } = require("node:test");
+const assert = require("node:assert");
+const path = require("path");
+const { pathToFileURL } = require("url");
+
+const load = () => import(pathToFileURL(path.join(__dirname, "..", "src", "js", "songBuilder.js")).href);
+
+test("sections of the same type repeat identically and stay inside their range", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ template: "song", style: "pop", key: 2 });
+    const [a, b] = arr.sections.map((s, i) => [s, i]).filter(([s]) => s.type === "chorus").map(([, i]) => i);
+    for (const part of m.PARTS) {
+        const notes = i => {
+            const { start, end } = m.sectionRange(arr.sections, i, 120);
+            const list = m.buildPart(arr, i, part, 120);
+            assert.ok(list.length, `${part} has notes`);
+            assert.ok(list.every(n => n[1] >= start - 1e-3 && n[2] <= end + 1e-3), `${part} inside section`);
+            return list.map(n => [n[0], Math.round((n[1] - start) * 1e4), n[3]]);   // 0,1 ms hassasiyet
+        };
+        assert.deepEqual(notes(a), notes(b));
+    }
+    assert.deepEqual(m.buildPart(arr, 0, "melody", 120), []);   // girişte melodi kapalı
+});
+
+test("chord text: bars, validation and transposition", async () => {
+    const m = await load();
+    assert.deepEqual(m.splitChart("| C | Am F | G |"), ["C", "Am F", "G"]);
+    assert.deepEqual(m.splitChart("C G Am F"), ["C", "G", "Am", "F"]);
+    assert.equal(m.chartValid("C | % | Bbmaj7/D"), true);
+    assert.equal(m.chartValid("C | H7"), false);
+    assert.equal(m.transposeChart("C | Am7 Bb/D | F#dim", 2), "D | Bm7 C/E | Abdim");
+});
+
+test("notes follow their section when sections are moved, copied or removed", async () => {
+    const m = await load();
+    const s = (id, bars) => ({ id, bars });
+    const before = [s("a", 1), s("b", 1)];
+    const notes = [[60, 0, 0.5, 90], [62, 2, 2.5, 90], [64, 4, 4.5, 90]];   // 120 BPM: ölçü 2 sn; sonuncusu dışarıda
+    const pick = list => list.map(n => [n[0], n[1]]);
+    assert.deepEqual(pick(m.rearrange(notes, before, [s("b", 1), s("a", 1)], 120)), [[62, 0], [60, 2], [64, 4]]);
+    assert.deepEqual(pick(m.rearrange(notes, before, [s("a", 1), { id: "c", from: "a", bars: 1 }, s("b", 1)], 120)),
+        [[60, 0], [60, 2], [62, 4], [64, 6]]);
+    assert.deepEqual(pick(m.rearrange(notes, before, [s("b", 1)], 120)), [[62, 0], [64, 2]]);
+});
+
+test("changing tempo keeps notes on the same beats", async () => {
+    const { retime } = await load();
+    assert.deepEqual(retime([[60, 1, 2, 90]], 120, 60), [[60, 2, 4, 90]]);
+});
