@@ -631,9 +631,9 @@ function renderMain() {
                         ${iconButton("undo", "history.undo", ICONS.undo)}
                         ${iconButton("redo", "history.redo", ICONS.redo)}
                     </div>
-                    ${iconButton("rename", "project.rename", ICONS.rename)}
-                    ${iconButton("reveal", "project.reveal", ICONS.folder)}
-                    ${iconButton("delete", "project.delete", ICONS.trash)}
+                    ${iconButton("rename", "project.rename", ICONS.rename, "project.rename.short")}
+                    ${iconButton("reveal", "project.reveal", ICONS.folder, "project.reveal.short")}
+                    ${iconButton("delete", "project.delete", ICONS.trash, "project.delete.short")}
                 </div>
                 <nav class="section-nav" aria-label="${escapeHtml(t("sections.label"))}">${sectionNav(p)}</nav>
             </header>
@@ -670,9 +670,9 @@ function onProjectUpdated(project) {
     }
 }
 
-function iconButton(action, key, icon) {
+function iconButton(action, key, icon, textKey) {
     const label = escapeHtml(t(key));
-    return `<button class="btn btn-ghost btn-icon" type="button" data-action="${action}" title="${label}" aria-label="${label}">${icon}</button>`;
+    return `<button class="btn btn-ghost${textKey ? "" : " btn-icon"}" type="button" data-action="${action}" title="${label}" aria-label="${label}">${icon}${textKey ? `<span>${escapeHtml(t(textKey))}</span>` : ""}</button>`;
 }
 
 /* ---------------- Oynatıcı ---------------- */
@@ -1074,11 +1074,12 @@ function bindEvents() {
     $("#add-btn").addEventListener("click", pickFiles);
     $("#settings-btn").addEventListener("click", openSettings);
     $("#help-btn").addEventListener("click", help.openHelp);
-    // Tema değişince (ayar ya da Windows) tuvaller yeni renklerle yeniden çizilir. Çalan ses kesilmesin
-    // diye oynatma sürerken bekletilir; bir sonraki proje açılışında zaten yeni renkler okunur.
+    // Tema değişince (ayar ya da Windows) yalnızca tuvaller yeniden boyanır. Sayfa baştan kurulmaz:
+    // arayüz donmaz, çalan ses kesilmez, ayrı penceredeki MIDI düzenleyicisi de güncellenir.
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-        const playing = (view && !view.audio.paused) || mixer.isPlaying() || midi.isPlaying();
-        if (!playing && !document.querySelector("dialog[open] .export-form")) renderMain();
+        view?.recolor();
+        mixer.redraw();
+        midi.recolor();
     });
     // Bildirime tıklanınca: projeyi aç, ilgili bölüme kaydır.
     setToastNavigator(({ projectId, section }) => {

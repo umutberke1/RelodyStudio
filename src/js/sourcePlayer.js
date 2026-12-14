@@ -15,9 +15,9 @@ const ICON_CROP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 1.5
 const ICON_MAGNET = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v5a4 4 0 0 0 8 0v-5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 2.5h3M10.5 2.5h3M2.5 5h3M10.5 5h3" stroke="currentColor" stroke-width="1.5"/></svg>';
 const ICON_ZOOM_REGION = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="5.5" y="5.5" width="5" height="5" rx="0.5" fill="currentColor"/></svg>';
 
-const toolButton = (attr, key, icon, extra = "") => {
+const toolButton = (attr, key, icon, extra = "", textKey = "") => {
     const label = escapeHtml(t(key));
-    return `<button class="btn btn-ghost btn-icon btn-tool" type="button" ${attr} title="${label}" aria-label="${label}"${extra}>${icon}</button>`;
+    return `<button class="btn btn-ghost btn-tool${textKey ? " has-label" : " btn-icon"}" type="button" ${attr} title="${label}" aria-label="${label}"${extra}>${icon}${textKey ? `<span>${escapeHtml(t(textKey))}</span>` : ""}</button>`;
 };
 
 const VOLUME_KEY = "player.volume";   // 0–100 arası tam sayı, oturumlar arası hatırlanır
@@ -51,9 +51,9 @@ export function playerMarkup(p) {
                 </label>
                 <div class="view-tools" role="toolbar" aria-label="${escapeHtml(t("zoom.toolbar"))}">
                     <span class="tempo-chip" hidden></span>
-                    ${toolButton('data-tool="crop"', "crop.label", ICON_CROP, ' aria-pressed="false"')}
-                    ${toolButton('data-tool="snap"', "snap.label", ICON_MAGNET, ' aria-pressed="false"')}
-                    ${toolButton('data-tool="follow"', "wave.follow", ICONS.follow, ` aria-pressed="${localStorage.getItem("wave.follow") === "1"}"`)}
+                    ${toolButton('data-tool="crop"', "crop.label", ICON_CROP, ' aria-pressed="false"', "crop.short")}
+                    ${toolButton('data-tool="snap"', "snap.label", ICON_MAGNET, ' aria-pressed="false"', "snap.short")}
+                    ${toolButton('data-tool="follow"', "wave.follow", ICONS.follow, ` aria-pressed="${localStorage.getItem("wave.follow") === "1"}"`, "wave.follow.short")}
                     <span class="tool-sep" aria-hidden="true"></span>
                     ${toolButton('data-tool="zoom-out"', "zoom.out", ICONS.minus)}
                     ${toolButton('data-tool="zoom-in"', "zoom.in", ICONS.plus)}
@@ -81,7 +81,7 @@ export function createSourcePlayer(root, project, host) {
     const regionEl = $(".wave-region"), regionBar = $(".region-bar");
     const scroll = $(".wave-scroll"), thumb = $(".wave-thumb");
     const tempoChip = $(".tempo-chip"), snapBtn = $('[data-tool="snap"]');
-    const colors = host.colors();
+    let colors = host.colors();
 
     const volumeInput = $(".player-volume input");
     audio.volume = readVolume() / 100;
@@ -506,6 +506,7 @@ export function createSourcePlayer(root, project, host) {
         }
     }
 
+    player.recolor = () => { colors = host.colors(); draw(); };
     player.resize = new ResizeObserver(draw);
     player.resize.observe(canvas);
     player.destroy = () => {
