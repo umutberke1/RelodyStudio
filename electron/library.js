@@ -36,6 +36,9 @@ let isBusy = () => false;
 const index = new Map();     // proje id → klasör adı (Projects altında)
 const queues = new Map();
 
+// MIDI Stüdyo çalışmaları Projects içinde kendi klasöründe durur; index değerleri Projects'e göre yoldur.
+const STUDIO_DIR = "MIDI Studio";
+
 async function init(dir, options = {}) {
     root = path.resolve(dir);
     trash = options.trash || require("electron").shell.trashItem;
@@ -43,6 +46,33 @@ async function init(dir, options = {}) {
     if (options.isBusy) isBusy = options.isBusy;
     await fs.mkdir(path.join(root, PROJECTS), { recursive: true });
     await scan();
+    await moveCompositions();
+}
+
+/** Eski düzende doğrudan Projects altında duran stüdyo çalışmalarını kendi klasörlerine taşır. */
+async function moveCompositions() {
+    for (const [id, folder] of [...index]) {
+        if (path.dirname(folder) !== ".") continue;
+        try {
+            const project = JSON.parse(await fs.readFile(path.join(projectsRoot(), folder, PROJECT_FILE), "utf8"));
+            const clash = folder.toLowerCase() === STUDIO_DIR.toLowerCase();   // aynı adlı şarkı klasörün yerini tutmasın
+            if (project.kind !== "composition" && !clash) continue;
+            const parent = project.kind === "composition" ? STUDIO_DIR : "";
+            if (clash) {
+                const aside = uniqueFolder(folder);
+                await fs.rename(path.join(projectsRoot(), folder), path.join(projectsRoot(), aside));
+                index.set(id, aside);
+                if (!parent) continue;
+            }
+            await fs.mkdir(path.join(projectsRoot(), parent), { recursive: true });
+            const next = path.join(parent, uniqueFolder(project.name, null, parent));
+            await fs.rename(path.join(projectsRoot(), index.get(id)), path.join(projectsRoot(), next));
+            index.set(id, next);
+        } catch (err) {
+            // Klasör açıksa yerinde kalır, yine çalışır; sonraki açılışta yeniden denenir.
+            console.warn("Composition move skipped:", err.code || err.message);
+        }
+    }
 }
 
 const getRoot = () => root;
@@ -57,13 +87,16 @@ function assertId(id) {
 /** Projects klasörünü tarar, kimlik → klasör eşlemesini yeniler. */
 async function scan() {
     index.clear();
-    const entries = await fs.readdir(projectsRoot(), { withFileTypes: true }).catch(() => []);
-    for (const e of entries) {
-        if (!e.isDirectory()) continue;
-        try {
-            const p = JSON.parse(await fs.readFile(path.join(projectsRoot(), e.name, PROJECT_FILE), "utf8"));
-            if (isValidId(p.id) && !index.has(p.id)) index.set(p.id, e.name);
-        } catch { /* proje dosyası olmayan klasörler yok sayılır */ }
+    for (const parent of ["", STUDIO_DIR]) {
+        const entries = await fs.readdir(path.join(projectsRoot(), parent), { withFileTypes: true }).catch(() => []);
+        for (const e of entries) {
+            if (!e.isDirectory()) continue;
+            const folder = path.join(parent, e.name);
+            try {
+                const p = JSON.parse(await fs.readFile(path.join(projectsRoot(), folder, PROJECT_FILE), "utf8"));
+                if (isValidId(p.id) && !index.has(p.id)) index.set(p.id, folder);
+            } catch { /* proje dosyası olmayan klasörler yok sayılır */ }
+        }
     }
 }
 
@@ -137,10 +170,11 @@ function cleanName(name) {
     return s;
 }
 
-/** Projects altında boş bir klasör adı: "Şarkı", varsa "Şarkı (2)" ... */
-function uniqueFolder(name, except = null) {
+/** `parent` (Projects ya da içindeki stüdyo klasörü) altında boş bir klasör adı: "Şarkı", varsa "Şarkı (2)" ... */
+function uniqueFolder(name, except = null, parent = "") {
     const base = safeName(name);
-    const taken = n => n.toLowerCase() !== except?.toLowerCase() && fsSync.existsSync(path.join(projectsRoot(), n));
+    const taken = n => n.toLowerCase() !== except?.toLowerCase()
+        && ((!parent && n.toLowerCase() === STUDIO_DIR.toLowerCase()) || fsSync.existsSync(path.join(projectsRoot(), parent, n)));
     let folder = base;
     for (let i = 2; taken(folder); i++) folder = `${base} (${i})`;
     return folder;
@@ -247,7 +281,8 @@ const rename = (id, name) => serialize(id, async () => {
     project.updatedAt = new Date().toISOString();
     await writeProject(project);
     const current = index.get(id);
-    const folder = uniqueFolder(project.name, current);
+    const parent = path.dirname(current) === "." ? "" : path.dirname(current);
+    const folder = path.join(parent, uniqueFolder(project.name, path.basename(current), parent));
     if (folder !== current && !isBusy(id)) {
         try {
             await fs.rename(path.join(projectsRoot(), current), path.join(projectsRoot(), folder));
@@ -488,6 +523,32 @@ function cleanNotes(list) {
     return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
 }
 
+/**
+ * Kanal sırası ve grupları: [{ key } | { id, name, collapsed, keys }]. İzler bu sıraya dizilir;
+ * düzende adı geçmeyen iz silinmez, grupsuz olarak sona eklenir.
+ */
+function applyLayout(data, layout) {
+    const left = new Map(data.tracks.map(t => [t.key, t]));
+    const tracks = [], groups = [];
+    const take = (key, group) => {
+        const track = left.get(key);
+        if (!track) return;
+        left.delete(key);
+        if (group) track.group = group; else delete track.group;
+        tracks.push(track);
+    };
+    for (const item of layout) {
+        if (!Array.isArray(item?.keys)) take(item?.key);
+        else if (/^c\d{1,6}$/.test(item.id) && !groups.some(g => g.id === item.id)) {
+            groups.push({ id: item.id, name: String(item.name ?? "").slice(0, 40), collapsed: item.collapsed === true, ...(/^[a-z]{1,12}$/.test(item.color) ? { color: item.color } : {}) });
+            for (const key of item.keys) take(key, item.id);
+        }
+    }
+    for (const key of [...left.keys()]) take(key);
+    data.tracks = tracks;
+    data.groups = groups;
+}
+
 /** Kullanıcının düzelttiği tempo (40–240 BPM), nota düzenlemeleri ve iz enstrümanları. */
 const updateMidi = (id, patch) => serialize(id, async () => {
     const data = await readMidi(id);
@@ -506,6 +567,8 @@ const updateMidi = (id, patch) => serialize(id, async () => {
         if (Array.isArray(ed.notes)) tr.notes = cleanNotes(ed.notes);
         if (typeof ed.instrument === "string" && /^[a-z]{1,16}$/.test(ed.instrument)) tr.instrument = ed.instrument;
     }
+    if (Array.isArray(patch?.layout)) applyLayout(data, patch.layout);
+    if (data.groups) data.groups = data.groups.filter(g => data.tracks.some(t => t.group === g.id));
     await writeMidiData(id, data);
     const project = await readProject(id);
     project.midi = midiSummary(data);
@@ -520,6 +583,7 @@ const MAX_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı va
  * "MIDI oluştur" ile üretilen notaları yeni bir iz olarak ekler; projede henüz nota yoksa
  * verilen tempoyla yeni bir nota verisi başlatır. track: { name, instrument, drum?, notes, empty? }
  * empty: elle eklenen boş kanal ("+" düğmesi); notaları sonradan kalemle çizilir.
+ * opts.group: { name } yeni grup açar (kimliği sonuçta döner), { id } var olan gruba katar.
  */
 const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
     const project = await readProject(assertId(id));
@@ -539,12 +603,100 @@ const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
     const n = 1 + Math.max(0, ...data.tracks.map(t => Number(/^g(\d+)$/.exec(t.key)?.[1] ?? 0)));
     const key = `g${n}`;
     const instrument = typeof track.instrument === "string" && /^[a-z]{1,16}$/.test(track.instrument) ? track.instrument : undefined;
-    data.tracks.push({ key, name: String(track.name ?? "").slice(0, 60), ...(instrument ? { instrument } : {}), ...(drum ? { drum } : {}), notes });
+    let group = data.groups?.find(g => g.id === opts.group?.id)?.id;
+    if (!group && typeof opts.group?.name === "string") {
+        group = `c${1 + Math.max(0, ...(data.groups ?? []).map(g => Number(g.id.slice(1))))}`;
+        const base = opts.group.name.slice(0, 36), taken = new Set((data.groups ?? []).map(g => g.name));
+        let name = base;
+        for (let i = 2; taken.has(name); i++) name = `${base} ${i}`;   // aynı tarzdan ikinci üretim: "Pop 2"
+        data.groups = [...(data.groups ?? []), { id: group, name, collapsed: false }];
+    }
+    data.tracks.push({ key, name: String(track.name ?? "").slice(0, 60), ...(instrument ? { instrument } : {}), ...(drum ? { drum } : {}), ...(group ? { group } : {}), notes });
     await writeMidiData(id, data);
     project.midi = midiSummary(data);
     project.updatedAt = now;
     await writeProject(project);
-    return { project: await withStatus(project), key };
+    return { project: await withStatus(project), key, group };
+});
+
+/* ---------- MIDI Stüdyo çalışmaları ---------- */
+
+const PART_KEYS = ["drums", "bass", "chords", "melody"];
+const word = (v, fallback) => (typeof v === "string" && /^[a-z]{1,16}$/.test(v) ? v : fallback);
+const int = (v, min, max, fallback) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(min, Math.round(Number(v)))) : fallback);
+
+/** Arayüzden gelen düzenlemeyi (bölümler, akorlar, parçalar) bilinen alanlara ve sınırlara indirger. */
+function cleanArrangement(a) {
+    const sections = (Array.isArray(a?.sections) ? a.sections : []).slice(0, 64).map(s => ({
+        id: /^[a-z0-9]{1,24}$/.test(s?.id) ? s.id : `s${crypto.randomBytes(6).toString("hex")}`,
+        type: word(s?.type, "verse"), bars: int(s?.bars, 1, 32, 8), energy: int(s?.energy, 1, 3, 2),
+        seed: int(s?.seed, 0, 2 ** 31 - 1, 1), chords: String(s?.chords ?? "").slice(0, 600),
+        parts: Object.fromEntries(PART_KEYS.map(k => [k, s?.parts?.[k] === true]))
+    }));
+    if (!sections.length) throw Object.assign(new Error("Arrangement has no sections"), { code: "BAD_ARRANGEMENT" });
+    return {
+        style: word(a.style, "pop"), key: int(a.key, 0, 11, 0), mode: a.mode === "minor" ? "minor" : "major",
+        texture: a.texture === "poly" ? "poly" : "mono", expression: a.expression === true,
+        parts: Object.fromEntries(PART_KEYS.map(k => [k, {
+            instrument: word(a.parts?.[k]?.instrument, "piano"),
+            ...(/^g\d{1,4}$/.test(a.parts?.[k]?.track) ? { track: a.parts[k].track } : {})
+        }])),
+        sections
+    };
+}
+
+/**
+ * Sesi olmayan, sıfırdan yazılan proje. Dört parçanın boş izleriyle açılır; notalar, düzenleyici ve
+ * dışa aktarma sesli projelerle aynı yoldan çalışır.
+ * options: { name, bpm, arrangement, trackNames: { drums, bass, chords, melody }, groupName? }
+ * groupName verilirse dört iz tek grupta açılır.
+ */
+async function createComposition(options = {}) {
+    const id = crypto.randomUUID();
+    const name = cleanName(options.name);
+    const arrangement = cleanArrangement(options.arrangement);
+    const bpm = Math.min(240, Math.max(40, Math.round(Number(options.bpm) * 100) / 100 || 120));
+    const tracks = PART_KEYS.map((part, i) => {
+        const key = `g${i + 1}`;
+        arrangement.parts[part].track = key;
+        return {
+            key, name: String(options.trackNames?.[part] ?? part).slice(0, 60),
+            instrument: arrangement.parts[part].instrument, ...(part === "drums" ? { drum: true } : {}), notes: []
+        };
+    });
+    const groupName = String(options.groupName ?? "").slice(0, 40);
+    const groups = groupName ? [{ id: "c1", name: groupName, collapsed: false }] : [];
+    if (groupName) for (const track of tracks) track.group = "c1";
+    await fs.mkdir(path.join(projectsRoot(), STUDIO_DIR), { recursive: true });
+    const folder = path.join(STUDIO_DIR, uniqueFolder(name, null, STUDIO_DIR));
+    const dir = path.join(projectsRoot(), folder);
+    await fs.mkdir(dir);
+    const now = new Date().toISOString();
+    const project = {
+        schema: SCHEMA_VERSION, id, name, kind: "composition",
+        source: { mode: "none", path: "", originalName: "", size: 0, mtimeMs: 0, format: "midi" },
+        durationSec: null, sampleRate: null, channels: null,
+        region: null, stems: null, midi: null, mix: null, arrangement,
+        createdAt: now, updatedAt: now
+    };
+    try {
+        await writeProject(project, dir);
+        index.set(id, folder);
+        return await setMidi(id, { version: 1, createdAt: now, generated: true, bpm, detectedBpm: null, firstBeat: 0, region: null, seconds: 0, tracks, groups });
+    } catch (err) {
+        index.delete(id);
+        await fs.rm(dir, { recursive: true, force: true });
+        throw err;
+    }
+}
+
+const updateArrangement = (id, arrangement) => serialize(id, async () => {
+    const project = await readProject(id);
+    if (project.kind !== "composition") throw Object.assign(new Error("Not a composition"), { code: "BAD_ARRANGEMENT" });
+    project.arrangement = cleanArrangement(arrangement);
+    project.updatedAt = new Date().toISOString();
+    await writeProject(project);
+    return withStatus(project);
 });
 
 /** Dışa aktarma pencerelerinin başlayacağı klasör (yoksa oluşturulur). */
@@ -591,9 +743,11 @@ async function relocate(target) {
     await scan();
     let moved = 0;
     for (const folder of index.values()) {
+        await fs.mkdir(path.dirname(path.join(nextProjects, folder)), { recursive: true });
         await move(path.join(projectsRoot(), folder), path.join(nextProjects, folder));
         moved++;
     }
+    await fs.rmdir(path.join(projectsRoot(), STUDIO_DIR)).catch(() => {});
     await fs.rmdir(projectsRoot()).catch(() => {});
     await fs.rmdir(root).catch(() => {});
     root = next;
@@ -668,5 +822,5 @@ async function migrateLegacy(oldDir) {
 module.exports = {
     AUDIO_EXTENSIONS, PROJECT_FILE, init, getRoot, isValidId, assertId, projectDir, sourcePath, list, get, readProject,
     cleanRegion, importFiles, rename, updateMeta, updateRegion, updateStemRegion, relink, remove, setStems, tempStemsName, updateMix, dropMissingStems, forgetStems, setMidi, readMidi, updateMidi, addMidiTrack, restoreMidi, forgetMidi,
-    exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
+    createComposition, updateArrangement, exportsDir, cleanupTemp, relocate, migrateLegacy, serialize
 };

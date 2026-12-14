@@ -66,6 +66,10 @@ contextBridge.exposeInMainWorld("studio", {
             return () => ipcRenderer.removeListener("midi:event", listener);
         }
     },
+    composer: {
+        create: options => ipcRenderer.invoke("studio:create", options),
+        save: (id, arrangement) => ipcRenderer.invoke("studio:save", id, arrangement)
+    },
     models: {
         status: () => ipcRenderer.invoke("models:status"),
         remove: id => ipcRenderer.invoke("models:remove", id)

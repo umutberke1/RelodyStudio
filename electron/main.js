@@ -255,6 +255,12 @@ function registerIpc(getWindow, onRendererReady) {
         try { return await midi.importFile(getWindow(), id); }
         catch (err) { return { error: err.code || "MIDI_IMPORT_FAILED", message: err.message }; }
     });
+    const studio = fn => async (...args) => {
+        try { return { project: await fn(...args) }; }
+        catch (err) { return { error: err.code || "FAILED", message: err.message }; }
+    };
+    handle("studio:create", studio(library.createComposition));
+    handle("studio:save", studio(library.updateArrangement));
     handle("midi:addTrack", async (id, track, opts) => {
         if (midi.active()?.projectId === id) return { error: "MIDI_BUSY" };
         try { return await library.addMidiTrack(id, track, opts); }
@@ -317,7 +323,7 @@ async function diagnostics() {
         `Windows ${os.release()} ${os.arch()} · ${os.cpus()[0]?.model?.trim()} × ${os.availableParallelism()} · RAM ${Math.round(os.totalmem() / 2 ** 30)} GB`,
         `GPU: ${gpus.join("; ") || "unknown"}`,
         `Language ${s.language || "system"} (${app.getLocale()}) · device ${s.device} · import ${s.importMode} · auto-update ${s.autoUpdate}`,
-        `Library: ${projects.length} project(s), ${projects.filter(p => p.source.available === false).length} missing source, ${projects.filter(p => p.stems).length} with stems`,
+        `Library: ${projects.length} project(s), ${projects.filter(p => p.source.available === false && p.kind !== "composition").length} missing source, ${projects.filter(p => p.stems).length} with stems`,
         `Models: ${Object.entries(modelStatus).map(([id, m]) => `${id} ${m.downloaded ? "ready" : "not downloaded"}`).join(", ")}`,
         `Update: ${JSON.stringify(updater.getState())}`,
         "",

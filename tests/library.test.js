@@ -163,6 +163,40 @@ test("generated MIDI tracks are added, numbered and removable", async () => {
     assert.deepEqual((await library.readMidi(p.id)).tracks.map(t => t.key), ["g2"]);
 });
 
+test("MIDI channel order and groups are saved", async () => {
+    const [p] = await library.list();
+    await library.addMidiTrack(p.id, { name: "a", notes: [], empty: true });
+    await library.addMidiTrack(p.id, { name: "b", notes: [], empty: true });
+    const [x, y, z] = (await library.readMidi(p.id)).tracks.map(t => t.key);
+    await library.updateMidi(p.id, { layout: [{ id: "c1", name: "Grup", keys: [z, x, "yok"] }, { id: "bad", keys: [y] }] });
+    let data = await library.readMidi(p.id);
+    assert.deepEqual(data.tracks.map(t => [t.key, t.group]), [[z, "c1"], [x, "c1"], [y, undefined]]);
+    assert.deepEqual(data.groups, [{ id: "c1", name: "Grup", collapsed: false }]);
+    await library.updateMidi(p.id, { layout: [{ id: "c1", name: "Grup", color: "teal", keys: [z, x] }, { key: y }] });
+    assert.equal((await library.readMidi(p.id)).groups[0].color, "teal");
+    await library.updateMidi(p.id, { layout: [{ key: x }, { key: y }, { key: z }] });
+    data = await library.readMidi(p.id);
+    assert.deepEqual([data.tracks.map(t => t.key), data.groups], [[x, y, z], []]);
+});
+
+test("tracks created together are grouped", async () => {
+    const [p] = await library.list();
+    const first = await library.addMidiTrack(p.id, { name: "a", notes: [], empty: true }, { group: { name: "Pop" } });
+    const second = await library.addMidiTrack(p.id, { name: "b", notes: [], empty: true }, { group: { id: first.group } });
+    assert.equal(second.group, first.group);
+    let data = await library.readMidi(p.id);
+    assert.deepEqual(data.tracks.slice(-2).map(t => t.group), [first.group, first.group]);
+    assert.equal(data.groups.at(-1).name, "Pop");
+    await library.addMidiTrack(p.id, { name: "c", notes: [], empty: true }, { group: { name: "Pop" } });
+    assert.equal((await library.readMidi(p.id)).groups.at(-1).name, "Pop 2");
+
+    const made = await library.createComposition({ name: "Grup denemesi", groupName: "Rock", arrangement: { sections: [{}] } });
+    data = await library.readMidi(made.id);
+    assert.deepEqual(data.tracks.map(t => t.group), ["c1", "c1", "c1", "c1"]);
+    assert.deepEqual(data.groups, [{ id: "c1", name: "Rock", collapsed: false }]);
+    await library.remove(made.id);
+});
+
 test("deleted MIDI notes are detected, restored from backup or forgotten", async () => {
     const [p] = await library.list();
     await library.setMidi(p.id, {
@@ -217,4 +251,18 @@ test("deleted stem files are detected; missing ones can be dropped or the record
     const gone = await library.forgetStems(p.id);
     assert.equal(gone.stems, null);
     assert.equal(gone.mix, null);
+});
+
+test("studio compositions live in their own folder, old ones are moved there", async () => {
+    const made = await library.createComposition({ name: "Klasör denemesi", arrangement: { sections: [{}] } });
+    const projects = path.join(library.getRoot(), "Projects");   // önceki testler kitaplığı taşır
+    const studioDir = path.join(projects, "MIDI Studio");
+    assert.equal(path.dirname(library.projectDir(made.id)), studioDir);
+    await library.rename(made.id, "Yeni klasör");
+    assert.equal(library.projectDir(made.id), path.join(studioDir, "Yeni klasör"));
+
+    await fs.rename(library.projectDir(made.id), path.join(projects, "Yeni klasör"));   // eski düzen
+    await library.init(library.getRoot(), { trash: p => fs.rm(p, { recursive: true, force: true }) });
+    assert.equal(library.projectDir(made.id), path.join(studioDir, "Yeni klasör"));
+    await library.remove(made.id);
 });

@@ -615,7 +615,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     /**
      * midiOps işlemini düzenlenecek notalara (seçim, yoksa görünen izler) iz iz uygular.
-     * fn(notalar, izinTümNotaları, iz) → { remove? }. Hiçbir şey değişmediyse geçmişe yazılmaz.
+     * fn(notalar, izinTümNotaları, iz) → { remove?, add? }; eklenenler seçilir. Hiçbir şey değişmediyse geçmişe yazılmaz.
      */
     /** İşlemlerin uygulanacağı davul dışı notalar (seçim, yoksa görünen izler). */
     const pitchedTargets = () => targets().filter(x => !x.tr.drum).map(x => x.note);
@@ -630,7 +630,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         const before = snapshot([...byTrack.keys()].map(tr => tr.key));
         let removed = 0;
         for (const [tr, notes] of byTrack) {
-            const gone = new Set(fn(notes, tr.notes, tr)?.remove);
+            const result = fn(notes, tr.notes, tr);
+            const gone = new Set(result?.remove);
+            for (const n of result?.add ?? []) { tr.notes.push(n); selection.set(n, tr); removed++; }
             if (!gone.size) continue;
             removed += gone.size;
             const keep = tr.notes.filter(n => !gone.has(n));
@@ -1088,8 +1090,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     /** Yalnızca verilen izin tüm notalarını seçer. */
     function selectTrack(key) {
+        const keys = [].concat(key);   // tek kanal ya da bir grubun kanalları
         selection.clear();
-        for (const tr of data.tracks) if (tr.key === key && tr.visible) for (const n of tr.notes) selection.set(n, tr);
+        for (const tr of data.tracks) if (keys.includes(tr.key) && tr.visible) for (const n of tr.notes) selection.set(n, tr);
         selectionChanged();
     }
 

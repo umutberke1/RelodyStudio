@@ -219,3 +219,15 @@ test("chord chart: every part follows the written chords", async () => {
         assert.ok(drums.length > 0 && drums.every(([p, s, e]) => p >= 35 && p <= 59 && s < 8 && e > s), style);
     }
 });
+
+test("chord sheet: shorthand and half-bar cells", async () => {
+    const gen = await load("js/midiGenerate.js");
+    assert.equal(gen.formatChord("bbj"), "Bbmaj7");
+    assert.equal(gen.formatChord("f#h/a"), "F#m7b5/A");
+    assert.equal(gen.formatChord("xx"), null);
+    const halves = [["C", ""], ["", "G7"], ["", ""], ["Dm7,G7", ""], ["C", "Am,F"]];
+    const bars = gen.halvesToBars(halves, "C");
+    assert.deepEqual(bars, ["C", "C G7", "", "Dm7 G7 G7 G7", "C C Am F"]);
+    assert.ok(bars.every(x => gen.parseBar(x)));
+    assert.deepEqual(gen.halvesToBars(bars.map(gen.barToHalves), "C"), bars);
+});

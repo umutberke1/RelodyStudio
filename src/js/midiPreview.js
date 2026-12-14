@@ -86,8 +86,8 @@ function drumVoice(p, kit) {
 const hz = p => 440 * 2 ** ((p - 69) / 12);
 const VIB_CENTS = 60;   // vibrato derinliği 1 iken ± sapma (cent)
 
-export function createPreview({ onEnded } = {}) {
-    let ctx = null;
+export function createPreview({ onEnded, context = null } = {}) {
+    let ctx = context;
     let run = null;   // { bus, startAt, offset, timer, tracks, origin }
 
     const ensure = () => (ctx ||= new AudioContext({ latencyHint: "playback" }));
@@ -395,10 +395,10 @@ export function createPreview({ onEnded } = {}) {
      * originalLevel / midiLevel: 0–1, duration: sn, loop: { start, end } | null,
      * metronome: { bpm, firstBeat } | null
      */
-    function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration, loop = null, metronome = null }) {
+    function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration, loop = null, metronome = null, offline = false }) {
         stop();
         ensure();
-        if (ctx.state === "suspended") ctx.resume();
+        if (!offline && ctx.state === "suspended") ctx.resume();
         const bus = ctx.createGain();
         bus.gain.value = 0.9;
         const comp = ctx.createDynamicsCompressor();
@@ -411,13 +411,15 @@ export function createPreview({ onEnded } = {}) {
         const origBus = ctx.createGain();
         origBus.gain.value = originalLevel;
         origBus.connect(bus);
-        const startAt = ctx.currentTime + 0.06;
+        const startAt = offline ? 0 : ctx.currentTime + 0.06;
         const runTracks = tracks.map(t => ({ ...channel(t, midiBus), i: firstIndex(t.notes, offset) }));
         run = {
             bus, comp, midiBus, origBus, clickBus: bus, startAt, offset, segments: [{ startAt, offset }], tracks: runTracks,
             originals: originals.map(o => ({ ...o })), origins: [], duration, loop, metronome, beat: firstBeatIndex(metronome, offset), timer: 0
         };
         startOriginals(startAt, offset);
+        // Sessiz işleme (dışa aktarma): zamanlayıcı yerine çağıran, pencere pencere besler.
+        if (offline) return scheduleSegment;
         schedule();
         run.timer = setInterval(schedule, TICK_MS);
     }
@@ -502,4 +504,14 @@ export function createPreview({ onEnded } = {}) {
         async decode(arrayBuffer) { return ensure().decodeAudioData(arrayBuffer); },
         close() { stop(); ctx?.close(); ctx = null; }
     };
+}
+
+/** İzleri çalmadan ses tamponuna işler (stereo). */
+export function renderMix({ tracks, duration, sampleRate = 44100 }) {
+    const context = new OfflineAudioContext(2, Math.ceil(duration * sampleRate), sampleRate);
+    const feed = createPreview({ context }).play({ tracks, offset: 0, duration, offline: true });
+    // Binlerce osilatör baştan kurulursa işleme çok yavaşlar: her saniye yalnız sıradaki iki saniye kurulur.
+    feed(0, 2);
+    for (let at = 1; at < duration; at++) context.suspend(at).then(() => { feed(at, at + 2); context.resume(); });
+    return context.startRendering();
 }
