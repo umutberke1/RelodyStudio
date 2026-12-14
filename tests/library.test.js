@@ -256,7 +256,7 @@ test("deleted stem files are detected; missing ones can be dropped or the record
 test("studio compositions live in their own folder, old ones are moved there", async () => {
     const made = await library.createComposition({ name: "Klasör denemesi", arrangement: { sections: [{}] } });
     const projects = path.join(library.getRoot(), "Projects");   // önceki testler kitaplığı taşır
-    const studioDir = path.join(projects, "MIDI Studio");
+    const studioDir = path.join(library.getRoot(), "MIDI Studio");   // Projects ile aynı seviyede
     assert.equal(path.dirname(library.projectDir(made.id)), studioDir);
     await library.rename(made.id, "Yeni klasör");
     assert.equal(library.projectDir(made.id), path.join(studioDir, "Yeni klasör"));
@@ -264,5 +264,11 @@ test("studio compositions live in their own folder, old ones are moved there", a
     await fs.rename(library.projectDir(made.id), path.join(projects, "Yeni klasör"));   // eski düzen
     await library.init(library.getRoot(), { trash: p => fs.rm(p, { recursive: true, force: true }) });
     assert.equal(library.projectDir(made.id), path.join(studioDir, "Yeni klasör"));
+
+    await fs.mkdir(path.join(projects, "MIDI Studio"));   // ara düzen: Projects\MIDI Studio
+    await fs.rename(library.projectDir(made.id), path.join(projects, "MIDI Studio", "Yeni klasör"));
+    await library.init(library.getRoot(), { trash: p => fs.rm(p, { recursive: true, force: true }) });
+    assert.equal(library.projectDir(made.id), path.join(studioDir, "Yeni klasör"));
+    await assert.rejects(fs.access(path.join(projects, "MIDI Studio")));
     await library.remove(made.id);
 });

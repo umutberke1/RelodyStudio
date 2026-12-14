@@ -36,8 +36,9 @@ let isBusy = () => false;
 const index = new Map();     // proje id → klasör adı (Projects altında)
 const queues = new Map();
 
-// MIDI Stüdyo çalışmaları Projects içinde kendi klasöründe durur; index değerleri Projects'e göre yoldur.
-const STUDIO_DIR = "MIDI Studio";
+// MIDI Stüdyo çalışmaları Projects'in yanındaki kendi klasöründe durur; index değerleri Projects'e göre yoldur.
+const STUDIO_DIR = path.join("..", "MIDI Studio");
+const OLD_STUDIO_DIR = "MIDI Studio";   // kısa süre Projects'in içindeydi
 
 async function init(dir, options = {}) {
     root = path.resolve(dir);
@@ -49,30 +50,23 @@ async function init(dir, options = {}) {
     await moveCompositions();
 }
 
-/** Eski düzende doğrudan Projects altında duran stüdyo çalışmalarını kendi klasörlerine taşır. */
+/** Projects altında (ya da eski Projects\MIDI Studio'da) duran stüdyo çalışmalarını yeni klasörlerine taşır. */
 async function moveCompositions() {
     for (const [id, folder] of [...index]) {
-        if (path.dirname(folder) !== ".") continue;
+        if (path.dirname(folder) === STUDIO_DIR) continue;
         try {
             const project = JSON.parse(await fs.readFile(path.join(projectsRoot(), folder, PROJECT_FILE), "utf8"));
-            const clash = folder.toLowerCase() === STUDIO_DIR.toLowerCase();   // aynı adlı şarkı klasörün yerini tutmasın
-            if (project.kind !== "composition" && !clash) continue;
-            const parent = project.kind === "composition" ? STUDIO_DIR : "";
-            if (clash) {
-                const aside = uniqueFolder(folder);
-                await fs.rename(path.join(projectsRoot(), folder), path.join(projectsRoot(), aside));
-                index.set(id, aside);
-                if (!parent) continue;
-            }
-            await fs.mkdir(path.join(projectsRoot(), parent), { recursive: true });
-            const next = path.join(parent, uniqueFolder(project.name, null, parent));
-            await fs.rename(path.join(projectsRoot(), index.get(id)), path.join(projectsRoot(), next));
+            if (project.kind !== "composition") continue;
+            await fs.mkdir(path.join(projectsRoot(), STUDIO_DIR), { recursive: true });
+            const next = path.join(STUDIO_DIR, uniqueFolder(project.name, null, STUDIO_DIR));
+            await fs.rename(path.join(projectsRoot(), folder), path.join(projectsRoot(), next));
             index.set(id, next);
         } catch (err) {
             // Klasör açıksa yerinde kalır, yine çalışır; sonraki açılışta yeniden denenir.
             console.warn("Composition move skipped:", err.code || err.message);
         }
     }
+    await fs.rmdir(path.join(projectsRoot(), OLD_STUDIO_DIR)).catch(() => {});   // yalnızca boşsa silinir
 }
 
 const getRoot = () => root;
@@ -87,7 +81,7 @@ function assertId(id) {
 /** Projects klasörünü tarar, kimlik → klasör eşlemesini yeniler. */
 async function scan() {
     index.clear();
-    for (const parent of ["", STUDIO_DIR]) {
+    for (const parent of ["", STUDIO_DIR, OLD_STUDIO_DIR]) {
         const entries = await fs.readdir(path.join(projectsRoot(), parent), { withFileTypes: true }).catch(() => []);
         for (const e of entries) {
             if (!e.isDirectory()) continue;
@@ -170,11 +164,10 @@ function cleanName(name) {
     return s;
 }
 
-/** `parent` (Projects ya da içindeki stüdyo klasörü) altında boş bir klasör adı: "Şarkı", varsa "Şarkı (2)" ... */
+/** `parent` (Projects ya da stüdyo klasörü) altında boş bir klasör adı: "Şarkı", varsa "Şarkı (2)" ... */
 function uniqueFolder(name, except = null, parent = "") {
     const base = safeName(name);
-    const taken = n => n.toLowerCase() !== except?.toLowerCase()
-        && ((!parent && n.toLowerCase() === STUDIO_DIR.toLowerCase()) || fsSync.existsSync(path.join(projectsRoot(), parent, n)));
+    const taken = n => n.toLowerCase() !== except?.toLowerCase() && fsSync.existsSync(path.join(projectsRoot(), parent, n));
     let folder = base;
     for (let i = 2; taken(folder); i++) folder = `${base} (${i})`;
     return folder;
@@ -734,7 +727,9 @@ async function relocate(target) {
     if (next.toLowerCase().startsWith(root.toLowerCase() + path.sep)) throw Object.assign(new Error("Inside current library"), { code: "INSIDE" });
     const nextProjects = path.join(next, PROJECTS);
     const existing = await fs.readdir(nextProjects).catch(() => []);
-    if (existing.length) {
+    const compositions = await fs.readdir(path.join(nextProjects, STUDIO_DIR)).catch(() => []);
+    if (existing.length || compositions.length) {
+        await fs.mkdir(nextProjects, { recursive: true });
         root = next;
         await scan();
         return { root, mode: "opened", moved: 0 };
