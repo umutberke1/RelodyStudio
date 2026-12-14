@@ -113,7 +113,9 @@
 .ws-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface-0); }
 .ws-seg button { height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: var(--fs-sm) var(--font-ui); cursor: pointer; }
 .ws-seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
-.ws-chord-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.ws-chord-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
+.ws-chord-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding-left: 4px; border-left: 2px solid var(--line-strong); }
+.ws-chord-bar span { grid-column: 1 / -1; font-size: var(--fs-xs); color: var(--text-3); }
 .ws-chord-grid input { min-width: 0; width: 100%; height: 30px; padding: 0 4px; text-align: center; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-0); color: var(--text-1); font: var(--fs-sm) var(--font-mono); }
 .ws-chord-grid input[aria-invalid="true"] { border-color: var(--danger); }
 .ws-buttons { display: flex; flex-wrap: wrap; gap: var(--sp-1); }

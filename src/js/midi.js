@@ -466,7 +466,8 @@ function openGenerate(project) {
     const home = () => { const [k, mode] = form.elements.key.value.split(":"); return { key: Number(k), mode }; };
     const auto = () => gen.autoChart({ ...home(), style: form.elements.style.value, bars: barCount() });
     form.querySelector('[data-gen="chart"]').addEventListener("click", () => {
-        openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), chart, auto, apply: next => { chart = next; showChart(); } });
+        const { key, mode } = home(), tonic = gen.KEY_NAMES[key] + (mode === "minor" ? "m" : "");
+        openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), tonic, chart, auto, apply: next => { chart = next; showChart(); } });
     });
     form.addEventListener("change", e => {
         if (e.target.name === "bars" && chart) { chart = fitChart(chart); showChart(); }
@@ -508,23 +509,25 @@ function openGenerate(project) {
 const PARTS = ["drums", "bass", "chords", "melody"];
 
 /**
- * Akor şeması (Band-in-a-Box gibi): her ölçüye akor yazılır ya da tarza göre doldurulur.
+ * Akor şeması (Band-in-a-Box gibi): her ölçü iki hücredir (1. ve 3. vuruş); akorlar klavyeyle art arda yazılır
+ * (Enter: sonraki hücre, ok tuşları: gezinme, Ctrl+Enter: uygula) ya da tarza göre doldurulur.
  * apply(null): şema kaldırılır, tarzın kendi yürüyüşü kullanılır.
  */
-function openChordSheet({ owner, bars, chart, auto, apply }) {
+function openChordSheet({ owner, bars, tonic, chart, auto, apply }) {
     const dlg = owner.createElement("dialog");
     dlg.className = "dialog dialog-wide dialog-chart";
     dlg.setAttribute("aria-labelledby", "chord-chart-title");
+    const cell = (bar, half) => `<input type="text" spellcheck="false" autocomplete="off" maxlength="24" aria-label="${escapeHtml(t(`midi.gen.chart.beat${half * 2 + 1}`, { n: bar + 1 }))}">`;
     dlg.innerHTML = `
         <form method="dialog" class="export-form">
             <h2 id="chord-chart-title" class="dialog-title">${escapeHtml(t("midi.gen.chart.title"))}</h2>
             <p class="dialog-note">${escapeHtml(t("midi.gen.chart.body"))}</p>
             <div class="chord-chart">${Array.from({ length: bars }, (_, i) => `
-                <label class="chord-bar">
-                    <span class="chord-num">${i + 1}</span>
-                    <input type="text" spellcheck="false" autocomplete="off" maxlength="32" value="${escapeHtml(chart?.[i] ?? "")}" aria-label="${escapeHtml(t("midi.gen.chart.bar", { n: i + 1 }))}">
-                </label>`).join("")}
+                <div class="chord-bar">
+                    <span class="chord-num">${i + 1}</span>${cell(i, 0)}${cell(i, 1)}
+                </div>`).join("")}
             </div>
+            <p class="field-hint">${escapeHtml(t("midi.gen.chart.keys"))}</p>
             <button class="btn chord-auto" type="button" data-chart="auto">${escapeHtml(t("midi.gen.chart.auto"))}</button>
             <div class="dialog-actions">
                 <button class="btn" value="clear" formnovalidate>${escapeHtml(t("midi.gen.chart.clear"))}</button>
@@ -533,20 +536,39 @@ function openChordSheet({ owner, bars, chart, auto, apply }) {
             </div>
         </form>`;
     const inputs = [...dlg.querySelectorAll("input")];
-    const check = input => input.setCustomValidity(gen.parseBar(input.value) ? "" : t("midi.gen.chart.invalid"));
+    const check = input => input.setCustomValidity(gen.validCell(input.value) ? "" : t("midi.gen.chart.invalid"));
+    /** "cm7" → "Cm7": hücreden çıkarken yazım düzeltilir; tanınmayan olduğu gibi kalır. */
+    const tidy = input => { input.value = gen.tidyCell(input.value); check(input); };
+    const fill = list => list.flatMap(gen.barToHalves).forEach((x, i) => { inputs[i].value = x; check(inputs[i]); });
+    if (chart) fill(chart);
+    const go = i => inputs[i]?.focus();
     dlg.addEventListener("input", e => check(e.target));
-    inputs.forEach(check);
-    dlg.querySelector('[data-chart="auto"]').addEventListener("click", () => {
-        auto().forEach((x, i) => { inputs[i].value = x; check(inputs[i]); });
+    dlg.addEventListener("change", e => tidy(e.target));
+    // Hücreye gelince yazı seçilir: yeni akor eskisinin üstüne yazılır.
+    dlg.addEventListener("focusin", e => { if (e.target.tagName === "INPUT") e.target.select(); });
+    dlg.addEventListener("keydown", e => {
+        const i = inputs.indexOf(e.target);
+        if (i < 0) return;
+        const { selectionStart: from, selectionEnd: to, value } = e.target;
+        if (e.key === "Enter") {
+            e.preventDefault();
+            if (e.ctrlKey || e.metaKey) dlg.querySelector('button[value="ok"]').click();
+            else go(i + 1);
+            return;
+        }
+        // Sol/sağ yalnızca imleç uçtayken (ya da yazının tamamı seçiliyken) hücre değiştirir; yukarı/aşağı bir satır atlar.
+        const step = e.key === "ArrowUp" ? -8 : e.key === "ArrowDown" ? 8
+            : e.key === "ArrowLeft" && from === 0 ? -1 : e.key === "ArrowRight" && to === value.length ? 1 : 0;
+        if (step) { e.preventDefault(); go(i + step); }
     });
-    // Enter "Uygula" demektir (formdaki ilk düğme "kaldır" olduğundan elle yönlendirilir).
-    dlg.querySelector("form").addEventListener("keydown", e => {
-        if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); dlg.querySelector('button[value="ok"]').click(); }
-    });
+    dlg.querySelector('[data-chart="auto"]').addEventListener("click", () => { fill(auto()); go(0); });
     dlg.addEventListener("close", () => {
-        const values = inputs.map(i => i.value.trim());
-        if (dlg.returnValue === "ok") apply(values.some(Boolean) ? values : null);
-        else if (dlg.returnValue === "clear") apply(null);
+        if (dlg.returnValue === "ok") {
+            inputs.forEach(tidy);
+            const halves = Array.from({ length: bars }, (_, i) => [inputs[i * 2].value, inputs[i * 2 + 1].value]);
+            const values = gen.halvesToBars(halves, tonic);
+            apply(values.some(Boolean) ? values : null);
+        } else if (dlg.returnValue === "clear") apply(null);
         dlg.remove();
     }, { once: true });
     owner.body.append(dlg);

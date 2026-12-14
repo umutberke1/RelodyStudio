@@ -159,7 +159,7 @@ const QUALITIES = {
     9: [0, 4, 7, 10, 14], maj9: [0, 4, 7, 11, 14], m9: [0, 3, 7, 10, 14], add9: [0, 4, 7, 14], dim: [0, 3, 6], dim7: [0, 3, 6, 9],
     m7b5: [0, 3, 6, 10], aug: [0, 4, 8], sus2: [0, 2, 7], sus4: [0, 5, 7], "7sus4": [0, 5, 7, 10], 5: [0, 7]
 };
-const ALIASES = { maj: "", M: "", min: "m", "-": "m", M7: "maj7", "Δ": "maj7", min7: "m7", "-7": "m7", "°": "dim", "°7": "dim7", "ø": "m7b5", "+": "aug", sus: "sus4" };
+const ALIASES = { maj: "", M: "", min: "m", "-": "m", M7: "maj7", "Δ": "maj7", min7: "m7", "-7": "m7", "°": "dim", "°7": "dim7", "ø": "m7b5", "+": "aug", sus: "sus4", j: "maj7", j7: "maj7", h: "m7b5", o: "dim", o7: "dim7" };
 const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const notePc = text => mod12(NOTE_PC[text[0].toUpperCase()] + (text[1] === "#" ? 1 : text[1] === "b" ? -1 : 0));
 
@@ -176,6 +176,50 @@ export function parseChord(text) {
 export function parseBar(text) {
     const chords = String(text ?? "").trim().split(/\s+/).filter(Boolean).map(parseChord);
     return chords.length > 4 || chords.includes(null) ? null : chords;
+}
+
+/** Yazımı düzeltir: "bbj" → "Bbmaj7", "f#h" → "F#m7b5"; tanınmazsa null. */
+export function formatChord(text) {
+    const chord = parseChord(text);
+    if (!chord) return null;
+    const [head, bass] = text.split("/"), root = /^[A-Ga-g][#b]?/.exec(head)[0];
+    const cap = note => note[0].toUpperCase() + note.slice(1);
+    return cap(root) + chord.quality + (bass ? `/${cap(bass)}` : "");
+}
+
+/* Şema penceresi her ölçüyü iki yarıya böler (1. ve 3. vuruş); bir yarıya virgülle iki akor yazılabilir. */
+export const halfChords = text => String(text ?? "").split(/[\s,]+/).filter(Boolean);
+
+/** Bir hücre en çok iki tanınan akor alır (boş da olur). */
+export function validCell(text) {
+    const list = halfChords(text);
+    return list.length <= 2 && list.every(parseChord);
+}
+
+/** "cm7 g7" → "Cm7,G7": yazım düzeltilir; tanınmayan olduğu gibi kalır. */
+export const tidyCell = text => halfChords(text).map(x => formatChord(x) ?? x).join(",");
+
+/** Ölçü yazısı → [ilk yarı, ikinci yarı]. */
+export function barToHalves(text) {
+    const c = halfChords(text);
+    const pair = (a, b) => (a === b ? a : `${a},${b}`);
+    if (c.length < 3) return [c[0] ?? "", c[1] ?? ""];
+    return c.length === 3 ? [c[0], pair(c[1], c[2])] : [pair(c[0], c[1]), pair(c[2], c[3])];
+}
+
+/** Yarılar → ölçü yazıları. Boş yarı önceki akoru sürdürür; en baştaki boşluk tonik akorudur. */
+export function halvesToBars(halves, tonic) {
+    let held = tonic;
+    return halves.map(([first, second]) => {
+        const a = halfChords(first), b = halfChords(second);
+        if (!a.length && !b.length) return "";
+        const beats = a.length ? [a[0], a[1] ?? a[0]] : [held, held];
+        beats.push(b[0] ?? beats[1], b[1] ?? b[0] ?? beats[1]);
+        held = beats[3];
+        const [w, x, y, z] = beats;
+        if (w !== x || y !== z) return beats.join(" ");
+        return w === y ? w : `${w} ${y}`;
+    });
 }
 
 /** Akor sayısına göre ölçünün vuruş paylaşımı. */

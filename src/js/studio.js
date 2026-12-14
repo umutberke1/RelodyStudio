@@ -4,7 +4,7 @@
 import { t, formatDuration, formatClock, formatDate } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast, openMenu } from "./ui.js";
 import { DRUM_KIT_KEYS, INSTRUMENT_KEYS } from "./midiPreview.js";
-import { STYLES, STYLE_KEYS, KEY_NAMES } from "./midiGenerate.js";
+import { STYLES, STYLE_KEYS, KEY_NAMES, barToHalves, halvesToBars, validCell, tidyCell } from "./midiGenerate.js";
 import { exportAudio, AUDIO_FORMATS } from "./studioAudio.js";
 import * as song from "./songBuilder.js";
 import * as midi from "./midi.js";
@@ -28,6 +28,8 @@ let drag = null;            // sürüklenen bölüm kimliği
 let notesTimer = 0;
 let resize = null;
 const picked = new Map();   // çalışma kimliği → { section, part }
+const chordEdits = new Map();   // "bölüm:ölçü" → [1. vuruş, 3. vuruş]: yazılmış ama henüz işlenmemiş akorlar
+let painting = false;       // denetçi yeniden çizilirken düşen odak olayları sayılmaz
 
 export function init(h) { host = h; }
 
@@ -355,6 +357,8 @@ export function mount(el, project) {
             <aside class="ws-inspector" data-studio="inspector" aria-label="${escapeHtml(t("studio.inspector"))}"></aside>
         </div>`;
     el.addEventListener("keydown", onKey);
+    el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", onFocusOut);
     el.addEventListener("input", onInput);
     el.addEventListener("contextmenu", onContext);
     el.addEventListener("dragstart", onDrag);
@@ -459,13 +463,22 @@ function renderSummary(project) {
 
 function render(project = current()) {
     if (!ws || !project || project.id !== projectId) return;
-    const focus = ws.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+    const active = ws.contains(document.activeElement) ? document.activeElement : null;
+    const focus = active?.dataset.focus ?? null;
+    const typing = active?.name === "studio-bar" ? { value: active.value, from: active.selectionStart, to: active.selectionEnd } : null;
+    painting = true;
     renderSummary(project);
     ws.querySelector('[name="studio-key"]').value = `${project.arrangement.key}:${project.arrangement.mode}`;
     ws.querySelector('[data-studio-action="add"]').disabled = project.arrangement.sections.length >= MAX_SECTIONS;
     renderTimeline();
     renderInspector();
-    if (focus) ws.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
+    const next = focus ? ws.querySelector(`[data-focus="${focus}"]`) : null;
+    next?.focus({ preventScroll: true });
+    if (next && typing) {
+        next.value = typing.value;
+        next.setSelectionRange(typing.from, typing.to);
+    }
+    painting = false;
 }
 
 function renderTimeline() {
@@ -570,7 +583,81 @@ function chordBars(section) {
     return Array.from({ length: section.bars }, (_, i) => (chart.length ? chart[i % chart.length] : ""));
 }
 /** Tek ölçülük çok akorlu yazı "|" olmadan ölçülere bölünürdü; "%" ölçüsüyle korunur. */
-const chartText = bars => (bars.length === 1 && /\s/.test(bars[0]) ? `${bars[0]} | %` : song.joinChart(bars));
+const chartText = bars => {
+    if (!bars.some(Boolean)) return "";
+    const list = bars.map(x => x || "%");   // sondaki boş ölçüler yazıda kaybolmasın
+    return list.length === 1 && /\s/.test(list[0]) ? `${list[0]} | %` : song.joinChart(list);
+};
+
+/* ---------------- Akor yazımı (Band-in-a-Box gibi) ---------------- */
+
+/** Boş ilk yarının sürdüreceği akor: önceki ölçülerde en son yazılan, yoksa tonik. */
+function heldChord(arr, bars, index) {
+    for (let i = index - 1; i >= 0; i--) {
+        const chords = bars[i].replace(/%/g, "").trim().split(/\s+/).filter(Boolean);
+        if (chords.length) return chords.at(-1);
+    }
+    return KEY_NAMES[arr.key] + (arr.mode === "minor" ? "m" : "");
+}
+
+/** Hücreden çıkarken (ya da Enter'da) yazımı düzeltir ve ölçüyü sıraya alır. */
+function commitCell(input) {
+    input.value = tidyCell(input.value);
+    if (input.value === input.dataset.saved && !chordEdits.size) return;
+    const cells = [...input.parentElement.querySelectorAll("input")];
+    const { section } = selection(current().arrangement);
+    const key = `${section.id}:${input.dataset.bar}`;
+    if (cells.every(c => c.value === c.dataset.saved)) { chordEdits.delete(key); return; }
+    chordEdits.set(key, cells.map(c => c.value));
+    const valid = validCell(input.value);
+    input.setAttribute("aria-invalid", String(!valid));
+    if (!valid) { toast(t("midi.gen.chart.invalid"), { error: true }); return; }
+    flushChords().catch(err => { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); });
+}
+
+let flushing = false;
+/** Sıradaki akorları tek adımda işler; üretim sürerken yazılanlar bir sonraki turda eklenir. */
+async function flushChords() {
+    if (flushing) return;
+    flushing = true;
+    try {
+        for (;;) {
+            const ready = [...chordEdits].filter(([, cells]) => cells.every(validCell));
+            if (!ready.length || !projectId) return;
+            if (busy) { await new Promise(r => setTimeout(r, 80)); continue; }
+            const { sections } = current().arrangement;
+            const indices = [...new Set(ready.map(([k]) => sections.findIndex(s => s.id === k.split(":")[0])))].filter(i => i >= 0);
+            const done = () => { for (const [k, cells] of ready) if (chordEdits.get(k) === cells) chordEdits.delete(k); };
+            if (!indices.length) { done(); continue; }
+            await change(a => {
+                for (const i of indices) {
+                    const s = a.sections[i], bars = chordBars(s);
+                    for (const [k, cells] of ready.filter(([k]) => k.startsWith(`${s.id}:`)).sort((x, y) => x[0].split(":")[1] - y[0].split(":")[1])) {
+                        const bar = Number(k.split(":")[1]);
+                        if (bar < bars.length) bars[bar] = halvesToBars([cells], heldChord(a, bars, bar))[0];
+                    }
+                    s.chords = chartText(bars);
+                }
+                done();
+            }, generateInto(indices, ["bass", "chords", "melody"]));
+        }
+    } finally { flushing = false; }
+}
+
+function onFocusIn(e) { if (e.target.name === "studio-bar") e.target.select(); }
+function onFocusOut(e) { if (!painting && e.target.name === "studio-bar" && e.target.isConnected) commitCell(e.target); }
+
+/** Enter: sonraki hücre; yukarı/aşağı: bir satır; sol/sağ: imleç uçtaysa komşu hücre. */
+function onCellKey(e) {
+    const cells = [...ws.querySelectorAll('input[name="studio-bar"]')], i = cells.indexOf(e.target);
+    const { selectionStart: from, selectionEnd: to, value } = e.target;
+    const step = e.key === "Enter" ? 1 : e.key === "ArrowUp" ? -4 : e.key === "ArrowDown" ? 4
+        : e.key === "ArrowLeft" && from === 0 ? -1 : e.key === "ArrowRight" && to === value.length ? 1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    if (cells[i + step]) cells[i + step].focus();
+    else if (e.key === "Enter") commitCell(e.target);
+}
 
 function renderInspector() {
     const arr = current().arrangement;
@@ -594,9 +681,15 @@ function renderInspector() {
         </div>
         <div class="ws-field">
             <div class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.chords"))}</span>${act("chords-auto", "studio.chords.auto", { cls: "btn-ghost" })}</div>
-            <div class="ws-chord-grid">${chordBars(sec).map((c, i) => `
-                <input type="text" name="studio-bar" data-bar="${i}" data-focus="bar-${i}" value="${escapeHtml(c)}" maxlength="32" spellcheck="false" autocomplete="off"
-                    aria-label="${escapeHtml(t("midi.gen.chart.bar", { n: i + 1 }))}" aria-invalid="${!song.chartValid(`${c} |`)}">`).join("")}</div>
+            <div class="ws-chord-grid">${chordBars(sec).map((c, i) => {
+                const saved = barToHalves(c.replace(/%/g, "")), typed = chordEdits.get(`${sec.id}:${i}`) ?? saved;
+                return `
+                <div class="ws-chord-bar"><span>${i + 1}</span>${[0, 1].map(h => `
+                    <input type="text" name="studio-bar" data-bar="${i}" data-focus="bar-${i}-${h}" data-saved="${escapeHtml(saved[h])}" value="${escapeHtml(typed[h])}" maxlength="24" spellcheck="false" autocomplete="off"
+                        aria-label="${escapeHtml(t(`midi.gen.chart.beat${h * 2 + 1}`, { n: i + 1 }))}" aria-invalid="${!validCell(typed[h])}">`).join("")}
+                </div>`;
+            }).join("")}</div>
+            <p class="field-hint">${escapeHtml(t("studio.chords.keys"))}</p>
         </div>
         ${part && sec.parts[part] ? `
         <div class="ws-field ws-clip-box">
@@ -901,6 +994,7 @@ function onContext(e) {
 
 /** Zaman çizelgesi klavyesi: ← → bölüm seç, Alt ile taşı, Delete sil, Ctrl+D çoğalt, Enter dinle, Boşluk çal. */
 function onKey(e) {
+    if (e.target.name === "studio-bar") return onCellKey(e);
     if (e.defaultPrevented || !e.target.closest(".ws-scroll") || e.target.closest("select, input")) return;
     const arr = current().arrangement;
     const { index, part } = selection(arr);
@@ -997,14 +1091,7 @@ export async function handleChange(e) {
             if (hadChords) s.chords = chartText(chordBars(s));
         }, id);
     } else if (name === "studio-bar") {
-        if (!song.chartValid(`${value} |`)) {
-            e.target.setAttribute("aria-invalid", "true");
-            toast(t("midi.gen.chart.invalid"), { error: true });
-            return true;
-        }
-        const bars = chordBars(arr.sections[index]);
-        bars[Number(e.target.dataset.bar)] = value.trim();
-        await change(a => { a.sections[index].chords = chartText(bars); }, generateInto([index], ["bass", "chords", "melody"]));
+        // Akor hücreleri odak ve Enter olaylarıyla işlenir (commitCell).
     } else if (name !== "studio-add-type" && name !== "studio-volume") return false;
     return true;
 }
