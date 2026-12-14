@@ -89,7 +89,7 @@ export const STYLES = {
 export const STYLE_KEYS = Object.keys(STYLES);
 
 /** Tekrarlanabilir sonuç için tohumlu rastgele sayı üreticisi (mulberry32). */
-function rng(seed) {
+export function rng(seed) {
     let a = seed >>> 0;
     return () => {
         a = (a + 0x6d2b79f5) >>> 0;
@@ -111,7 +111,7 @@ function chordTones(scale, root, degree, seventh) {
 }
 
 /** Akoru hedef ortalamaya en yakın çevrime yerleştirir; önceki akordan en az hareketle (ses yürütme). */
-function voice(tones, center, prev) {
+export function voice(tones, center, prev) {
     let best = null, bestCost = Infinity;
     for (let inv = 0; inv < tones.length; inv++) {
         const v = tones.map((p, i) => p + (i < inv ? 12 : 0));

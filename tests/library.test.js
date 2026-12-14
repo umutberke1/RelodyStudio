@@ -163,6 +163,34 @@ test("generated MIDI tracks are added, numbered and removable", async () => {
     assert.deepEqual((await library.readMidi(p.id)).tracks.map(t => t.key), ["g2"]);
 });
 
+test("MIDI channel order and groups are saved", async () => {
+    const [p] = await library.list();
+    await library.addMidiTrack(p.id, { name: "a", notes: [], empty: true });
+    await library.addMidiTrack(p.id, { name: "b", notes: [], empty: true });
+    const [x, y, z] = (await library.readMidi(p.id)).tracks.map(t => t.key);
+    await library.updateMidi(p.id, { layout: [{ id: "c1", name: "Grup", keys: [z, x, "yok"] }, { id: "bad", keys: [y] }] });
+    let data = await library.readMidi(p.id);
+    assert.deepEqual(data.tracks.map(t => [t.key, t.group]), [[z, "c1"], [x, "c1"], [y, undefined]]);
+    assert.deepEqual(data.groups, [{ id: "c1", name: "Grup", collapsed: false }]);
+    await library.updateMidi(p.id, { layout: [{ id: "c1", name: "Grup", color: "teal", keys: [z, x] }, { key: y }] });
+    assert.equal((await library.readMidi(p.id)).groups[0].color, "teal");
+    await library.updateMidi(p.id, { layout: [{ key: x }, { key: y }, { key: z }] });
+    data = await library.readMidi(p.id);
+    assert.deepEqual([data.tracks.map(t => t.key), data.groups], [[x, y, z], []]);
+});
+
+test("tracks created together are grouped", async () => {
+    const [p] = await library.list();
+    const first = await library.addMidiTrack(p.id, { name: "a", notes: [], empty: true }, { group: { name: "Pop" } });
+    const second = await library.addMidiTrack(p.id, { name: "b", notes: [], empty: true }, { group: { id: first.group } });
+    assert.equal(second.group, first.group);
+    let data = await library.readMidi(p.id);
+    assert.deepEqual(data.tracks.slice(-2).map(t => t.group), [first.group, first.group]);
+    assert.equal(data.groups.at(-1).name, "Pop");
+    await library.addMidiTrack(p.id, { name: "c", notes: [], empty: true }, { group: { name: "Pop" } });
+    assert.equal((await library.readMidi(p.id)).groups.at(-1).name, "Pop 2");
+});
+
 test("deleted MIDI notes are detected, restored from backup or forgotten", async () => {
     const [p] = await library.list();
     await library.setMidi(p.id, {

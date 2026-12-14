@@ -488,6 +488,32 @@ function cleanNotes(list) {
     return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
 }
 
+/**
+ * Kanal sırası ve grupları: [{ key } | { id, name, collapsed, keys }]. İzler bu sıraya dizilir;
+ * düzende adı geçmeyen iz silinmez, grupsuz olarak sona eklenir.
+ */
+function applyLayout(data, layout) {
+    const left = new Map(data.tracks.map(t => [t.key, t]));
+    const tracks = [], groups = [];
+    const take = (key, group) => {
+        const track = left.get(key);
+        if (!track) return;
+        left.delete(key);
+        if (group) track.group = group; else delete track.group;
+        tracks.push(track);
+    };
+    for (const item of layout) {
+        if (!Array.isArray(item?.keys)) take(item?.key);
+        else if (/^c\d{1,6}$/.test(item.id) && !groups.some(g => g.id === item.id)) {
+            groups.push({ id: item.id, name: String(item.name ?? "").slice(0, 40), collapsed: item.collapsed === true, ...(/^[a-z]{1,12}$/.test(item.color) ? { color: item.color } : {}) });
+            for (const key of item.keys) take(key, item.id);
+        }
+    }
+    for (const key of [...left.keys()]) take(key);
+    data.tracks = tracks;
+    data.groups = groups;
+}
+
 /** Kullanıcının düzelttiği tempo (40–240 BPM), nota düzenlemeleri ve iz enstrümanları. */
 const updateMidi = (id, patch) => serialize(id, async () => {
     const data = await readMidi(id);
@@ -506,6 +532,8 @@ const updateMidi = (id, patch) => serialize(id, async () => {
         if (Array.isArray(ed.notes)) tr.notes = cleanNotes(ed.notes);
         if (typeof ed.instrument === "string" && /^[a-z]{1,16}$/.test(ed.instrument)) tr.instrument = ed.instrument;
     }
+    if (Array.isArray(patch?.layout)) applyLayout(data, patch.layout);
+    if (data.groups) data.groups = data.groups.filter(g => data.tracks.some(t => t.group === g.id));
     await writeMidiData(id, data);
     const project = await readProject(id);
     project.midi = midiSummary(data);
@@ -520,6 +548,7 @@ const MAX_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı va
  * "MIDI oluştur" ile üretilen notaları yeni bir iz olarak ekler; projede henüz nota yoksa
  * verilen tempoyla yeni bir nota verisi başlatır. track: { name, instrument, drum?, notes, empty? }
  * empty: elle eklenen boş kanal ("+" düğmesi); notaları sonradan kalemle çizilir.
+ * opts.group: { name } yeni grup açar (kimliği sonuçta döner), { id } var olan gruba katar.
  */
 const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
     const project = await readProject(assertId(id));
@@ -539,12 +568,20 @@ const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
     const n = 1 + Math.max(0, ...data.tracks.map(t => Number(/^g(\d+)$/.exec(t.key)?.[1] ?? 0)));
     const key = `g${n}`;
     const instrument = typeof track.instrument === "string" && /^[a-z]{1,16}$/.test(track.instrument) ? track.instrument : undefined;
-    data.tracks.push({ key, name: String(track.name ?? "").slice(0, 60), ...(instrument ? { instrument } : {}), ...(drum ? { drum } : {}), notes });
+    let group = data.groups?.find(g => g.id === opts.group?.id)?.id;
+    if (!group && typeof opts.group?.name === "string") {
+        group = `c${1 + Math.max(0, ...(data.groups ?? []).map(g => Number(g.id.slice(1))))}`;
+        const base = opts.group.name.slice(0, 36), taken = new Set((data.groups ?? []).map(g => g.name));
+        let name = base;
+        for (let i = 2; taken.has(name); i++) name = `${base} ${i}`;   // aynı tarzdan ikinci üretim: "Pop 2"
+        data.groups = [...(data.groups ?? []), { id: group, name, collapsed: false }];
+    }
+    data.tracks.push({ key, name: String(track.name ?? "").slice(0, 60), ...(instrument ? { instrument } : {}), ...(drum ? { drum } : {}), ...(group ? { group } : {}), notes });
     await writeMidiData(id, data);
     project.midi = midiSummary(data);
     project.updatedAt = now;
     await writeProject(project);
-    return { project: await withStatus(project), key };
+    return { project: await withStatus(project), key, group };
 });
 
 /** Dışa aktarma pencerelerinin başlayacağı klasör (yoksa oluşturulur). */

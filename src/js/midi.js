@@ -11,6 +11,9 @@ import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } fro
 import * as history from "./history.js";
 import * as ops from "./midiOps.js";
 import * as gen from "./midiGenerate.js";
+import { regenerate, contextKey } from "./midiRegen.js";
+import * as groups from "./channelGroups.js";
+import { channelsHtml, syncGroupChecks, renameGroup, wireChannelDrag } from "./channelList.js";
 
 const api = window.studio;
 const RATE = 22050;
@@ -577,14 +580,16 @@ async function generateInto(project, choice) {
         tracks = [{ name: `${styleName} · ${kindLabel}`, instrument: choice.instrument, notes: gen.generate({ ...choice, bpm, start }) }];
     }
     let updated = null, count = 0;
+    let group = tracks.length > 1 ? { name: styleName } : undefined;   // birlikte üretilen kanallar tek grupta gelir
     for (const track of tracks) {
-        const r = await api.midi.addTrack(project.id, track, { bpm });
+        const r = await api.midi.addTrack(project.id, track, { bpm, group });
         if (r.error) {
             const key = `midi.error.${r.error}`;
             toast(t(key) === key ? t("midi.error.MIDI_FAILED") : t(key), { error: true });
             break;
         }
         updated = r.project;
+        if (r.group) group = { id: r.group };
         count += track.notes.length;
     }
     if (!updated) return;
@@ -613,7 +618,7 @@ async function addChannel(r) {
     const tr = { key: out.key, name, notes: [] };
     r.data.tracks.push(tr);
     r.enabled.add(tr.key);
-    r.el.querySelector('[data-midi-action="add-track"]').insertAdjacentHTML("beforebegin", trackRow(tr));
+    drawChannels(r);
     r.roll.addTrack({ key: tr.key, notes: tr.notes, color: trackColor(tr.key), visible: true, drum: false });
     r.roll.setDrawTrack(tr.key);
     r.roll.setTool("draw");
@@ -646,8 +651,8 @@ function dropTracks(projectId, keys) {
         r.enabled.delete(k);
         r.dirty.delete(k);
         r.roll.removeTrack(k);
-        for (const row of r.el.querySelectorAll(".midi-track")) if (row.dataset.stem === k) row.remove();
     }
+    drawChannels(r);
     updateCounts(r);
     updateSelectionUi(r, 0);
     if (r.preview.playing) startPreview();   // kalan izlerle, aynı yerden çalmaya devam eder
@@ -1043,10 +1048,10 @@ function parsePitch(text) {
     return n >= 0 && n <= 127 ? n : NaN;
 }
 
-const trackRow = tr => `
-        <div class="midi-track" data-stem="${tr.key}">
+const trackRow = (tr, on = true) => `
+        <div class="midi-track" data-stem="${tr.key}" draggable="true">
             <label class="pick" title="${escapeHtml(t("midi.track.toggle"))}">
-                <input type="checkbox" name="midi-track" value="${tr.key}" checked>
+                <input type="checkbox" name="midi-track" value="${tr.key}"${on ? " checked" : ""}>
                 <span class="stem-chip" data-stem="${tr.key}"><i></i>${escapeHtml(trackLabel(tr))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
             </label>
             <button class="inst-btn" type="button" data-midi-action="inst-menu" data-key="${tr.key}" aria-haspopup="menu" aria-expanded="false"
@@ -1058,7 +1063,7 @@ const trackRow = tr => `
 
 function resultView(project, data) {
     const total = data.tracks.reduce((s, tr) => s + tr.notes.length, 0);
-    const tracks = data.tracks.map(trackRow).join("");
+    const tracks = channelsHtml(groups.toLayout(data.tracks, data.groups), key => trackRow(data.tracks.find(tr => tr.key === key)));
     const tempoHint = data.detectedBpm
         ? t(data.imported ? "midi.tempo.imported" : "midi.tempo.detected", { bpm: data.detectedBpm })
         : t("midi.tempo.none");
@@ -1118,6 +1123,7 @@ function resultView(project, data) {
         <div class="result-row midi-tracks">${tracks}
             <button class="btn btn-ghost btn-icon" type="button" data-midi-action="add-track" title="${escapeHtml(t("midi.track.add"))}" aria-label="${escapeHtml(t("midi.track.add"))}">${ICONS.plus}</button>
         </div>
+        <p class="field-hint midi-tracks-hint">${escapeHtml(t("midi.track.arrangeHint"))}</p>
         <div class="midi-toolbar" role="toolbar" aria-label="${escapeHtml(t("midi.edit.toolbar"))}">
             <div class="toolbar-row">
                 <div class="tool-seg" role="group" aria-label="${escapeHtml(t("midi.tool"))}">
@@ -1163,6 +1169,7 @@ function resultView(project, data) {
                     <button class="btn btn-ghost btn-small btn-icon" type="button" data-midi-action="paste" disabled title="${escapeHtml(t("midi.paste"))} (Ctrl+V)" aria-label="${escapeHtml(t("midi.paste"))}">${ICONS.paste}</button>
                     <button class="btn btn-ghost btn-small" type="button" data-midi-action="duplicate" data-needs-sel disabled title="${escapeHtml(t("midi.duplicate.hint"))} (Ctrl+D)">${escapeHtml(t("midi.duplicate"))}</button>
                     <button class="btn btn-ghost btn-small" type="button" data-midi-action="legato" title="${escapeHtml(t("midi.legato.hint"))} (Ctrl+L)">${ICONS.legato}<span>${escapeHtml(t("midi.legato"))}</span></button>
+                    <button class="btn btn-ghost btn-small" type="button" data-midi-action="regen" data-needs-sel disabled title="${escapeHtml(t("midi.regen.hint"))}">${ICONS.redo}<span>${escapeHtml(t("midi.regen"))}</span></button>
                     <button class="btn btn-ghost btn-small" type="button" data-midi-action="delete-notes" data-needs-sel disabled title="${escapeHtml(t("midi.delete.hint"))}">${ICONS.trash}<span>${escapeHtml(t("midi.delete"))}</span></button>
                 </div>
                 <div class="toolbar-end">
@@ -1275,12 +1282,16 @@ async function mountResult(el, project) {
         e.preventDefault();
         openDrawTrackMenu(r, e.currentTarget, e);
     });
-    el.querySelector(".midi-tracks").addEventListener("contextmenu", e => {
-        const row = e.target.closest(".midi-track");
-        if (!row) return;
+    const channels = el.querySelector(".midi-tracks");
+    channels.addEventListener("contextmenu", e => {
+        const row = e.target.closest(".midi-track"), group = e.target.closest(".midi-group");
+        if ((!row && !group) || e.target.matches(".group-rename")) return;
         e.preventDefault();
-        openTrackMenu(r, row, e);
+        if (row) openTrackMenu(r, row, e);
+        else openGroupMenu(r, group, e);
     });
+    wireChannelDrag(channels, { getLayout: () => layoutOf(r), onChange: next => applyLayout(r, next), groupName });
+    syncGroupChecks(channels, layoutOf(r), r.enabled);
     r.seek = seek;
     r.showPosition = showPosition;
     syncDuration(r);
@@ -1374,6 +1385,7 @@ function openFunctionsMenu(r, btn) {
 /** "Ton değiştir" ve "Akoru değiştir" öğeleri. prepare: önce hedef notaları seçmek için (kanal menüsü). Davul atlanır. */
 function harmonyItems(r, { prepare = () => {}, disabled = false } = {}) {
     return [
+        { label: t("midi.regen"), disabled, run: () => { prepare(); openRegenDialog(r); } },
         { label: t("midi.key.change"), disabled, run: () => { prepare(); openKeyDialog(r); } },
         { label: t("midi.chord.change"), disabled, submenuTitle: t("midi.chord.change"),
             submenu: Object.keys(ops.CHORDS).map(type => ({
@@ -1424,6 +1436,63 @@ function openKeyDialog(r) {
             knownKeys.set(keySignature(current), a);   // geri alınırsa eski ton yine bilinsin
             r.roll.transform("key", (notes, _all, tr) => { if (!tr.drum) ops.changeKey(notes, a, b); });
             knownKeys.set(keySignature(r.roll.pitchedTargets()), b);
+        }
+        r.roll.focus();
+    }, { once: true });
+}
+
+/** Seçili notaları yeniden yazar: ton (algılanan ya da seçilen), tarz (diğer notalardan ya da listeden), ritim. */
+function openRegenDialog(r) {
+    const dlg = doc().getElementById("midi-generate-dialog");
+    if (!dlg) return;
+    if (!r.roll.selectionSize) { toast(t("midi.regen.noSelection"), { kind: "info" }); return; }
+    const selected = new Set(r.roll.pitchedTargets());
+    if (!selected.size) { toast(t("midi.regen.drums"), { kind: "info" }); return; }
+    const others = () => r.data.tracks.filter(tr => !isDrumTrack(tr)).flatMap(tr => tr.notes).filter(n => !selected.has(n));
+    const found = contextKey(others(), [...selected]);
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem("midi.regen") || "{}") || {}; } catch { /* bozuk tercih yok sayılır */ }
+    const option = (value, label, chosen) => `<option value="${value}"${value === chosen ? " selected" : ""}>${escapeHtml(label)}</option>`;
+    const field = (name, options) => `
+        <label class="select-field">
+            <span class="field-label">${escapeHtml(t(`midi.gen.${name}`))}</span>
+            <select name="${name}">${options}</select>
+        </label>`;
+    const keys = option("auto", t("midi.regen.autoKey", { key: keyLabel(found.root, found.type) }), "auto")
+        + ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) => option(`${k}:${m}`, keyLabel(k, m))).join("")}</optgroup>`).join("");
+    const styles = option("auto", t("midi.regen.autoStyle"), saved.style ?? "auto") + gen.STYLE_KEYS.map(k => option(k, t(`midi.gen.style.${k}`), saved.style)).join("");
+    const rhythms = ["keep", "new"].map(k => option(k, t(`midi.regen.rhythm.${k}`), saved.rhythm ?? "keep")).join("");
+    dlg.innerHTML = `
+        <form method="dialog" class="export-form">
+            <h2 id="midi-generate-title" class="dialog-title">${escapeHtml(t("midi.regen").replace("…", ""))}</h2>
+            <p class="dialog-note">${escapeHtml(t("midi.selection.count", { n: selected.size }))} · ${escapeHtml(t("midi.regen.note"))}</p>
+            <div class="gen-grid">
+                ${field("key", keys)}
+                ${field("style", styles)}
+                ${field("rhythm", rhythms)}
+            </div>
+            <div class="dialog-actions">
+                <button class="btn" value="cancel" formnovalidate>${escapeHtml(t("common.cancel"))}</button>
+                <button class="btn btn-primary" value="ok">${escapeHtml(t("midi.regen.ok"))}</button>
+            </div>
+        </form>`;
+    dlg.setAttribute("aria-labelledby", "midi-generate-title");
+    dlg.returnValue = "";
+    dlg.showModal();
+    dlg.querySelector('button[value="ok"]').focus();
+    dlg.addEventListener("close", () => {
+        if (dlg.returnValue === "ok") {
+            const read = name => dlg.querySelector(`select[name="${name}"]`).value;
+            const [root, type] = read("key").split(":");
+            const choice = { style: read("style"), rhythm: read("rhythm") };
+            localStorage.setItem("midi.regen", JSON.stringify(choice));
+            const key = type ? { root: Number(root), type } : found;
+            r.roll.transform("regen", (notes, all, tr) => {
+                if (tr.drum) return {};
+                const own = all.filter(n => !selected.has(n));
+                const add = regenerate(notes, { ...choice, key, own, context: others(), bpm: r.data.bpm || 120, firstBeat: r.data.firstBeat || 0 });
+                return { remove: notes, add };
+            });
         }
         r.roll.focus();
     }, { once: true });
@@ -1564,7 +1633,8 @@ async function removeEmptied(r, keys, before) {
     const projectId = r.projectId;
     const gone = keys.map(k => {
         const tr = r.data.tracks.find(x => x.key === k);
-        return { label: trackLabel(tr), name: tr.name, instrument: tr.instrument, notes: before.get(k) || [] };
+        return { label: trackLabel(tr), name: tr.name, instrument: tr.instrument, notes: before.get(k) || [],
+            group: r.data.groups?.find(x => x.id === tr.group) };
     });
     await flushSave(r);
     host.onProjectUpdated(await api.midi.update(projectId, { removeTracks: keys }));
@@ -1581,7 +1651,7 @@ async function restoreTracks(projectId, gone) {
     let project = null;
     for (const g of gone) {
         if (!g.notes.length) continue;
-        const r = await api.midi.addTrack(projectId, { name: g.name, instrument: g.instrument, notes: g.notes });
+        const r = await api.midi.addTrack(projectId, { name: g.name, instrument: g.instrument, notes: g.notes }, { group: g.group });
         if (r.error) { toast(t(`midi.error.${r.error}`) === `midi.error.${r.error}` ? t("midi.error.SAVE_FAILED") : t(`midi.error.${r.error}`), { error: true }); break; }
         project = r.project;
     }
@@ -2099,6 +2169,121 @@ function openRollMenu(r, info) {
     });
 }
 
+/* ---------------- Kanal sırası ve grupları ---------------- */
+
+const layoutOf = r => groups.toLayout(r.data.tracks, r.data.groups);
+const groupName = n => t("midi.group.defaultName", { n });
+
+/** Kanal listesini yeniden çizer (düzenleyicinin geri kalanı yerinde kalır). */
+function drawChannels(r) {
+    const box = r.el.querySelector(".midi-tracks");
+    const focused = box.ownerDocument.activeElement;
+    const focusKey = box.contains(focused) ? focused.getAttribute("value") ?? focused.dataset.group : null;
+    closeInstMenu();
+    for (const node of box.querySelectorAll(":scope > .midi-track, :scope > .midi-group")) node.remove();
+    box.querySelector('[data-midi-action="add-track"]').insertAdjacentHTML("beforebegin",
+        channelsHtml(layoutOf(r), key => trackRow(r.data.tracks.find(tr => tr.key === key), r.enabled.has(key))));
+    syncGroupChecks(box, layoutOf(r), r.enabled);
+    if (focusKey) box.querySelector(`input[value="${focusKey}"], .group-fold[data-group="${focusKey}"]`)?.focus();
+}
+
+/** Yeni sırayı ve grupları uygular, projeye kaydeder. */
+async function applyLayout(r, layout) {
+    const byKey = new Map(r.data.tracks.map(tr => [tr.key, tr]));
+    r.data.tracks = groups.layoutKeys(layout).map(key => {
+        const tr = byKey.get(key), id = groups.groupOf(layout, key)?.id;
+        if (id) tr.group = id; else delete tr.group;
+        return tr;
+    });
+    r.data.groups = layout.filter(it => it.keys).map(({ id, name, collapsed, color }) => ({ id, name, collapsed, color }));
+    drawChannels(r);
+    try { host.onProjectUpdated(await api.midi.update(r.projectId, { layout })); }
+    catch (err) { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); }
+}
+
+const startRename = (r, id) => renameGroup(r.el.querySelector(".midi-tracks"), id, layoutOf(r).find(it => it.id === id).name,
+    name => applyLayout(r, groups.patchGroup(layoutOf(r), id, { name })));
+
+const toggleFold = (r, id) => applyLayout(r, groups.patchGroup(layoutOf(r), id, { collapsed: !layoutOf(r).find(it => it.id === id).collapsed }));
+
+/** Gruba sağ tık: solo/sustur, ad, daraltma, sıra, nota seçimi, dışa aktarma, dağıtma. */
+function openGroupMenu(r, el, e) {
+    const id = el.dataset.group, layout = layoutOf(r), group = layout.find(it => it.id === id), project = currentProject();
+    if (!group || !project) return;
+    closeInstMenu();
+    closeNoteFx();
+    const { keys } = group;
+    const tint = c => (c ? `color-${c}` : keys[0]);
+    const paint = color => applyLayout(r, groups.patchGroup(layoutOf(r), id, { color }));
+    const on = keys.some(k => r.enabled.has(k));
+    const solo = keys.length < r.data.tracks.length && r.data.tracks.every(tr => r.enabled.has(tr.key) === keys.includes(tr.key));
+    const noNotes = keys.every(k => !r.data.tracks.find(tr => tr.key === k).notes.length);
+    const rect = el.getBoundingClientRect();
+    openMenu({
+        x: e.clientX || rect.left, y: e.clientY || rect.bottom, stem: tint(group.color), title: group.name,
+        doc: el.ownerDocument, restoreFocus: e.button === 2 ? r.roll : el.querySelector(".group-fold"), onSpace: togglePreview,
+        items: [
+            { label: t(solo ? "mixer.menu.unsolo" : "mixer.menu.solo"), icon: ICONS.solo, disabled: keys.length === r.data.tracks.length,
+                run: () => { for (const x of r.data.tracks) setTrackEnabled(r, x.key, solo || keys.includes(x.key)); } },
+            { label: t(on ? "mixer.menu.mute" : "mixer.menu.unmute"), icon: on ? ICONS.mute : ICONS.volume, run: () => { for (const k of keys) setTrackEnabled(r, k, !on); } },
+            "-",
+            { label: t("midi.group.rename"), icon: ICONS.pencil, run: () => startRename(r, id) },
+            { label: t("midi.group.color"), stem: tint(group.color), submenu: ["", ...groups.GROUP_COLORS].map(c => ({
+                label: t(`midi.group.color.${c || "auto"}`), stem: tint(c), current: (group.color ?? "") === c, run: () => paint(c || undefined)
+            })) },
+            { label: t(group.collapsed ? "midi.group.expandShort" : "midi.group.collapseShort"), run: () => toggleFold(r, id) },
+            ...moveItems(r, layout, { id }),
+            "-",
+            { label: t("midi.group.selectNotes"), icon: ICONS.cursor, disabled: !on || noNotes, run: () => { r.roll.selectTrack(keys.filter(k => r.enabled.has(k))); r.roll.focus(); } },
+            { label: t("midi.group.export"), icon: ICONS.download, disabled: noNotes, run: () => openExport(project, keys) },
+            { label: t("midi.group.ungroup"), run: () => applyLayout(r, groups.ungroup(layoutOf(r), id)) },
+            // Dönüştürülen ve içe aktarılan kanallar silinemez; yalnızca "Grubu dağıt" kalır.
+            { label: t("midi.group.remove"), icon: ICONS.trash, danger: true, disabled: !keys.every(isGenerated),
+                run: () => removeGroup(project, group).catch(err => { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); }) }
+        ]
+    });
+}
+
+/** Grubu, içindeki kanallar ve notalarıyla birlikte siler (onay ister). */
+async function removeGroup(project, group) {
+    const ok = await host.confirm({ title: t("midi.group.removeTitle", { group: group.name }), body: t("midi.group.removeBody", { n: group.keys.length }), ok: t("midi.group.remove") });
+    const r = res;
+    if (!ok || r?.projectId !== project.id) return;
+    await flushSave(r);
+    if (r.data.tracks.length === group.keys.length) await addChannel(r);   // düzenleyici kanalsız kalmasın
+    host.onProjectUpdated(await api.midi.update(project.id, { removeTracks: group.keys }));
+    history.forget(project.id);
+    dropTracks(project.id, group.keys);
+}
+
+/** Menüden sola/sağa taşıma (sürüklemenin klavye karşılığı). Grup içindeki kanal grubunda kalır. */
+function moveItems(r, layout, source) {
+    const parent = source.key ? groups.groupOf(layout, source.key) : null;
+    const siblings = parent ? parent.keys.map(key => ({ key })) : layout.map(it => (it.keys ? { id: it.id } : { key: it.key }));
+    const i = siblings.findIndex(s => (source.id ? s.id === source.id : s.key === source.key));
+    return [["midi.track.moveLeft", siblings[i - 1], "before"], ["midi.track.moveRight", siblings[i + 1], "after"]].map(([label, target, where]) => ({
+        label: t(label), disabled: !target, run: () => applyLayout(r, groups.move(layoutOf(r), source, target, where, groupName))
+    }));
+}
+
+/** Kanal menüsünün sıra ve grup bölümü. */
+function arrangeItems(r, key) {
+    const layout = layoutOf(r), own = groups.groupOf(layout, key);
+    const others = layout.filter(it => it.keys && it !== own);
+    return [
+        ...moveItems(r, layout, { key }),
+        { label: t("midi.group.new"), run: () => {
+            const next = groups.wrap(layoutOf(r), key, groupName);
+            applyLayout(r, next);
+            startRename(r, groups.groupOf(next, key).id);
+        } },
+        ...(others.length ? [{ label: t("midi.group.addTo"), submenu: others.map(g => ({
+            label: g.name, stem: g.keys[0], run: () => applyLayout(r, groups.move(layoutOf(r), { key }, { id: g.id }, "into", groupName))
+        })) }] : []),
+        ...(own ? [{ label: t("midi.group.leave"), run: () => applyLayout(r, groups.leaveGroup(layoutOf(r), key)) }] : [])
+    ];
+}
+
 /** Kanalı açar/kapatır: kapalı kanal gizlenir, çalınmaz ve dışa aktarımda seçili gelmez. */
 function setTrackEnabled(r, key, on) {
     const box = r.el.querySelector(`input[name="midi-track"][value="${key}"]`);
@@ -2106,6 +2291,7 @@ function setTrackEnabled(r, key, on) {
     if (on) r.enabled.add(key); else r.enabled.delete(key);
     r.roll.setVisible(key, on);
     r.preview.setTrackEnabled(key, on);
+    syncGroupChecks(r.el.querySelector(".midi-tracks"), layoutOf(r), r.enabled);
     syncVelocityUi(r);
 }
 
@@ -2131,6 +2317,8 @@ function openTrackMenu(r, row, e) {
             { label: t(solo ? "mixer.menu.unsolo" : "mixer.menu.solo"), icon: ICONS.solo, disabled: r.data.tracks.length < 2,
                 run: () => { for (const x of r.data.tracks) setTrackEnabled(r, x.key, solo || x.key === key); } },
             { label: t(on ? "mixer.menu.mute" : "mixer.menu.unmute"), icon: on ? ICONS.mute : ICONS.volume, run: () => setTrackEnabled(r, key, !on) },
+            "-",
+            ...arrangeItems(r, key),
             "-",
             { label: t("midi.track.instrument"), icon: ICONS.midi, run: () => openInstMenu(row.querySelector(".inst-btn")) },
             { label: t("midi.track.selectNotes"), icon: ICONS.cursor, disabled: !on || !tr.notes.length, run: () => { r.roll.selectTrack(key); r.roll.focus(); } },
@@ -2160,6 +2348,7 @@ export function handleClick(e) {
     if (!btn || !project) return false;
     const action = btn.dataset.midiAction;
     if (action === "inst-menu") openInstMenu(btn);
+    else if (action === "group-fold" && res) toggleFold(res, btn.dataset.group);
     else if (action === "start") requestStart(project);
     else if (action === "cancel") cancel();
     else if (action === "redo") { formOpenFor = project.id; render(project); }
@@ -2210,6 +2399,7 @@ export function handleClick(e) {
     else if (action === "paste" && res) res.roll.paste();
     else if (action === "duplicate" && res) res.roll.duplicate();
     else if (action === "legato" && res) res.roll.legato();
+    else if (action === "regen" && res) openRegenDialog(res);
     else if (action === "vel-lane" && res) {
         const on = btn.getAttribute("aria-pressed") !== "true";
         btn.setAttribute("aria-pressed", String(on));
@@ -2240,6 +2430,10 @@ export async function handleChange(e) {
         await host.saveSettings({ midi: s });
     } else if (name === "midi-track" && res) {
         setTrackEnabled(res, e.target.value, e.target.checked);
+    } else if (name === "midi-group" && res) {
+        const keys = layoutOf(res).find(it => it.id === e.target.value)?.keys ?? [];
+        const on = e.target.checked;
+        for (const k of keys) setTrackEnabled(res, k, on);
     } else if (name === "midi-original" && res) {
         res.originalWanted = e.target.checked;
         res.el.querySelector('[data-midi="mix"]').hidden = !e.target.checked;

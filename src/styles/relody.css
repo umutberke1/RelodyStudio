@@ -204,6 +204,42 @@ input[type="range"]:hover::-webkit-slider-thumb { background: #8055ff; }
     border: 1px solid var(--card-line);
 }
 .midi-track .stem-chip { border-radius: 8px; }
+.midi-tracks-hint { margin-top: calc(-1 * var(--sp-3)); }
+/* Kanal grubu: rengi ilk üyesinden gelen hafif bir kutu */
+.midi-group {
+    display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); padding: 3px;
+    border-radius: 14px; border: 1px solid color-mix(in oklch, var(--c) 45%, var(--card-line));
+    background: color-mix(in oklch, var(--c) 9%, transparent);
+}
+/* Kullanıcının seçtiği grup rengi (grup kutusu ve menüdeki noktalar) */
+[data-stem="color-red"] { --c: oklch(0.72 0.15 25); }
+[data-stem="color-orange"] { --c: oklch(0.72 0.15 55); }
+[data-stem="color-yellow"] { --c: oklch(0.72 0.15 95); }
+[data-stem="color-green"] { --c: oklch(0.72 0.15 145); }
+[data-stem="color-teal"] { --c: oklch(0.72 0.15 195); }
+[data-stem="color-blue"] { --c: oklch(0.72 0.15 250); }
+[data-stem="color-purple"] { --c: oklch(0.72 0.15 300); }
+[data-stem="color-pink"] { --c: oklch(0.72 0.15 350); }
+.midi-group[data-stem^="color-"] { border-color: color-mix(in oklch, var(--c) 70%, var(--card-line)); background: color-mix(in oklch, var(--c) 18%, transparent); }
+.group-head { display: flex; align-items: center; gap: 6px; padding: 0 var(--sp-2) 0 2px; height: 30px; }
+.group-fold { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--text-2); cursor: pointer; }
+.group-fold:hover { background: var(--accent-wash); color: var(--text-1); }
+.group-fold svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform 140ms var(--ease-out); }
+.midi-group.is-collapsed .group-fold svg { transform: rotate(-90deg); }
+.group-check { margin: 0; accent-color: var(--c); cursor: pointer; }
+.group-name { font-size: var(--fs-sm); font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.midi-group.is-off .group-name { color: var(--text-3); }
+.group-rename { width: 130px; font: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); background: var(--surface-0); border: 1px solid var(--accent); border-radius: 6px; padding: 0 6px; }
+.group-dots { display: inline-flex; gap: 3px; }
+.group-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+/* Sürükle-bırak: kenarda ekleme çizgisi, ortada gruplama çerçevesi */
+.midi-track, .midi-group { position: relative; }
+.midi-track[draggable="true"], .midi-group[draggable="true"] > .group-head { cursor: grab; }
+.midi-track.is-dragging, .midi-group.is-dragging { opacity: 0.45; }
+.drop-before::after, .drop-after::after { content: ""; position: absolute; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.drop-before::after { left: -6px; }
+.drop-after::after { right: -6px; }
+.drop-into { outline: 2px dashed var(--accent); outline-offset: 1px; background: var(--accent-wash); }
 .inst-btn {
     display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 var(--sp-2) 0 var(--sp-3);
     border-radius: 8px; border: 0; background: var(--card); color: var(--text-1);
