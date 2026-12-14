@@ -87,12 +87,14 @@ export function unmount() {
     m = null;
 }
 
+/** Tema değişince dalga formlarını yeni renklerle boyar. */
+export const redraw = () => drawLanes();
 export const isMounted = () => Boolean(m?.buffers);
 export const isPlaying = () => Boolean(m?.playing);
 
-const tool = (name, key, icon, extra = "") => {
+const tool = (name, key, icon, extra = "", textKey = "") => {
     const label = escapeHtml(t(key));
-    return `<button class="btn btn-ghost btn-icon btn-tool" type="button" data-lane-tool="${name}" title="${label}" aria-label="${label}"${extra}>${icon}</button>`;
+    return `<button class="btn btn-ghost btn-tool${textKey ? " has-label" : " btn-icon"}" type="button" data-lane-tool="${name}" title="${label}" aria-label="${label}"${extra}>${icon}${textKey ? `<span>${escapeHtml(t(textKey))}</span>` : ""}</button>`;
 };
 
 function view(project) {
@@ -107,14 +109,16 @@ function view(project) {
                     <i class="stem-swatch"></i>
                     <span class="track-name" title="${label}">${label}</span>
                     <button class="ms-btn" type="button" data-mix="mute" data-key="${key}" aria-pressed="${s.mute}"
-                        title="${escapeHtml(t("mixer.mute"))}" aria-label="${escapeHtml(t("mixer.muteStem", { stem: stemLabel(key) }))}">M</button>
+                        title="${escapeHtml(t("mixer.mute"))}" aria-label="${escapeHtml(t("mixer.muteStem", { stem: stemLabel(key) }))}">${escapeHtml(t("mixer.mute.short"))}</button>
                     <button class="ms-btn" type="button" data-mix="solo" data-key="${key}" aria-pressed="${s.solo}"
-                        title="${escapeHtml(t("mixer.solo"))}" aria-label="${escapeHtml(t("mixer.soloStem", { stem: stemLabel(key) }))}">S</button>
+                        title="${escapeHtml(t("mixer.solo"))}" aria-label="${escapeHtml(t("mixer.soloStem", { stem: stemLabel(key) }))}">${escapeHtml(t("mixer.solo.short"))}</button>
                     <input class="fader" type="range" min="${MIN_DB}" max="${MAX_DB}" step="0.5" value="${s.gain}" data-mix="gain" data-key="${key}"
                         aria-label="${escapeHtml(t("mixer.level", { stem: stemLabel(key) }))}" title="${escapeHtml(t("mixer.faderHint"))}">
                     <output class="db" data-db="${key}">${formatDb(s.gain)}</output>
+                    <div class="pan-field"><span aria-hidden="true">L</span>
                     <input class="pan" type="range" min="-1" max="1" step="0.05" value="${s.pan}" data-mix="pan" data-key="${key}"
                         aria-label="${escapeHtml(t("mixer.pan", { stem: stemLabel(key) }))}" title="${escapeHtml(t("mixer.panHint"))}">
+                    <span aria-hidden="true">R</span></div>
                 </div>
                 <div class="track-lane"><canvas class="lane-wave" data-key="${key}" aria-hidden="true"></canvas></div>
                 <div class="meter" aria-hidden="true"><div class="meter-fill" data-meter="${key}"></div></div>
@@ -144,7 +148,7 @@ function view(project) {
         </div>
         <div class="lane-tools">
             <div class="view-tools" role="toolbar" aria-label="${escapeHtml(t("zoom.toolbar"))}">
-                ${tool("crop", "mixer.crop", ICONS.crop, ' aria-pressed="false"')}
+                ${tool("crop", "mixer.crop", ICONS.crop, ' aria-pressed="false"', "mixer.crop.short")}
                 <span class="tool-sep" aria-hidden="true"></span>
                 ${tool("zoom-out", "zoom.out", ICONS.minus)}
                 ${tool("zoom-in", "zoom.in", ICONS.plus)}

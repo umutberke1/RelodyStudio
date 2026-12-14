@@ -12,6 +12,8 @@
     --line-strong: #4a4359;
     --grid-beat: #34303b;
     --grid-bar: #463f53;
+    --scroll-thumb: var(--surface-3);
+    --scroll-thumb-hover: var(--line-strong);
 
     --text-1: #f2f0f2;
     --text-2: #d1cdd4;
@@ -104,6 +106,8 @@
         --line-strong: #c9c0e8;
         --grid-beat: #e4def5;
         --grid-bar: #cfc6ea;
+        --scroll-thumb: #9289bd;   /* açık yüzeylerde 3:1 */
+        --scroll-thumb-hover: #6f6599;
 
         --text-1: #17123a;
         --text-2: #3a3560;

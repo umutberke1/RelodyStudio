@@ -48,12 +48,14 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     // Ayrılmış pencerede de doğru çalışsın: zamanlayıcı, ölçüm ve piksel oranı tuvalin penceresinden.
     const view = canvas.ownerDocument.defaultView || window;
     const spacer = scroller.firstElementChild;
-    const colors = {
+    const colors = {};
+    const readColors = () => Object.assign(colors, {
         accent: cssVar("--accent"),
         bg: cssVar("--surface-0"), black: cssVar("--surface-1"), line: cssVar("--line"),
         strong: cssVar("--line-strong"), text: cssVar("--text-3"), text1: cssVar("--text-1"),
         keyW: cssVar("--surface-3"), keyB: cssVar("--surface-1")
-    };
+    });
+    readColors();
     // data.duration: gezinilebilen zaman çizelgesi (içerikten uzundur); songEnd: sesin süresi;
     // contentEnd: sesin ya da son notanın sonu ("sığdır" buraya kadar gösterir).
     let data = { tracks: [], duration: 1, bpm: null, firstBeat: 0 };
@@ -1708,6 +1710,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         },
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,
+        /** Tema değişince: renkleri yeniden okuyup çizer. */
+        recolor() { readColors(); request(); },
         zoom, zoomTo, fitNotes, scrollBy, transpose, setVelocity, adjustVelocity, averageVelocity, transform, pitchedTargets, setLoop, loopSelection,
         get loop() { return loop; },
         get end() { return data.duration; },

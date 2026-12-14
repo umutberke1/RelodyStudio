@@ -1683,6 +1683,13 @@ export function togglePreview() {
     else startPreview();
 }
 
+/** Tema değişince: açık sonuç görünümünü (ayrı penceredeyse orada da) yeni renklerle boyar. */
+export function recolor() {
+    if (!res) return;
+    res.roll.recolor();
+    for (const tr of res.data.tracks) res.roll.setColor(tr.key, trackColor(tr.key));
+}
+
 function closeResult() {
     closeNoteFx();
     if (!res) return;
@@ -1925,6 +1932,19 @@ function openNoteFx(r, info) {
     const box = el.getBoundingClientRect();
     el.style.left = `${Math.max(8, Math.min(info.clientX, w.innerWidth - box.width - 8))}px`;
     el.style.top = `${Math.max(8, Math.min(info.clientY, w.innerHeight - box.height - 8))}px`;
+    // Başlığından tutulup sürüklenir; pencerenin dışına taşmaz.
+    const head = el.querySelector(".note-fx-head");
+    head.addEventListener("pointerdown", e => {
+        if (e.button !== 0) return;
+        e.preventDefault();   // odak kaydırıcıda kalsın: Esc ve boşluk çalışmaya devam etsin
+        head.setPointerCapture(e.pointerId);
+        const dx = e.clientX - el.offsetLeft, dy = e.clientY - el.offsetTop;
+        head.onpointermove = m => {
+            el.style.left = `${Math.max(8, Math.min(m.clientX - dx, w.innerWidth - el.offsetWidth - 8))}px`;
+            el.style.top = `${Math.max(8, Math.min(m.clientY - dy, w.innerHeight - el.offsetHeight - 8))}px`;
+        };
+    });
+    head.addEventListener("lostpointercapture", () => { head.onpointermove = null; });
     // Yalnızca seçili notaları çalar; ana önizlemenin konumu değişmesin diye ayrı bir çalıcı.
     const listenBtn = el.querySelector('[data-fx="listen"]');
     const setListening = on => { listenBtn.innerHTML = `${on ? ICONS.pause : ICONS.play}<span>${escapeHtml(t(on ? "midi.fx.stop" : "midi.fx.listen"))}</span>`; };
