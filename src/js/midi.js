@@ -14,7 +14,7 @@ import * as gen from "./midiGenerate.js";
 import { regenerate, contextKey } from "./midiRegen.js";
 import * as groups from "./channelGroups.js";
 import { channelsHtml, syncGroupChecks, renameGroup, wireChannelDrag } from "./channelList.js";
-import { barSeconds, totalBars, retime, DRUM_KIT_FOR } from "./songBuilder.js";
+import { barSeconds, totalBars, retime, DRUM_KIT_FOR, sectionMarkers } from "./songBuilder.js";
 
 const api = window.studio;
 const RATE = 22050;
@@ -1889,9 +1889,12 @@ function openExport(project, only = null) {
             : choice);
         const labels = Object.fromEntries(r.data.tracks.map(tr => [tr.key, trackLabel(tr)]));
         const volumes = Object.fromEntries(keys.map(k => [k, trackVolume(r.projectId, k) / 100]));
+        // MIDI Stüdyo çalışmasında bölümler DAW'da işaret olarak görünsün.
+        const sections = project.arrangement?.sections;
+        const markers = sections?.length ? sectionMarkers(sections, r.data.bpm || 120, type => t(`studio.section.${type}`)) : undefined;
         try {
             const out = await api.midi.exportFile(project.id, {
-                keys, quantize, labels, volumes,
+                keys, quantize, labels, volumes, markers,
                 range: loop && form.range.value === "loop" ? { start: loop.start, end: loop.end } : null
             });
             if (!out) return;

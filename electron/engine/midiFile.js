@@ -81,11 +81,26 @@ function cropSong(song, { start, end }) {
             .map(([pitch, s, e, ...rest]) => [pitch, Math.max(s, start) - start, Math.min(e, end) - start, ...rest])
             .filter(([, s, e]) => e - s > 0.02)   // sınıra değen kırıntılar nota sayılmaz
     })).filter(tr => tr.notes.length);
-    return { ...song, tracks, firstBeat: ((((song.firstBeat || 0) - start) % bar) + bar) % bar };
+    // Bölüm işaretleri: aralığın başında süren bölümün adı 0'a taşınır, aralık dışındakiler atılır.
+    const markers = (song.markers || []).filter(m => m.time < end - 0.001);
+    const lead = markers.filter(m => m.time <= start + 0.001).at(-1);
+    const inside = markers.filter(m => m.time > start + 0.001).map(m => ({ ...m, time: m.time - start }));
+    return {
+        ...song, tracks, firstBeat: ((((song.firstBeat || 0) - start) % bar) + bar) % bar,
+        markers: lead ? [{ ...lead, time: 0 }, ...inside] : inside
+    };
+}
+
+/** Tonik (0 = C) ve mod → anahtar işareti meta olayı (FF 59): diyez (+) / bemol (-) sayısı, majör/minör. */
+const MAJOR_SF = [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5];
+function keySignature({ key, mode }) {
+    const minor = mode === "minor";
+    return [0xff, 0x59, 2, MAJOR_SF[(key + (minor ? 3 : 0)) % 12] & 0xff, minor ? 1 : 0];
 }
 
 /**
  * song: { name, bpm, firstBeat, quantize (vuruş cinsinden ızgara, 0 = kapalı),
+ *         markers?: [{ time (sn), name }] (DAW'da bölüm işaretleri), key?: { key 0–11, mode "major" | "minor" },
  *         tracks: [{ name, program, drum?, volume?, notes: [[pitch, start, end, velocity, fx?]] }] }
  * volume = iz ses düzeyi (1 = %100): CC7 olarak yazılır. GM eğrisinde kazanç (CC7/127)² olduğundan karekök alınır.
  * fx = { pan -1..1, vib 0..1, rate Hz, tune cent }: notadan hemen önce kanal denetleyicileri olarak yazılır
@@ -105,6 +120,11 @@ function writeMidi(song) {
         { tick: 0, data: [0xff, 0x58, 4, 4, 2, 24, 8] },
         { tick: 0, data: [0xff, 0x51, 3, (tempo >> 16) & 0xff, (tempo >> 8) & 0xff, tempo & 0xff] }
     ];
+    if (Number.isInteger(song.key?.key)) conductor.push({ tick: 0, data: keySignature(song.key) });
+    for (const m of [...(song.markers || [])].sort((a, b) => a.time - b.time)) {
+        const name = text(m.name);
+        conductor.push({ tick: toTick(m.time), data: [0xff, 0x06, ...vlq(name.length), ...name] });
+    }
     const chunks = [chunk("MTrk", trackData(conductor))];
 
     let melodic = 0;

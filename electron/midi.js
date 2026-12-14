@@ -151,10 +151,19 @@ function shutdown() {
     current?.child.kill();
 }
 
+/** Arayüzden gelen bölüm işaretleri: en çok 256, zamanı sonlu ve negatif olmayan, adı boş olmayan kısa metin. */
+function validMarkers(list) {
+    if (!Array.isArray(list)) return [];
+    return list.slice(0, 256)
+        .filter(m => Number.isFinite(m?.time) && m.time >= 0 && typeof m.name === "string" && m.name.trim())
+        .map(m => ({ time: m.time, name: m.name.trim().slice(0, 60) }));
+}
+
 /**
  * .mid dosyası yazar. options: { keys (izler), quantize (QUANTIZE dizini), labels { key: ad },
  *                                 volumes { key: 0..1.5 } (iz ses düzeyi),
- *                                 range? { start, end } saniye: yalnızca döngü bölümü }
+ *                                 range? { start, end } saniye: yalnızca döngü bölümü,
+ *                                 markers? [{ time sn, name }]: bölüm işaretleri }
  * Kullanıcı kaydetme penceresini kapatırsa null döner.
  */
 async function exportFile(win, projectId, options) {
@@ -165,7 +174,9 @@ async function exportFile(win, projectId, options) {
     if (!tracks.length) throw fail("NO_TRACKS");
     const quantize = QUANTIZE[options?.quantize] ?? 0;
     const label = key => String(options?.labels?.[key] ?? key).slice(0, 60);
-    let song = { name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize, tracks };
+    let song = { name: project.name, bpm: data.bpm || 120, firstBeat: data.firstBeat, quantize, tracks, markers: validMarkers(options?.markers) };
+    const arr = project.arrangement;   // MIDI Stüdyo çalışması: ton anahtar işareti olarak yazılır
+    if (Number.isInteger(arr?.key) && arr.key >= 0 && arr.key < 12) song.key = { key: arr.key, mode: arr.mode === "minor" ? "minor" : "major" };
     const { start, end } = options?.range || {};
     if (start >= 0 && end > start) {
         song = cropSong(song, { start, end });
