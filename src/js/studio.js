@@ -317,6 +317,7 @@ export function mount(el, project) {
     ws = el;
     projectId = project.id;
     const back = escapeHtml(t("studio.back"));
+    const scrubHint = escapeHtml(t("studio.scrubHint"));
     el.innerHTML = `
         <header class="ws-bar">
             <div class="ws-bar-group ws-id">
@@ -331,8 +332,8 @@ export function mount(el, project) {
                 ${iconBtn("metronome", "midi.metronome", ICONS.metronome, ' aria-pressed="false"')}
             </div>
             <div class="ws-bar-group ws-lcd">
-                <div class="ws-readout"><span class="ws-cap">${escapeHtml(t("studio.position"))}</span><output data-studio="bars">1.1.1</output></div>
-                <div class="ws-readout"><span class="ws-cap">${escapeHtml(t("studio.time"))}</span><output data-studio="time">${formatClock(0)}</output></div>
+                <div class="ws-readout ws-scrub" data-studio-scrub="bars" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.position"))}</span><output data-studio="bars">1.1.1.000</output></div>
+                <div class="ws-readout ws-scrub" data-studio-scrub="time" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.time"))}</span><output data-studio="time">${formatClock(0)}</output></div>
                 <label class="ws-readout"><span class="ws-cap">BPM</span><input type="number" name="studio-bpm" min="40" max="240" step="0.01" value="${bpmOf(project)}"></label>
                 <label class="ws-readout"><span class="ws-cap">${escapeHtml(t("midi.gen.key"))}</span><select name="studio-key">${keyOptions(project.arrangement.key, project.arrangement.mode)}</select></label>
             </div>
@@ -341,6 +342,7 @@ export function mount(el, project) {
                 <button type="button" class="btn btn-ghost btn-icon" data-action="redo">${ICONS.redo}</button>
                 <button type="button" class="btn btn-primary" data-studio-action="export" data-studio="export" aria-haspopup="menu">${ICONS.download}<span>${escapeHtml(t("studio.export"))}</span></button>
             </div>
+            <input type="range" class="seek-slider ws-seek" name="studio-seek" data-studio="seek" min="0" max="1" step="0.01" value="0" aria-label="${escapeHtml(t("studio.seek"))}">
         </header>
         <div class="ws-body">
             <section class="ws-arrange" aria-label="${escapeHtml(t("studio.arrangement"))}">
@@ -360,6 +362,7 @@ export function mount(el, project) {
     el.addEventListener("focusin", onFocusIn);
     el.addEventListener("focusout", onFocusOut);
     el.addEventListener("input", onInput);
+    el.addEventListener("pointerdown", onScrub);
     el.addEventListener("contextmenu", onContext);
     el.addEventListener("dragstart", onDrag);
     el.addEventListener("dragover", onDrag);
@@ -419,7 +422,14 @@ function tick() {
         const value = editor.querySelector(`[data-midi-action="${name}"]`)?.getAttribute("aria-pressed") ?? "false";
         ws.querySelector(`[data-studio-action="${name}"]`).setAttribute("aria-pressed", value);
     }
-    movePlayhead(Number(editor.querySelector('input[name="midi-seek"]')?.value) || 0);
+    const source = editor.querySelector('input[name="midi-seek"]');
+    const sec = Number(source?.value) || 0;
+    const seek = ws.querySelector('[data-studio="seek"]');
+    if (source && seek.max !== source.max) seek.max = source.max;
+    if (seek.value !== String(sec)) seek.value = String(sec);
+    const progress = `${Math.min(100, (sec / Number(seek.max)) * 100)}%`;
+    if (seek.style.getPropertyValue("--p") !== progress) seek.style.setProperty("--p", progress);
+    movePlayhead(sec);
 }
 
 function movePlayhead(sec) {
@@ -444,6 +454,33 @@ function drive(name, value) {
     input.dispatchEvent(new input.ownerDocument.defaultView.Event("change", { bubbles: true }));
 }
 const press = action => midi.editorRoot(projectId)?.querySelector(`[data-midi-action="${action}"]`)?.click();
+
+/** Konum ve süre göstergeleri sürüklenerek sarılır (sağa/yukarı ileri): konum vuruş vuruş, süre 0,1 sn adımlarla. */
+function onScrub(e) {
+    const box = e.target.closest("[data-studio-scrub]");
+    if (!box || e.button !== 0) return;
+    const source = midi.editorRoot(projectId)?.querySelector('input[name="midi-seek"]');
+    if (!source) return;
+    e.preventDefault();   // metin seçimi başlamasın
+    const beats = box.dataset.studioScrub === "bars";
+    const step = beats ? 60 / bpmOf(current()) : 0.1;
+    const pixels = beats ? 10 : 3;   // adım başına sürükleme
+    const from = Number(source.value) || 0, x = e.clientX, y = e.clientY;
+    let last = 0;
+    const move = ev => {
+        const n = Math.round((ev.clientX - x - (ev.clientY - y)) / pixels);
+        if (n === last) return;
+        last = n;
+        drive("midi-seek", Math.max(0, from + n * step).toFixed(2));
+    };
+    const end = () => {
+        for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) box.removeEventListener(type, end);
+        box.removeEventListener("pointermove", move);
+    };
+    box.setPointerCapture(e.pointerId);
+    box.addEventListener("pointermove", move);
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) box.addEventListener(type, end);
+}
 
 /* ---------------- Çizim ---------------- */
 
@@ -1038,6 +1075,7 @@ function onDrag(e) {
 
 function onInput(e) {
     if (e.target.name === "studio-volume") midi.setTrackLevel(projectId, e.target.dataset.track, Number(e.target.value));
+    else if (e.target.name === "studio-seek") drive("midi-seek", e.target.value);
 }
 
 /** Tarz ya da ton değişince: aynı modda akorlar yeni tona taşınır, aksi hâlde tarza göre yeniden yazılır. */
@@ -1092,7 +1130,7 @@ export async function handleChange(e) {
         }, id);
     } else if (name === "studio-bar") {
         // Akor hücreleri odak ve Enter olaylarıyla işlenir (commitCell).
-    } else if (name !== "studio-add-type" && name !== "studio-volume") return false;
+    } else if (!["studio-add-type", "studio-volume", "studio-seek"].includes(name)) return false;
     return true;
 }
 

@@ -142,6 +142,8 @@ export default {
     "studio.transport": "Çalma denetimleri",
     "studio.toStart": "Başa dön",
     "studio.time": "Süre",
+    "studio.seek": "Şarkıda konum",
+    "studio.scrubHint": "Sarmak için sürükleyin",
     "studio.export": "Dışa aktar",
     "studio.export.midi": "MIDI dosyası (.mid)…",
     "studio.export.audio": "Ses karışımı · {format}…",

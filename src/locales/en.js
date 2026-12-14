@@ -142,6 +142,8 @@ export default {
     "studio.transport": "Transport",
     "studio.toStart": "Go to start",
     "studio.time": "Time",
+    "studio.seek": "Song position",
+    "studio.scrubHint": "Drag to scrub",
     "studio.export": "Export",
     "studio.export.midi": "MIDI file (.mid)…",
     "studio.export.audio": "Audio mixdown · {format}…",

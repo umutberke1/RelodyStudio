@@ -54,7 +54,10 @@
 .ws-readout:first-child { border-left: 0; }
 .ws-cap { font-size: 11px; color: var(--lcd-dim); }
 .ws-readout output, .ws-readout input, .ws-readout select { height: 20px; padding: 0; border: 0; background: transparent; color: var(--lcd-text); font: 600 var(--fs-md) var(--font-mono); font-variant-numeric: tabular-nums; }
-.ws-readout output { min-width: 6ch; }
+.ws-readout output { width: 10ch; white-space: nowrap; }   /* sabit: metin uzayınca üst çubuk yeniden dizilmesin */
+.ws-scrub { cursor: ew-resize; user-select: none; touch-action: none; }
+.ws-bar .ws-seek { flex: 1 0 100%; margin: 0; }
+.ws-bar .ws-seek::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--accent) var(--p, 0%), var(--line-strong) var(--p, 0%)); }
 .ws-readout input { width: 6ch; }
 .ws-readout select { width: 9.5ch; cursor: pointer; }
 .ws-readout option, .ws-readout optgroup { background: var(--surface-1); color: var(--text-1); }
