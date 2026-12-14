@@ -5,7 +5,7 @@ import { t, formatDuration, formatClock, formatDate } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast, openMenu } from "./ui.js";
 import { DRUM_KIT_KEYS, INSTRUMENT_KEYS } from "./midiPreview.js";
 import { STYLES, STYLE_KEYS, KEY_NAMES, barToHalves, halvesToBars, validCell, tidyCell } from "./midiGenerate.js";
-import { exportAudio, AUDIO_FORMATS } from "./studioAudio.js";
+import { exportAudio, AUDIO_FORMATS, MAX_STEMS } from "./studioAudio.js";
 import * as song from "./songBuilder.js";
 import * as midi from "./midi.js";
 import * as history from "./history.js";
@@ -52,12 +52,8 @@ const keyOptions = (key, mode) => ["major", "minor"].map(m => `<optgroup label="
     option(`${k}:${m}`, `${n} ${t(`midi.gen.${m}`)}`, `${key}:${mode}`)).join("")}</optgroup>`).join("");
 const bpmOf = project => project.midi?.bpm || 120;
 const current = () => host.getProject(projectId);
-const sectionName = (sections, i) => {
-    const type = sections[i].type;
-    const n = sections.slice(0, i + 1).filter(s => s.type === type).length;
-    const many = sections.filter(s => s.type === type).length > 1;
-    return `${t(`studio.section.${type}`)}${many ? ` ${n}` : ""}`;
-};
+const typeName = type => t(`studio.section.${type}`);
+const sectionName = (sections, i) => song.sectionNames(sections, typeName)[i];
 const iconBtn = (action, key, icon, extra = "") => {
     const label = escapeHtml(t(key));
     return `<button type="button" class="btn btn-ghost btn-icon" data-studio-action="${action}" title="${label}" aria-label="${label}"${extra}>${icon}</button>`;
@@ -930,13 +926,15 @@ function openExportMenu(btn) {
         items: [
             { label: t("studio.export.midi"), icon: ICONS.midi, run: () => press("export") },
             "-",
-            ...AUDIO_FORMATS.map(format => ({ label: t("studio.export.audio", { format: t(`format.${format}`) }), run: () => bounce(format) }))
+            ...AUDIO_FORMATS.map(format => ({ label: t("studio.export.audio", { format: t(`format.${format}`) }), run: () => bounce(format) })),
+            "-",
+            ...AUDIO_FORMATS.filter(f => f !== "mp3").map(format => ({ label: t("studio.export.stems", { format: t(`format.${format}`) }), run: () => bounce(format, true) }))
         ]
     });
 }
 
-/** Karışımı (sustur/solo ve ses düzeyleriyle) ses dosyasına yazar. */
-async function bounce(format) {
+/** Karışımı ya da iz başına stem'leri (sustur/solo ve ses düzeyleriyle) ses dosyasına yazar. */
+async function bounce(format, stems = false) {
     const project = current();
     const btn = ws.querySelector('[data-studio="export"]');
     const label = btn.querySelector("span");
@@ -945,11 +943,17 @@ async function bounce(format) {
         const data = await midi.readNotes(project.id);
         const mix = mixState();
         const list = data.tracks.filter(tr => tr.notes.length && audible(mix, tr.key)).map(tr => ({
-            key: tr.key, notes: tr.notes, instrument: tr.instrument || "auto", drum: tr.drum === true, volume: volumeOf(tr.key) / 100
+            key: tr.key, label: tr.name || tr.key, notes: tr.notes, instrument: tr.instrument || "auto", drum: tr.drum === true, volume: volumeOf(tr.key) / 100
         }));
         if (!list.length) { toast(t("studio.export.empty"), { error: true }); return; }
-        const seconds = song.totalBars(project.arrangement.sections) * song.barSeconds(data.bpm);
-        await exportAudio({ project, tracks: list, seconds, format, onStage: stage => { label.textContent = t(`studio.export.${stage}`); } });
+        if (stems && list.length > MAX_STEMS) { toast(t("studio.export.tooMany", { n: MAX_STEMS }), { error: true }); return; }
+        // Düzenlemenin sonrasına elle yazılmış notalar da kesilmesin.
+        const lastNote = list.reduce((m, tr) => tr.notes.reduce((x, n) => Math.max(x, n[2]), m), 0);
+        const seconds = Math.max(song.totalBars(project.arrangement.sections) * song.barSeconds(data.bpm), lastNote);
+        await exportAudio({
+            project, tracks: list, seconds, format, stems,
+            onStage: (stage, step) => { label.textContent = t(`studio.export.${stage}`) + (step ? ` ${step.n}/${step.total}` : ""); }
+        });
     } catch (err) {
         console.error(err);
         toast(t("studio.export.failed"), { error: true });

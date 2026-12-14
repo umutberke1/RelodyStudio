@@ -38,7 +38,17 @@ export function sectionRange(sections, index, bpm) {
     return { start, end: start + sections[index].bars * barSeconds(bpm) };
 }
 
-const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
+/** Bölüm adları: aynı türden birden çok varsa sıra numarasıyla ("Nakarat 2"). typeName(type) yerel adı verir. */
+export const sectionNames = (sections, typeName) => sections.map((s, i) => {
+    const same = sections.filter(x => x.type === s.type).length;
+    return same > 1 ? `${typeName(s.type)} ${sections.slice(0, i + 1).filter(x => x.type === s.type).length}` : typeName(s.type);
+});
+
+/** Bölüm başlangıçları: .mid dosyasına işaret (marker) olarak yazılır, DAW'da şarkı yapısı görünür. */
+export const sectionMarkers = (sections, bpm, typeName) =>
+    sectionNames(sections, typeName).map((name, i) => ({ time: sectionRange(sections, i, bpm).start, name }));
+
+const randomSeed =() => Math.floor(Math.random() * 2 ** 31);
 export const newSectionId = () => `s${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 4).toString(36)}`;
 
 /** Akor yazısı → ölçü başına yazı. Ölçüler "|" ile ayrılır; "|" yoksa her akor bir ölçüdür. */

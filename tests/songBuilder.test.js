@@ -47,3 +47,10 @@ test("changing tempo keeps notes on the same beats", async () => {
     const { retime } = await load();
     assert.deepEqual(retime([[60, 1, 2, 90]], 120, 60), [[60, 2, 4, 90]]);
 });
+
+test("section names number repeated types; markers sit on section starts", async () => {
+    const m = await load();
+    const sections = [{ type: "verse", bars: 8 }, { type: "chorus", bars: 8 }, { type: "verse", bars: 8 }, { type: "outro", bars: 4 }];
+    assert.deepStrictEqual(m.sectionNames(sections, x => x), ["verse 1", "chorus", "verse 2", "outro"]);
+    assert.deepStrictEqual(m.sectionMarkers(sections, 120, x => x).map(x => x.time), [0, 16, 32, 48]);
+});

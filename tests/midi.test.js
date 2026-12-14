@@ -480,3 +480,22 @@ test("writeMidi: iz ses düzeyi CC7 olarak yazılır", () => {
     const bytes = writeMidi({ bpm: 120, tracks: [track(1), track(0.25), track(1.5), track(0)] });
     [[0xb0, 100], [0xb1, 50], [0xb2, 122], [0xb3, 0]].forEach(([status, v]) => assert.ok(bytes.includes(Buffer.from([status, 7, v]))));
 });
+
+test("writeMidi: bölüm işaretleri ve anahtar işareti tempo izine yazılır", () => {
+    const tracks = [{ name: "a", notes: [[60, 0, 1, 90]] }];
+    const m = readMidi(writeMidi({
+        bpm: 120, tracks, key: { key: 9, mode: "minor" },
+        markers: [{ time: 8, name: "Nakarat" }, { time: 0, name: "Giriş" }]
+    }));
+    const marks = m.tracks[0].filter(e => e.meta === 0x06).map(e => [e.tick, e.data.toString("utf8")]);
+    assert.deepEqual(marks, [[0, "Giriş"], [8 * 2 * PPQ, "Nakarat"]]);
+    const ks = m.tracks[0].find(e => e.meta === 0x59).data;
+    assert.deepEqual([ks[0], ks[1]], [0, 1]);   // La minör: işaretsiz, minör
+    const eb = readMidi(writeMidi({ bpm: 120, tracks, key: { key: 3, mode: "major" } })).tracks[0].find(e => e.meta === 0x59).data;
+    assert.equal((eb[0] << 24) >> 24, -3);       // Mi bemol majör: 3 bemol
+});
+
+test("cropSong: süren bölümün işareti aralık başına taşınır, dışarıdakiler atılır", () => {
+    const song = { bpm: 120, tracks: [{ name: "a", notes: [[60, 0, 20, 90]] }], markers: [{ time: 0, name: "A" }, { time: 4, name: "B" }, { time: 10, name: "C" }, { time: 20, name: "D" }] };
+    assert.deepEqual(cropSong(song, { start: 6, end: 16 }).markers, [{ time: 0, name: "B" }, { time: 4, name: "C" }]);
+});

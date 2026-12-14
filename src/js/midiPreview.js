@@ -395,7 +395,7 @@ export function createPreview({ onEnded, context = null } = {}) {
      * originalLevel / midiLevel: 0–1, duration: sn, loop: { start, end } | null,
      * metronome: { bpm, firstBeat } | null
      */
-    function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration, loop = null, metronome = null, offline = false }) {
+    function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration, loop = null, metronome = null, offline = false, master = true }) {
         stop();
         ensure();
         if (!offline && ctx.state === "suspended") ctx.resume();
@@ -404,7 +404,8 @@ export function createPreview({ onEnded, context = null } = {}) {
         const comp = ctx.createDynamicsCompressor();
         comp.threshold.value = -14;
         comp.ratio.value = 4;
-        bus.connect(comp).connect(ctx.destination);
+        if (master) bus.connect(comp).connect(ctx.destination);
+        else bus.connect(ctx.destination);
         const midiBus = ctx.createGain();
         midiBus.gain.value = midiLevel;
         midiBus.connect(bus);
@@ -507,9 +508,10 @@ export function createPreview({ onEnded, context = null } = {}) {
 }
 
 /** İzleri çalmadan ses tamponuna işler (stereo). */
-export function renderMix({ tracks, duration, sampleRate = 44100 }) {
+/** master: false → ana kompresör atlanır (stem'ler: toplandıklarında sıkıştırma iki kez uygulanmasın). */
+export function renderMix({ tracks, duration, sampleRate = 44100, master = true }) {
     const context = new OfflineAudioContext(2, Math.ceil(duration * sampleRate), sampleRate);
-    const feed = createPreview({ context }).play({ tracks, offset: 0, duration, offline: true });
+    const feed = createPreview({ context }).play({ tracks, offset: 0, duration, offline: true, master });
     // Binlerce osilatör baştan kurulursa işleme çok yavaşlar: her saniye yalnız sıradaki iki saniye kurulur.
     feed(0, 2);
     for (let at = 1; at < duration; at++) context.suspend(at).then(() => { feed(at, at + 2); context.resume(); });
