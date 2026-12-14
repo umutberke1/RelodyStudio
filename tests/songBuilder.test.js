@@ -54,3 +54,28 @@ test("section names number repeated types; markers sit on section starts", async
     assert.deepStrictEqual(m.sectionNames(sections, x => x), ["verse 1", "chorus", "verse 2", "outro"]);
     assert.deepStrictEqual(m.sectionMarkers(sections, 120, x => x).map(x => x.time), [0, 16, 32, 48]);
 });
+
+test("a part's own seed re-rolls only that part", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ template: "song", style: "pop" });
+    const i = arr.sections.findIndex(s => s.parts.bass && s.parts.drums);
+    const before = Object.fromEntries(m.PARTS.map(p => [p, JSON.stringify(m.buildPart(arr, i, p, 120))]));
+    arr.sections[i].seeds = { bass: (arr.sections[i].seed + 7777) % 2 ** 31 };
+    assert.notEqual(JSON.stringify(m.buildPart(arr, i, "bass", 120)), before.bass);
+    assert.equal(JSON.stringify(m.buildPart(arr, i, "drums", 120)), before.drums);
+});
+
+test("another variation changes every part, even with written chords", async () => {
+    const m = await load();
+    for (const style of ["pop", "rock", "lofi", "edm"]) {
+        const arr = m.createArrangement({ template: "song", style });
+        const i = arr.sections.findIndex(s => m.PARTS.every(p => s.parts[p]));
+        for (const part of m.PARTS) {
+            const takes = new Set([1, 2, 3, 4, 5, 6].map(seed => {
+                arr.sections[i].seed = seed * 7919;
+                return JSON.stringify(m.buildPart(arr, i, part, 120).map(n => [n[0], n[1]]));
+            }));
+            assert.ok(takes.size > 2, `${style} ${part}: ${takes.size} different takes`);
+        }
+    }
+});
