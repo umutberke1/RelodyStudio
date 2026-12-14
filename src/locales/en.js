@@ -500,6 +500,8 @@ export default {
     "midi.instrument.bell": "Bell / music box",
     "midi.preview.original": "With original audio",
     "midi.preview.originalFailed": "The original audio could not be loaded for the preview.",
+    "midi.track.add": "Add new channel",
+    "midi.track.newName": "Channel {n}",
     "midi.track.toggle": "Show, play and export this track",
     "midi.track.volume": "Volume",
     "midi.track.volumeReset": "Reset volume (100%)",

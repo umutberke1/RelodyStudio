@@ -546,6 +546,33 @@ async function generateInto(project, choice) {
     host.rerenderLibrary();
 }
 
+/** "+" düğmesi: boş bir kanal ekler ve kalemi ona yöneltir. Düzenleyici yeniden kurulmaz (görünüm ve çalma korunur). */
+async function addChannel(r) {
+    await flushSave(r);   // bekleyen düzenleme kaybolmasın
+    const n = 1 + Math.max(0, ...r.data.tracks.map(tr => (isGenerated(tr.key) ? Number(tr.key.slice(1)) : 0)));
+    const name = t("midi.track.newName", { n });
+    const out = await api.midi.addTrack(r.projectId, { name, notes: [], empty: true });
+    if (out.error) {
+        const key = `midi.error.${out.error}`;
+        toast(t(key) === key ? t("midi.error.SAVE_FAILED") : t(key), { error: true });
+        return;
+    }
+    host.onProjectUpdated(out.project);
+    host.rerenderLibrary();
+    if (res !== r) return;
+    const tr = { key: out.key, name, notes: [] };
+    r.data.tracks.push(tr);
+    r.enabled.add(tr.key);
+    r.el.querySelector('[data-midi-action="add-track"]').insertAdjacentHTML("beforebegin", trackRow(tr));
+    r.roll.addTrack({ key: tr.key, notes: tr.notes, color: trackColor(tr.key), visible: true, drum: false });
+    r.roll.setDrawTrack(tr.key);
+    r.roll.setTool("draw");
+    updateToolUi(r, r.roll.tool);
+    r.roll.focus();
+}
+
+const addChannelSafe = r => addChannel(r).catch(err => { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); });
+
 /** Oluşturulan bir izi siler (onay ister). */
 async function removeGenerated(project, tr) {
     const ok = await host.confirm({ title: t("midi.gen.removeTitle", { track: trackLabel(tr) }), body: t("midi.gen.removeBody"), ok: t("midi.gen.remove") });
@@ -966,9 +993,7 @@ function parsePitch(text) {
     return n >= 0 && n <= 127 ? n : NaN;
 }
 
-function resultView(project, data) {
-    const total = data.tracks.reduce((s, tr) => s + tr.notes.length, 0);
-    const tracks = data.tracks.map(tr => `
+const trackRow = tr => `
         <div class="midi-track" data-stem="${tr.key}">
             <label class="pick" title="${escapeHtml(t("midi.track.toggle"))}">
                 <input type="checkbox" name="midi-track" value="${tr.key}" checked>
@@ -979,7 +1004,11 @@ function resultView(project, data) {
                 <span data-inst-label="${tr.key}">${escapeHtml(instrumentLabel(tr, trackInstrument(tr)))}</span>
                 <svg class="inst-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
             </button>
-        </div>`).join("");
+        </div>`;
+
+function resultView(project, data) {
+    const total = data.tracks.reduce((s, tr) => s + tr.notes.length, 0);
+    const tracks = data.tracks.map(trackRow).join("");
     const tempoHint = data.detectedBpm
         ? t(data.imported ? "midi.tempo.imported" : "midi.tempo.detected", { bpm: data.detectedBpm })
         : t("midi.tempo.none");
@@ -1036,7 +1065,9 @@ function resultView(project, data) {
                 <div class="custom-picks">${origChips}</div>
             </fieldset>
         </div>
-        <div class="result-row midi-tracks">${tracks}</div>
+        <div class="result-row midi-tracks">${tracks}
+            <button class="btn btn-ghost btn-icon" type="button" data-midi-action="add-track" title="${escapeHtml(t("midi.track.add"))}" aria-label="${escapeHtml(t("midi.track.add"))}">${ICONS.plus}</button>
+        </div>
         <div class="midi-toolbar" role="toolbar" aria-label="${escapeHtml(t("midi.edit.toolbar"))}">
             <div class="toolbar-row">
                 <div class="tool-seg" role="group" aria-label="${escapeHtml(t("midi.tool"))}">
@@ -1945,10 +1976,10 @@ function openNoteFx(r, info) {
 /** Kalemin kanal listesi: seçilen kanal yeni notaların hedefi olur, kalem aracı açılır. */
 function drawTrackItems(r) {
     const roll = r.roll;
-    return r.data.tracks.map(tr => ({
+    return [...r.data.tracks.map(tr => ({
         label: trackLabel(tr), stem: tr.key, current: tr.key === roll.drawTrack, disabled: !r.enabled.has(tr.key),
         run: () => { roll.setDrawTrack(tr.key); roll.setTool("draw"); updateToolUi(r, roll.tool); roll.focus(); }
-    }));
+    })), "-", { label: t("midi.track.add"), icon: ICONS.plus, run: () => addChannelSafe(r) }];
 }
 
 /** Araç kutusundaki kaleme sağ tık (ya da Menü tuşu): notanın ekleneceği kanal. */
@@ -2072,6 +2103,7 @@ export function handleClick(e) {
     else if (action === "detach") detach();
     else if (action === "attach") reattach(true);
     else if (action === "focus-window") focusWindow();
+    else if (action === "add-track" && res) addChannelSafe(res);
     else if (action === "toggle-play") togglePreview();
     else if (action === "export") openExport(project);
     else if (action === "generate") openGenerate(project);

@@ -1670,6 +1670,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             selectionChanged();
             request();
         },
+        addTrack(tr) { data = { ...data, tracks: [...data.tracks, tr] }; request(); },
         /** Bir izin notalarını yerinde değiştirir (geri al/yinele). Dizi kimliği korunur. */
         setNotes(key, notes) {
             const tr = trackOf(key);

@@ -500,6 +500,8 @@ export default {
     "midi.instrument.bell": "Çan / müzik kutusu",
     "midi.preview.original": "Orijinal sesle birlikte",
     "midi.preview.originalFailed": "Önizleme için orijinal ses yüklenemedi.",
+    "midi.track.add": "Yeni kanal ekle",
+    "midi.track.newName": "Kanal {n}",
     "midi.track.toggle": "Bu izi göster, çal ve dışa aktar",
     "midi.track.volume": "Ses düzeyi",
     "midi.track.volumeReset": "Sesi sıfırla (%100)",

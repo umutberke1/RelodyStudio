@@ -154,6 +154,9 @@ test("generated MIDI tracks are added, numbered and removable", async () => {
     assert.equal(data.bpm, 95);                       // mevcut tempo korunur
     assert.equal(data.tracks[1].instrument, undefined);
     await assert.rejects(library.addMidiTrack(p.id, { notes: [] }), /No notes/);
+    const blank = await library.addMidiTrack(p.id, { name: "Kanal 3", notes: [], empty: true });
+    assert.equal(blank.key, "g3");
+    await library.updateMidi(p.id, { removeTracks: ["g3"] });
     await library.updateMidi(p.id, { removeTracks: ["g1"] });
     assert.deepEqual((await library.readMidi(p.id)).tracks.map(t => t.key), ["g2"]);
     await library.updateMidi(p.id, { removeTracks: ["g2"] });   // son iz silinmez

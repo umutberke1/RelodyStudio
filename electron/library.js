@@ -518,7 +518,8 @@ const MAX_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı va
 
 /**
  * "MIDI oluştur" ile üretilen notaları yeni bir iz olarak ekler; projede henüz nota yoksa
- * verilen tempoyla yeni bir nota verisi başlatır. track: { name, instrument, notes }
+ * verilen tempoyla yeni bir nota verisi başlatır. track: { name, instrument, notes, empty? }
+ * empty: elle eklenen boş kanal ("+" düğmesi); notaları sonradan kalemle çizilir.
  */
 const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
     const project = await readProject(assertId(id));
@@ -533,7 +534,7 @@ const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
         throw Object.assign(new Error("Too many MIDI tracks"), { code: "MIDI_TOO_MANY_TRACKS" });
     }
     const notes = cleanNotes(Array.isArray(track?.notes) ? track.notes : []);
-    if (!notes.length) throw Object.assign(new Error("No notes to add"), { code: "MIDI_NO_NOTES" });
+    if (!notes.length && track?.empty !== true) throw Object.assign(new Error("No notes to add"), { code: "MIDI_NO_NOTES" });
     const n = 1 + Math.max(0, ...data.tracks.map(t => Number(/^g(\d+)$/.exec(t.key)?.[1] ?? 0)));
     const key = `g${n}`;
     const instrument = typeof track.instrument === "string" && /^[a-z]{1,16}$/.test(track.instrument) ? track.instrument : undefined;
