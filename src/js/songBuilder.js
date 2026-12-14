@@ -118,7 +118,7 @@ export function buildPart(arr, index, part, bpm) {
     // 0. saniyede üretilip sonra kaydırılır: üreticinin eşik hesapları başlangıca göre değişmesin, eş bölümler aynı çıksın.
     const notes = generate({
         kind, instrument, style: arr.style, key: arr.key, mode: arr.mode, bars: sec.bars, bpm, start: 0,
-        seed: (sec.seed + PARTS.indexOf(part) * 101) % 2 ** 31,
+        seed: sec.seeds?.[part] ?? (sec.seed + PARTS.indexOf(part) * 101) % 2 ** 31,
         chords: chart.length ? chart : splitChart(autoChords(arr, sec.bars, sec.seed)),
         texture: arr.texture, expression: arr.expression
     });

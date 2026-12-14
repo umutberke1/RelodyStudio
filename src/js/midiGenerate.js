@@ -352,6 +352,9 @@ export function generate(opts) {
         if (p >= 0 && p <= 127 && e > s) out.push([p, s, e, v]);
     };
 
+    // Çalış biçimi parça başına bir kez seçilir (bölüm boyunca tutarlı): aynı akorlarda bile her seed başka bir çeşit verir.
+    const groove = opts.kind === "melody" ? 0 : rand();   // melodinin rastgele dizisi değişmesin
+
     if (opts.kind === "drums") drumPart();
     else if (opts.kind === "chords") {
         if (bass) bassLine();
@@ -363,7 +366,10 @@ export function generate(opts) {
     return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
 
     function chordPart() {
-        const center = opts.instrument === "guitar" ? 58 : opts.instrument === "bell" ? 72 : 62;
+        // Çevrim (akorun hangi sesi üstte) ve ritim çeşidi seed'den gelir.
+        const center = (opts.instrument === "guitar" ? 58 : opts.instrument === "bell" ? 72 : 62) + pick(rand, [-4, -2, 0, 2, 4]);
+        const rhythm = style.rhythm && varyRhythm(style.rhythm);
+        const arp = style.arp && pick(rand, [style.arp, [...style.arp].reverse(), [0, 1, 2, 1], [0, 2, 1, 0]]);
         let prev = null;
         for (const seg of segments) {
             const tones = seg.tones;
@@ -375,12 +381,12 @@ export function generate(opts) {
                 const low = notes[0] - 1 - ((notes[0] - 1 - tones[0]) % 12 + 12) % 12;
                 const seq = [low, ...notes];
                 for (let i = 0, b = seg.from; b < seg.from + seg.len - 1e-6; i++, b += style.step) {
-                    const idx = i === 0 ? 0 : 1 + (style.arp[i % style.arp.length] % notes.length);
+                    const idx = i === 0 ? 0 : 1 + (arp[i % arp.length] % notes.length);
                     push(seq[idx], b0 + b, style.step, vel(b === 0, 6));
                 }
                 continue;
             }
-            for (const [b, len] of hitsIn(style.rhythm, seg)) {
+            for (const [b, len] of hitsIn(rhythm, seg)) {
                 const accent = b % 2 === 0;
                 notes.forEach((p, i) => {
                     // Gitar vuruşu: notalar 12 ms arayla, aşağı/yukarı vuruşa göre sırayla gelir.
@@ -406,7 +412,7 @@ export function generate(opts) {
             });
             return;
         }
-        const rhythm = style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || [[0, 1], [1, 1], [2, 1], [3, 1]];
+        const rhythm = varyRhythm(style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || [[0, 1], [1, 1], [2, 1], [3, 1]]);
         for (const seg of segments) {
             hitsIn(rhythm, seg).forEach(([b, len], i) => {
                 // Arada beşli ya da oktav: düz kök tekrarından daha canlı.
@@ -418,15 +424,58 @@ export function generate(opts) {
 
     /** Tarzın kalıbı; 8 ölçüde bir ve sonda tom geçişi, yeni bölümün başında zil. */
     function drumPart() {
-        const pattern = DRUMS[opts.style] || DRUMS.pop;
         const soft = style === STYLES.ambient || style === STYLES.classical;
+        const pattern = varyDrums(DRUMS[opts.style] || DRUMS.pop, soft);
+        // Geçiş: trampet/tom inişi, trampet yuvarlanması ya da kısa tom çifti.
+        const fillHits = pick(rand, [
+            [[38, 3, 84], [47, 3.25, 92], [45, 3.5, 100], [43, 3.75, 108]],
+            [[38, 3, 70], [38, 3.25, 78], [38, 3.5, 88], [38, 3.75, 100]],
+            [[38, 3, 90], [45, 3.5, 96], [43, 3.75, 104]]
+        ]);
         for (let bar = 0; bar < bars; bar++) {
             const fill = !soft && bars >= 4 && (bar % 8 === 7 || bar === bars - 1);
             const hit = (p, b, v) => push(p, bar * 4 + b, 0.2, clamp(Math.round(v + (rand() - 0.5) * 10), 1, 127));
             for (const [p, beats, v] of pattern) for (const b of beats) if (!fill || b < 3) hit(p, b, b % 1 ? v - 12 : v);
-            if (fill) [38, 47, 45, 43].forEach((p, i) => hit(p, 3 + i / 4, 84 + i * 8));
+            if (fill) fillHits.forEach(([p, b, v]) => hit(p, b, v));
             if (!soft && bar % 8 === 0) hit(49, 0, 92);
         }
+    }
+
+    /** Davul kalıbının seed'e göre çeşidi: ek kick, trampet hayalet vuruşu, açık hi-hat ya da yoğun hi-hat. */
+    function varyDrums(base, soft) {
+        const p = base.map(([n, beats, v]) => [n, [...beats], v]);
+        if (soft) {
+            if (groove < 0.5) p.forEach(row => { if (row[0] === 51 && row[1].length < 8) row[1] = [...new Set([...row[1], ...row[1].map(b => b + 0.5).filter(b => b < 4)])].sort((a, b) => a - b); });
+            return p;
+        }
+        const row = n => p.find(r => r[0] === n);
+        const kick = row(36), hat = row(42), snare = row(38) || row(37) || row(39);
+        const add = (r, b) => { if (r && b !== undefined && !r[1].includes(b)) r[1].push(b); };
+        const r2 = rand(), r3 = rand(), r4 = rand();
+        if (kick && kick[1].length < 4 && r2 < 0.6) add(kick, pick(rand, [1.5, 2.75, 3.5, 0.75].filter(b => !kick[1].includes(b))));
+        if (snare && r3 < 0.5) p.push([snare[0], [pick(rand, [1.75, 2.75, 3.75])], Math.round(snare[2] * 0.45)]);   // hayalet vuruş
+        if (hat) {
+            if (r4 < 0.3 && hat[1].length === 8) hat[1].push(...[0.25, 1.25, 2.25, 3.25].filter(() => rand() < 0.6));
+            else if (r4 < 0.6) { hat[1] = hat[1].filter(b => b !== 3.5); p.push([46, [3.5], hat[2] + 6]); }   // açık hi-hat
+        }
+        return p;
+    }
+
+    /** Ritmin seed'e göre çeşidi: olduğu gibi, son vuruşu öne çekme, uzun vuruşu bölme ya da araya vuruş ekleme. */
+    function varyRhythm(base) {
+        const r = base.map(h => h.slice());
+        const kind = Math.floor(groove * 4);
+        if (kind === 1 && r.length > 1) {
+            const last = r[r.length - 1], prev = r[r.length - 2];
+            if (last[0] - 0.5 > prev[0] + 0.25) { last[0] -= 0.5; last[1] += 0.5; prev[1] = Math.min(prev[1], last[0] - prev[0]); }
+        } else if (kind === 2) {
+            const i = r.reduce((m, h, k) => (h[1] > r[m][1] ? k : m), 0);
+            if (r[i][1] >= 2) { const half = r[i][1] / 2; r.splice(i, 1, [r[i][0], half], [r[i][0] + half, half]); }
+        } else if (kind === 3) {
+            const gap = r.findIndex(h => h[1] >= 1.5);
+            if (gap >= 0) { const h = r[gap]; r.splice(gap, 1, [h[0], h[1] - 0.5], [h[0] + h[1] - 0.5, 0.5]); }
+        }
+        return r;
     }
 
     /** Şemalı melodide güçlü ve uzun notalar akor sesine, diğerleri akorun dizisine oturur. */

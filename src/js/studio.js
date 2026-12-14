@@ -51,6 +51,7 @@ const styleOptions = current => STYLE_KEYS.map(k => option(k, t(`midi.gen.style.
 const keyOptions = (key, mode) => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${KEY_NAMES.map((n, k) =>
     option(`${k}:${m}`, `${n} ${t(`midi.gen.${m}`)}`, `${key}:${mode}`)).join("")}</optgroup>`).join("");
 const bpmOf = project => project.midi?.bpm || 120;
+const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
 const current = () => host.getProject(projectId);
 const typeName = type => t(`studio.section.${type}`);
 const sectionName = (sections, i) => song.sectionNames(sections, typeName)[i];
@@ -792,7 +793,7 @@ async function ensureTracks(id, arr, data) {
  * mutate(arr): düzenlemeyi değiştirir. notes(data, arr, before): { izAnahtarı: yeni notalar } döndürür.
  */
 async function change(mutate, notes) {
-    if (busy || !projectId) return;
+    if (busy || !projectId) return false;
     busy = true;
     const id = projectId;
     try {
@@ -820,6 +821,7 @@ async function change(mutate, notes) {
         history.record({ projectId: id, label: t("studio.history"), undo: () => restore(prev, before), redo: () => restore(saved, after) });
         render();
         if (after.size || next.sections.length !== prev.sections.length || song.totalBars(next.sections) !== song.totalBars(prev.sections)) redrawEditor(id);
+        return true;
     } finally { busy = false; }
 }
 
@@ -874,8 +876,9 @@ function runAction(action, anchor) {
         case "generate-all":
             return change(() => {}, generateInto(arr.sections.map((_, n) => n), song.PARTS)).then(() => toast(t("studio.generated"), { kind: "info" }));
         case "regenerate": return change(() => {}, generateInto([i], song.PARTS));
-        case "variation": return change(a => { a.sections[at(a)].seed = Math.floor(Math.random() * 2 ** 31); }, generateInto([i], song.PARTS));
-        case "clip-regenerate": return change(() => {}, generateInto([i], [part]));
+        case "variation": return varied(change(a => { const s = a.sections[at(a)]; s.seed = randomSeed(); delete s.seeds; }, generateInto([i], song.PARTS)));
+        // Aynı seed aynı notaları verir: klip her basışta kendine ait yeni bir seed'le üretilir.
+        case "clip-regenerate": return varied(change(a => { const s = a.sections[at(a)]; s.seeds = { ...s.seeds, [part]: randomSeed() }; }, generateInto([i], [part])));
         case "clip-remove": return setClip(i, part, false);
         case "listen": {
             const { start, end } = song.sectionRange(arr.sections, i, bpmOf(project));
@@ -904,6 +907,8 @@ function runAction(action, anchor) {
         default: return null;
     }
 }
+/** Yeni çeşit üretildiğini (ve geri alınabildiğini) söyler; düğme sessiz kalmasın. */
+const varied = done => done.then(ok => { if (ok) toast(t("studio.varied"), { kind: "info" }); });
 const run = (action, anchor) => Promise.resolve(runAction(action, anchor)).catch(report);
 
 function openMore(btn) {
@@ -1020,10 +1025,10 @@ function onContext(e) {
         x: e.clientX || r.left, y: e.clientY || r.bottom, restoreFocus: anchor,
         title: part ? `${t(`midi.gen.part.${part}`)} · ${sectionName(sections, index)}` : sectionName(sections, index),
         items: [
-            ...(part ? [item("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo }), item("clip-remove", "studio.clipRemove", { icon: ICONS.trash, shortcut: "Del" }), "-"] : []),
+            ...(part ? [item("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo, shortcut: "V" }), item("clip-remove", "studio.clipRemove", { icon: ICONS.trash, shortcut: "Del" }), "-"] : []),
             item("listen", "studio.listen", { icon: ICONS.play, shortcut: "Enter" }),
             item("regenerate", "studio.regenerate"),
-            item("variation", "studio.variation"),
+            item("variation", "studio.variation", part ? {} : { shortcut: "V" }),
             "-",
             item("duplicate", "midi.duplicate", { icon: ICONS.copy, shortcut: "Ctrl+D" }),
             item("left", "studio.moveLeft", { shortcut: "Alt+←", disabled: index === 0 }),
@@ -1051,6 +1056,7 @@ function onKey(e) {
         }
     } else if (e.key === "Delete" || e.key === "Backspace") run(part ? "clip-remove" : "remove");
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") run("duplicate");
+    else if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey) run(part ? "clip-regenerate" : "variation");
     else if (e.key === "Enter" && e.target.closest("[data-studio-section], [data-studio-clip]:not(.is-empty)")) run("listen");
     else return;
     e.preventDefault();   // genel kısayollar (ör. Delete = projeyi sil) devreye girmesin

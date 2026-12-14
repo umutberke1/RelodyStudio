@@ -618,13 +618,20 @@ const PART_KEYS = ["drums", "bass", "chords", "melody"];
 const word = (v, fallback) => (typeof v === "string" && /^[a-z]{1,16}$/.test(v) ? v : fallback);
 const int = (v, min, max, fallback) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(min, Math.round(Number(v)))) : fallback);
 
+/** Parçaya özel seed'ler ("Klibi yeniden üret" verir): yalnızca geçerli olanlar kalır. */
+function cleanSeeds(seeds) {
+    const out = Object.fromEntries(PART_KEYS.filter(k => Number.isFinite(Number(seeds?.[k]))).map(k => [k, int(seeds[k], 0, 2 ** 31 - 1, 1)]));
+    return Object.keys(out).length ? { seeds: out } : {};
+}
+
 /** Arayüzden gelen düzenlemeyi (bölümler, akorlar, parçalar) bilinen alanlara ve sınırlara indirger. */
 function cleanArrangement(a) {
     const sections = (Array.isArray(a?.sections) ? a.sections : []).slice(0, 64).map(s => ({
         id: /^[a-z0-9]{1,24}$/.test(s?.id) ? s.id : `s${crypto.randomBytes(6).toString("hex")}`,
         type: word(s?.type, "verse"), bars: int(s?.bars, 1, 32, 8), energy: int(s?.energy, 1, 3, 2),
         seed: int(s?.seed, 0, 2 ** 31 - 1, 1), chords: String(s?.chords ?? "").slice(0, 600),
-        parts: Object.fromEntries(PART_KEYS.map(k => [k, s?.parts?.[k] === true]))
+        parts: Object.fromEntries(PART_KEYS.map(k => [k, s?.parts?.[k] === true])),
+        ...cleanSeeds(s?.seeds)
     }));
     if (!sections.length) throw Object.assign(new Error("Arrangement has no sections"), { code: "BAD_ARRANGEMENT" });
     return {
