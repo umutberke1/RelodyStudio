@@ -127,3 +127,14 @@ test("sections are arranged differently: verse is lower and busier, chorus highe
     assert.deepStrictEqual(intro, chorus.slice(0, intro.length));
     assert.strictEqual(m.splitChart(arr.sections.find(s => s.type === "outro").chords).at(-1), chorus.at(-1));
 });
+
+test("harmonize picks chords that fit the melody, bar by bar", async () => {
+    const m = await load();
+    const bar = m.barSeconds(120);   // 2 s
+    const notes = [];
+    // 1. ölçü C-E-G, 2. ölçü F-A-C, 3. ölçü G-B-D, 4. ölçü sessiz
+    [[60, 64, 67], [65, 69, 72], [67, 71, 74]].forEach((tones, b) =>
+        tones.forEach((p, i) => notes.push([p, b * bar + i * 0.5, b * bar + i * 0.5 + 0.5, 90])));
+    assert.deepEqual(m.harmonize(notes, { key: 0, mode: "major", bars: 4, bpm: 120 }), ["C", "F", "G", "G"]);
+    assert.deepEqual(m.harmonize([], { key: 9, mode: "minor", bars: 2, bpm: 120 }), ["Am", "Am"]);
+});

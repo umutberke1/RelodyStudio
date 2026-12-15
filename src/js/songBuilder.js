@@ -1,6 +1,6 @@
 // MIDI Stüdyo düzenlemesi: bölümler (giriş, kıta, nakarat…), akor yazısı ve bölümlerden nota üretimi.
 // Saf modül (DOM yok). Ölçü 4/4; zamanlar saniye, notalar [perde, başlangıç, bitiş, velocity, fx?].
-import { STYLES, KEY_NAMES, MODES, autoChart, generate, parseChord, enrichChart } from "./midiGenerate.js";
+import { STYLES, KEY_NAMES, MODES, autoChart, generate, parseChord, enrichChart, diatonicChords } from "./midiGenerate.js";
 import { INSTRUMENTS } from "./midiPreview.js";
 
 export const PARTS = ["drums", "bass", "chords", "melody"];
@@ -197,3 +197,42 @@ export function rearrange(notes, before, after, bpm) {
 /** Tempo değişince notalar ölçüdeki yerlerinde kalsın diye zamanları orantılar. */
 export const retime = (notes, fromBpm, toBpm) => notes.map(n =>
     [n[0], +(n[1] * fromBpm / toBpm).toFixed(4), +(n[2] * fromBpm / toBpm).toFixed(4), ...n.slice(3)]);
+
+/**
+ * Bir melodiye uyan akor yürüyüşü: ölçü başına, tonun dizisel üçlülerinden melodinin en çok vurguladığı
+ * seslere oturanı seçer (ilk vuruştaki ve uzun sesler daha ağır basar). Melodi susan ölçüde önceki akor sürer.
+ * notes 0. saniyeden ölçüye hizalı; dönüş: ölçü başına bir akor adı.
+ */
+export function harmonize(notes, { key = 0, mode = "major", bars, bpm }) {
+    const scale = MODES[mode] || MODES.major, bar = barSeconds(bpm), beat = bar / 4;
+    const chords = diatonicChords(key, mode).map(c => {
+        const root = parseChord(c.triad).root;
+        const d = scale.findIndex(x => (key + x) % 12 === root);
+        return { name: c.triad, root, tones: [0, 2, 4].map(i => (key + scale[(d + i) % 7]) % 12) };
+    });
+    const tonic = chords[0]?.name ?? KEY_NAMES[key];
+    const out = [];
+    for (let b = 0; b < bars; b++) {
+        const from = b * bar, to = from + bar, w = Array(12).fill(0);
+        for (const n of notes) {
+            const len = Math.min(n[2], to) - Math.max(n[1], from);
+            if (len <= 0) continue;
+            const at = n[1] - from;
+            const strong = at > -0.02 && at < beat ? 1.5 : at > 2 * beat - 0.02 && at < 3 * beat ? 1.2 : 1;
+            w[n[0] % 12] += len * strong;
+        }
+        const total = w.reduce((a, v) => a + v, 0);
+        const prev = out[b - 1];
+        if (!total || !chords.length) { out.push(prev ?? tonic); continue; }
+        let best = tonic, top = -Infinity;
+        for (const c of chords) {
+            let score = 0;
+            for (let pc = 0; pc < 12; pc++) score += c.tones.includes(pc) ? w[pc] * (pc === c.root ? 1.3 : 1) : -0.5 * w[pc];
+            if (c.name === prev) score += total * 0.15;
+            if (c.name === tonic) score += total * 0.05;
+            if (score > top) { top = score; best = c.name; }
+        }
+        out.push(best);
+    }
+    return out;
+}

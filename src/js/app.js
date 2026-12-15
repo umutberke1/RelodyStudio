@@ -1368,7 +1368,9 @@ async function start() {
         paintProgress,
         confirm: confirmDialog,
         onPreviewPlay: () => { view?.audio.pause(); mixer.pause(); },
-        onKey: onGlobalKey
+        onKey: onGlobalKey,
+        // Şarkının MIDI'sindeki bir melodiyle MIDI Stüdyo'da yeni çalışma.
+        sendToStudio: source => studio.createFromMelody(source)
     });
     studio.init({
         getProject: id => state.projects.find(p => p.id === id) || null,

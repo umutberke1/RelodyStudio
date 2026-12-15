@@ -1,42 +1,9 @@
-// Akor listesi: akor hücrelerini klavyeyle yazmak yerine tonun akorlarına (ya da istenen kök + ekine) tıklanır.
-// Hem "MIDI oluştur" akor şemasında hem Stüdyo denetçisinde kullanılır; hücreyi yönetmek çağıranın işidir.
+// Akor menüsü: bir akor hücresine odaklanınca altında tonun akorları açılır; tıklayınca hücreye yazılır.
+// Klavyeyle yazma aynen çalışır (menü yalnızca fare içindir, Esc kapatır). Hem "MIDI oluştur" akor şemasında
+// hem Stüdyo denetçisinde kullanılır; hücreyi işlemek çağıranın işidir.
 import { t } from "./i18n.js";
 import { escapeHtml } from "./ui.js";
-import { KEY_NAMES, diatonicChords } from "./midiGenerate.js";
-
-const SUFFIXES = ["", "m", "7", "maj7", "m7", "6", "m6", "9", "maj9", "m9", "add9", "sus2", "sus4", "7sus4", "dim", "dim7", "m7b5", "aug", "5"];
-
-/** Tonun akorları (üçlü ve dörtlü) ile "başka akor" seçicisi. */
-export function chordPickerHtml(key, mode) {
-    const chips = list => list.map(c => `<button type="button" class="chord-chip" data-chord-pick="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("");
-    const chords = diatonicChords(key, mode);
-    return `
-    <div class="chord-picker" role="group" aria-label="${escapeHtml(t("chordPicker.title"))}">
-        <span class="field-label">${escapeHtml(t("chordPicker.inKey"))}</span>
-        <div class="chord-chips">${chips(chords.map(c => c.triad))}</div>
-        <div class="chord-chips">${chips(chords.map(c => c.seventh).filter(Boolean))}</div>
-        <span class="field-label">${escapeHtml(t("chordPicker.other"))}</span>
-        <div class="chord-custom">
-            <select data-chord-root aria-label="${escapeHtml(t("chordPicker.root"))}">${KEY_NAMES.map(n => `<option>${n}</option>`).join("")}</select>
-            <select data-chord-suffix aria-label="${escapeHtml(t("chordPicker.type"))}">${SUFFIXES.map(s => `<option value="${s}">${s || "maj"}</option>`).join("")}</select>
-            <button type="button" class="btn btn-small" data-chord-pick="custom">${escapeHtml(t("chordPicker.add"))}</button>
-        </div>
-        <p class="field-hint">${escapeHtml(t("chordPicker.hint"))}</p>
-    </div>`;
-}
-
-/** Tıklanan düğmenin akoru ("custom": yanındaki kök + ek seçimi). */
-export function chordOf(button) {
-    const v = button.dataset.chordPick;
-    if (v !== "custom") return v;
-    const box = button.closest(".chord-picker");
-    return box.querySelector("[data-chord-root]").value + box.querySelector("[data-chord-suffix]").value;
-}
-
-/** Akorun gireceği hücre: odaktaki hücre, yoksa ilk boş hücre, o da yoksa ilki. */
-export function targetCell(cells, active) {
-    return cells.includes(active) ? active : cells.find(c => !c.value.trim()) ?? cells[0];
-}
+import { diatonicChords } from "./midiGenerate.js";
 
 /** Hücreye yazar (append: ikinci akor olarak ekler; hücre başına en çok iki akor). */
 export function insertChord(input, chord, append) {
@@ -45,5 +12,38 @@ export function insertChord(input, chord, append) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-/** Düğmelere basınca odak hücrede kalsın (seçici kutular hariç). */
-export const keepFocus = e => { if (e.target.closest("[data-chord-pick]")) e.preventDefault(); };
+/**
+ * root içindeki selector'e uyan hücrelere akor menüsü bağlar.
+ * host: menünün ekleneceği yer (modal pencerede pencerenin kendisi); keyMode(): { key, mode }; onPick(hücre, akor, shift).
+ */
+export function attachChordMenu({ root, host, selector, keyMode, onPick }) {
+    let menu = null;
+    const hide = () => { menu?.remove(); menu = null; };
+    const show = input => {
+        hide();
+        const { key, mode } = keyMode(), list = diatonicChords(key, mode);
+        const row = names => `<div class="chord-chips">${names.filter(Boolean).map(n => `<button type="button" tabindex="-1" data-chord-pick="${escapeHtml(n)}">${escapeHtml(n)}</button>`).join("")}</div>`;
+        menu = host.ownerDocument.createElement("div");
+        menu.className = "chord-menu";
+        menu.title = t("chordPicker.hint");
+        menu.innerHTML = row(list.map(c => c.triad)) + row(list.map(c => c.seventh));
+        menu.addEventListener("mousedown", e => e.preventDefault());   // odak hücrede kalsın
+        menu.addEventListener("click", e => {
+            const btn = e.target.closest("[data-chord-pick]");
+            if (btn && input.isConnected) onPick(input, btn.dataset.chordPick, e.shiftKey);
+        });
+        host.append(menu);
+        const r = input.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight, view = host.ownerDocument.defaultView;
+        const below = r.bottom + 4 + h <= view.innerHeight || r.top - 4 - h < 0;
+        menu.style.left = `${Math.max(4, Math.min(r.left, view.innerWidth - w - 4))}px`;
+        menu.style.top = `${below ? r.bottom + 4 : r.top - 4 - h}px`;
+    };
+    root.addEventListener("focusin", e => { if (e.target.matches(selector)) show(e.target); else hide(); });
+    root.addEventListener("focusout", hide);
+    root.addEventListener("click", e => { if (!menu && e.target.matches(selector)) show(e.target); });   // Esc'ten sonra yeniden aç
+    root.addEventListener("scroll", hide, true);
+    root.addEventListener("keydown", e => {
+        if (e.key === "Escape" && menu) { e.preventDefault(); e.stopPropagation(); hide(); }
+    });
+    return hide;
+}

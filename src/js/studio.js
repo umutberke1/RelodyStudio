@@ -7,9 +7,10 @@ import { DRUM_KIT_KEYS, INSTRUMENTS, INSTRUMENT_FAMILIES, createPreview } from "
 import { STYLES, STYLE_KEYS, STYLE_FAMILIES, KEY_NAMES, MODES, MODE_KEYS, PATTERN_KEYS, HARMONY_KEYS, barToHalves, halvesToBars, validCell, tidyCell } from "./midiGenerate.js";
 import { exportAudio, AUDIO_FORMATS, MAX_STEMS } from "./studioAudio.js";
 import * as song from "./songBuilder.js";
-import { chordPickerHtml, chordOf, targetCell, insertChord, keepFocus } from "./chordPicker.js";
+import { attachChordMenu, insertChord } from "./chordPicker.js";
 import * as midi from "./midi.js";
 import * as history from "./history.js";
+import { detectKey } from "./midiOps.js";
 
 const api = window.studio;
 const MAX_SECTIONS = 64;
@@ -385,6 +386,61 @@ async function create(form) {
     } finally { busy = false; }
 }
 
+/**
+ * Şarkıdan çıkarılan bir melodiyle yeni çalışma: notalar melodi parçasına yazılır, ilk notanın ölçüsü 1. ölçü olur.
+ * Ton melodiden tahmin edilir, akorlar melodiye göre çıkarılır; bas, akor ve davul kapalı başlar (klibe tıklayınca
+ * melodiye uyan eşlik üretilir). source: { name, bpm, firstBeat, notes, instrument? }
+ */
+export async function createFromMelody({ name, bpm, firstBeat = 0, notes, instrument }) {
+    if (busy) return null;
+    const pitched = notes.filter(n => n[2] > n[1]).map(n => n.slice()).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    if (!pitched.length) { toast(t("studio.fromMelody.empty"), { error: true }); return null; }
+    // Stüdyo 40–240 BPM çalışır; dışındaki tempo ölçüleri bozmadan sınıra çekilir.
+    const srcBpm = Number(bpm) > 0 ? Number(bpm) : 120;
+    const tempo = Math.min(240, Math.max(40, Math.round(srcBpm * 100) / 100));
+    const srcBar = song.barSeconds(srcBpm);
+    // İlk notanın düştüğü ölçünün başı (kaynağın ilk vuruşuna göre) 1. ölçü olur; vuruş içindeki yeri korunur.
+    const anchor = firstBeat + Math.floor((pitched[0][1] - firstBeat) / srcBar + 1e-6) * srcBar;
+    let list = pitched.map(n => [n[0], +Math.max(0, n[1] - anchor).toFixed(4), +(n[2] - anchor).toFixed(4), ...n.slice(3)]);
+    if (tempo !== srcBpm) list = song.retime(list, srcBpm, tempo);
+    const barSec = song.barSeconds(tempo), limit = MAX_SECTIONS * 8 * barSec;
+    list = list.filter(n => n[1] < limit - 0.001).map(n => (n[2] > limit ? [n[0], n[1], +limit.toFixed(4), ...n.slice(3)] : n));
+    const used = Math.max(1, Math.ceil(Math.max(...list.map(n => n[2])) / barSec - 1e-3));
+    const { root, type } = detectKey(list);
+    const arrangement = song.createArrangement({ template: "blank", style: "pop", key: root, mode: type });
+    if (INSTRUMENTS[instrument]) arrangement.parts.melody.instrument = instrument;
+    // 8 ölçülük bölümler; artan kısım en yakın büyük bölüm boyuna yuvarlanır.
+    const sizes = [];
+    for (let left = used; left > 0; left -= 8) sizes.push(left >= 8 ? 8 : song.SECTION_BARS.find(b => b >= left));
+    const total = sizes.reduce((a, b) => a + b, 0);
+    const chart = song.harmonize(list, { key: root, mode: type, bars: total, bpm: tempo });
+    let at = 0;
+    arrangement.sections = sizes.map(bars => {
+        const from = at;
+        at += bars;
+        const has = list.some(n => n[1] >= from * barSec - 0.001 && n[1] < at * barSec - 0.001);
+        return {
+            id: song.newSectionId(), type: "verse", bars, energy: 2, seed: randomSeed(),
+            parts: { drums: false, bass: false, chords: false, melody: has },
+            chords: song.joinChart(chart.slice(from, at))
+        };
+    });
+    let title = String(name).trim().slice(0, 96) || defaultName();
+    for (let n = 2; nameTaken(title); n++) title = `${String(name).trim().slice(0, 92)} ${n}`;
+    busy = true;
+    try {
+        const trackNames = Object.fromEntries(song.PARTS.map(p => [p, t(`midi.gen.part.${p}`)]));
+        const out = await api.composer.create({ name: title, bpm: tempo, arrangement, trackNames, groupName: t(`midi.gen.style.${arrangement.style}`) });
+        if (out.error) throw new Error(out.message);
+        const project = out.project;
+        const updated = await api.midi.update(project.id, { tracks: { [project.arrangement.parts.melody.track]: { notes: list } } });
+        if (updated?.error) throw new Error(updated.message);
+        await host.open(updated);
+        toast(t("studio.fromMelody.done", { name: title }), { kind: "success" });
+        return updated;
+    } finally { busy = false; }
+}
+
 /* ---------------- Sustur / solo / ses düzeyi ---------------- */
 
 const mixKey = () => `studio.mix.${projectId}`;
@@ -467,7 +523,7 @@ export function mount(el, project) {
         </div>`;
     el.addEventListener("keydown", onKey);
     el.addEventListener("focusin", onFocusIn);
-    el.addEventListener("mousedown", keepFocus);
+    attachChordMenu({ root: el, host: document.body, selector: 'input[name="studio-bar"]', keyMode: () => current().arrangement, onPick: pickChord });
     el.addEventListener("focusout", onFocusOut);
     el.addEventListener("input", onInput);
     el.addEventListener("pointerdown", onScrub);
@@ -788,15 +844,13 @@ async function flushChords() {
     } finally { flushing = false; }
 }
 
-/** Akor listesinden tıklanan akoru odaktaki (yoksa ilk boş) hücreye yazar; Shift ikinci akor olarak ekler. */
-function pickChord(btn, append) {
+/** Akor menüsünden seçilen akoru hücreye yazar; Shift ikinci akor olarak ekler. */
+function pickChord(cell, chord, append) {
     const cells = [...ws.querySelectorAll('input[name="studio-bar"]')];
-    const cell = targetCell(cells, document.activeElement);
-    if (!cell) return;
-    const focused = document.activeElement === cell, next = append ? null : cells[cells.indexOf(cell) + 1];
-    insertChord(cell, chordOf(btn), append);
-    if (next && focused) next.focus();   // hücreden çıkış yazımı işler
-    else { commitCell(cell); next?.focus(); }
+    const next = append ? null : cells[cells.indexOf(cell) + 1];
+    insertChord(cell, chord, append);
+    if (next) next.focus();   // hücreden çıkış yazımı işler
+    else commitCell(cell);
 }
 
 function onFocusIn(e) { if (e.target.name === "studio-bar") e.target.select(); }
@@ -845,7 +899,6 @@ function renderInspector() {
                 </div>`;
             }).join("")}</div>
             <p class="field-hint">${escapeHtml(t("studio.chords.keys"))}</p>
-            ${chordPickerHtml(arr.key, arr.mode)}
         </div>
         ${part && sec.parts[part] ? `
         <div class="ws-field ws-clip-box">
@@ -1179,8 +1232,6 @@ export function handleClick(e) {
     const open = e.target.closest("[data-studio-open]");
     if (open) { host.open(open.dataset.studioOpen); return true; }
     if (!ws?.contains(e.target)) return false;
-    const chordBtn = e.target.closest("[data-chord-pick]");
-    if (chordBtn) { pickChord(chordBtn, e.shiftKey); return true; }
     const action = e.target.closest("[data-studio-action]");
     const mixBtn = e.target.closest("[data-studio-mix]");
     const clip = e.target.closest("[data-studio-clip]");
