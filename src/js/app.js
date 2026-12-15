@@ -1377,7 +1377,7 @@ async function start() {
         rename: startRename,
         renameTo: renameProject,
         reveal: (id = state.selectedId) => api.library.reveal(id).catch(reportError),
-        remove: (id = null) => (id ? removeMany([id]) : removeSelected()),
+        remove: (id = null) => (Array.isArray(id) ? removeMany(id) : id ? removeMany([id]) : removeSelected()),
         // Yeni çalışma listede henüz yoksa kitaplık yeniden okunur.
         open: async project => {
             const id = typeof project === "string" ? project : project.id;

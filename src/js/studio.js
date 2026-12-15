@@ -148,6 +148,12 @@ export function homeMarkup() {
             <section class="panel" aria-labelledby="studio-recent">
                 <h2 id="studio-recent" class="panel-title">${escapeHtml(t("studio.recent"))}</h2>
                 <p class="field-hint">${escapeHtml(t("studio.recentHint"))}</p>
+                <div class="studio-select-bar" hidden>
+                    <span class="studio-select-count" role="status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-ghost" data-studio-select-all>${escapeHtml(t("studio.selectAll"))}</button>
+                    <button type="button" class="btn btn-danger" data-studio-select-delete>${ICONS.trash}<span>${escapeHtml(t("studio.deleteSelected"))}</span></button>
+                    <button type="button" class="btn" data-studio-select-cancel>${escapeHtml(t("studio.selectCancel"))}</button>
+                </div>
                 <ul class="studio-list">${list.map(p => `
                     <li><button type="button" class="studio-item" draggable="true" data-studio-open="${p.id}" aria-haspopup="menu">
                         <span class="studio-item-name">${escapeHtml(p.name)}</span>
@@ -167,10 +173,68 @@ function bindList(list) {
     let row = null;   // sürüklenen satır
     const card = e => e.target.closest?.(".studio-item");
     const save = () => localStorage.setItem(ORDER_KEY, JSON.stringify([...list.querySelectorAll(".studio-item")].map(b => b.dataset.studioOpen)));
+    // Çoklu seçim: karta uzun basınca açılır; sonra kartlara dokunmak seçimi değiştirir.
+    const bar = list.parentElement.querySelector(".studio-select-bar");
+    const cardsAll = () => [...list.querySelectorAll(".studio-item")];
+    const chosen = () => cardsAll().filter(b => b.classList.contains("is-selected"));
+    const selecting = () => list.classList.contains("is-selecting");
+    const paint = () => {
+        const n = chosen().length;
+        bar.hidden = !selecting();
+        bar.querySelector(".studio-select-count").textContent = t("studio.selectedCount", { n });
+        bar.querySelector("[data-studio-select-delete]").disabled = n === 0;
+    };
+    const toggle = (btn, on = !btn.classList.contains("is-selected")) => {
+        btn.classList.toggle("is-selected", on);
+        btn.setAttribute("aria-pressed", String(on));
+    };
+    const enter = btn => {
+        list.classList.add("is-selecting");
+        for (const b of cardsAll()) { b.draggable = false; b.setAttribute("aria-pressed", String(b.classList.contains("is-selected"))); }
+        if (btn) toggle(btn, true);
+        paint();
+    };
+    const leave = () => {
+        list.classList.remove("is-selecting");
+        for (const b of cardsAll()) { b.draggable = true; b.classList.remove("is-selected"); b.removeAttribute("aria-pressed"); }
+        paint();
+    };
+    const removeChosen = async () => {
+        const ids = chosen().map(b => b.dataset.studioOpen);
+        if (!ids.length) return;
+        await host.remove(ids);
+        if (list.isConnected) leave();
+    };
+    let pressTimer = 0, pressX = 0, pressY = 0, justPressed = false;
+    const cancelPress = () => { clearTimeout(pressTimer); pressTimer = 0; };
+    list.addEventListener("pointerdown", e => {
+        const btn = card(e);
+        if (!btn || e.button !== 0 || selecting()) return;
+        pressX = e.clientX; pressY = e.clientY;
+        pressTimer = setTimeout(() => { pressTimer = 0; justPressed = true; enter(btn); }, 500);
+    });
+    list.addEventListener("pointermove", e => { if (pressTimer && Math.hypot(e.clientX - pressX, e.clientY - pressY) > 6) cancelPress(); });
+    for (const type of ["pointerup", "pointercancel", "pointerleave"]) list.addEventListener(type, cancelPress);
+    // Uzun basışın bıraktığı tıklama kartı açmasın; seçim modunda tıklama seçimi değiştirir.
+    list.addEventListener("click", e => {
+        const btn = card(e);
+        if (!btn) return;
+        if (justPressed) { justPressed = false; e.stopPropagation(); e.preventDefault(); return; }
+        if (selecting()) { e.stopPropagation(); e.preventDefault(); toggle(btn); paint(); }
+    }, true);
+    bar.addEventListener("click", e => {
+        if (e.target.closest("[data-studio-select-cancel]")) { leave(); }
+        else if (e.target.closest("[data-studio-select-all]")) {
+            const all = chosen().length < cardsAll().length;
+            for (const b of cardsAll()) toggle(b, all);
+            paint();
+        } else if (e.target.closest("[data-studio-select-delete]")) removeChosen();
+    });
     list.addEventListener("contextmenu", e => {
         const btn = card(e);
         if (!btn) return;
         e.preventDefault();
+        if (selecting()) return;
         const id = btn.dataset.studioOpen;
         const r = btn.getBoundingClientRect();
         openMenu({
@@ -187,7 +251,11 @@ function bindList(list) {
         const btn = card(e);
         if (!btn) return;
         const li = btn.parentElement;
-        if (e.key === "F2") renameCard(btn);
+        if (selecting()) {
+            if (e.key === "Escape") leave();
+            else if (e.key === "Delete") removeChosen();
+            else return;
+        } else if (e.key === "F2") renameCard(btn);
         else if (e.key === "Delete") host.remove(btn.dataset.studioOpen);
         else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
             const other = e.key === "ArrowUp" ? li.previousElementSibling : li.nextElementSibling;
@@ -982,7 +1050,7 @@ function runAction(action, anchor) {
             }, generateInto(arr.sections.map((_, n) => n), [P])));
         }
         case "chords-auto":
-            return change(a => { const s = a.sections[at(a)]; s.chords = song.autoChords(a, s.bars, Math.floor(Math.random() * 2 ** 31)); }, generateInto([i], ["bass", "chords", "melody"]));
+            return change(a => { const s = a.sections[at(a)]; s.chords = song.autoChords(a, s.bars, Math.floor(Math.random() * 2 ** 31), s.type); }, generateInto([i], ["bass", "chords", "melody"]));
         case "left": return i > 0 ? moveSection(i, i - 1) : null;
         case "right": return i < arr.sections.length - 1 ? moveSection(i, i + 1) : null;
         case "duplicate": {
@@ -1232,8 +1300,8 @@ function setTone(arr, style, key, mode) {
     const cache = new Map();   // aynı akorları paylaşan bölümler yine aynı kalsın
     for (const s of arr.sections) {
         if (!refill) { s.chords = song.transposeChart(s.chords, shift); continue; }
-        const id = `${s.seed}:${s.bars}`;
-        if (!cache.has(id)) cache.set(id, song.autoChords(arr, s.bars, s.seed));
+        const id = `${s.seed}:${s.bars}:${s.type}`;
+        if (!cache.has(id)) cache.set(id, song.autoChords(arr, s.bars, s.seed, s.type));
         s.chords = cache.get(id);
     }
 }

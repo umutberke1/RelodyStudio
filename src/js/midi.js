@@ -121,9 +121,17 @@ const isGenerated = key => /^g\d+$/.test(key);
 /** MIDI Stüdyo çalışması: kaynak sesi yok; ses → MIDI ve orijinal ses denetimleri gösterilmez. */
 const isComposition = project => project?.kind === "composition";
 
+/** MIDI Stüdyo'da iz rengi parçanın rengidir (davul/bas/akor/melodi); düzenleme alanıyla aynı kalır. */
+const PART_STEM = { drums: "drums", bass: "bass", chords: "other", melody: "vocals" };
+function colorStem(key) {
+    const parts = currentProject()?.arrangement?.parts;
+    const part = parts && Object.keys(parts).find(p => parts[p]?.track === key);
+    return PART_STEM[part] || key;
+}
+
 function trackColor(key) {
     const probe = document.createElement("span");
-    probe.dataset.stem = key === "mix" ? "mix" : key;
+    probe.dataset.stem = key === "mix" ? "mix" : colorStem(key);
     document.body.append(probe);
     const c = getComputedStyle(probe).getPropertyValue("--c").trim();
     probe.remove();
@@ -1074,10 +1082,10 @@ function parsePitch(text) {
 }
 
 const trackRow = (tr, on = true) => `
-        <div class="midi-track" data-stem="${tr.key}" draggable="true">
+        <div class="midi-track" data-stem="${tr.key}" style="--c:${trackColor(tr.key)}" draggable="true">
             <label class="pick" title="${escapeHtml(t("midi.track.toggle"))}">
                 <input type="checkbox" name="midi-track" value="${tr.key}"${on ? " checked" : ""}>
-                <span class="stem-chip" data-stem="${tr.key}"><i></i>${escapeHtml(trackLabel(tr))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
+                <span class="stem-chip" data-stem="${colorStem(tr.key)}"><i></i>${escapeHtml(trackLabel(tr))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
             </label>
             <button class="inst-btn" type="button" data-midi-action="inst-menu" data-key="${tr.key}" aria-haspopup="menu" aria-expanded="false"
                 aria-label="${escapeHtml(t("midi.instrument.for", { track: trackLabel(tr) }))}" title="${escapeHtml(t(isDrumTrack(tr) ? "midi.instrument.drumsHint" : "midi.instrument"))}">

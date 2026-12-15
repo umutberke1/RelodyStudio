@@ -106,3 +106,24 @@ test("part options: chosen patterns, octave and bass instruments", async () => {
     const kicks = m.buildPart(arr, 0, "drums", 124).filter(n => n[0] === 36);
     assert.ok(kicks.length >= arr.sections[0].bars * 4 - 2);   // geçiş ölçüsünde son vuruş fill’e kalır
 });
+
+test("sections are arranged differently: verse is lower and busier, chorus higher, intro and outro reuse the chorus chords", async () => {
+    const m = await load();
+    const g = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    let lower = 0, busier = 0, runs = 0;
+    for (const style of ["pop", "rock", "rnb", "edm", "funk"]) for (let seed = 1; seed <= 6; seed++) {
+        const base = { kind: "melody", instrument: "lead", style, key: 0, bars: 8, bpm: 110, seed, chords: ["C", "Am", "F", "G", "C", "Am", "F", "C"] };
+        const verse = g.generate({ ...base, section: "verse" }), chorus = g.generate({ ...base, section: "chorus" });
+        const avg = ns => ns.reduce((s, n) => s + n[0], 0) / ns.length;
+        runs++;
+        if (avg(verse) < avg(chorus)) lower++;
+        if (verse.length >= chorus.length) busier++;
+    }
+    assert.ok(lower / runs > 0.7, `verse lower in ${lower}/${runs}`);
+    assert.ok(busier / runs > 0.6, `verse busier in ${busier}/${runs}`);
+    const arr = m.createArrangement({ template: "song", style: "pop", key: 0 });
+    const chorus = m.splitChart(arr.sections.find(s => s.type === "chorus").chords);
+    const intro = m.splitChart(arr.sections.find(s => s.type === "intro").chords);
+    assert.deepStrictEqual(intro, chorus.slice(0, intro.length));
+    assert.strictEqual(m.splitChart(arr.sections.find(s => s.type === "outro").chords).at(-1), chorus.at(-1));
+});

@@ -89,8 +89,8 @@ export function transposeChart(text, semitones) {
 }
 
 /** Tarza uygun akor yazısı. */
-export const autoChords = (arr, bars, seed) =>
-    joinChart(autoChart({ style: arr.style, key: arr.key, mode: arr.mode, bars, seed, harmony: grooveOf(arr).harmony }));
+export const autoChords = (arr, bars, seed, section) =>
+    joinChart(autoChart({ style: arr.style, key: arr.key, mode: arr.mode, bars, seed, harmony: grooveOf(arr).harmony, section }));
 
 /** Bütün bölümlerin akorlarını yeni zenginliğe çevirir (yürüyüş aynı kalır). */
 export const enrichAll = (arr, harmony) => { for (const s of arr.sections) s.chords = enrichChart(s.chords, harmony, arr.key); };
@@ -104,7 +104,7 @@ export function makeSection(arr, type, like) {
     return {
         id: newSectionId(), type, bars, energy: twin?.energy ?? def.energy, seed,
         parts: { ...(twin?.parts ?? def.parts) },
-        chords: twin?.chords ?? autoChords(arr, bars, seed)
+        chords: twin?.chords ?? autoChords(arr, bars, seed, type)
     };
 }
 
@@ -123,6 +123,15 @@ export function createArrangement({ template = "song", style = "pop", key = 0, m
         sections: []
     };
     for (const type of TEMPLATES[template] || TEMPLATES.song) arr.sections.push(makeSection(arr, type));
+    // Giriş ve çıkış çoğu şarkıda nakaratın akorlarını çalar: şarkı baştan sona tek bir bütün gibi duyulur.
+    const hook = arr.sections.find(s => s.type === "chorus" || s.type === "drop");
+    if (hook) for (const s of arr.sections) {
+        if (s.type !== "intro" && s.type !== "outro") continue;
+        const bars = splitChart(hook.chords);
+        // Çıkış nakaratın son ölçüleriyle biter (tonikte kapanır).
+        const from = s.type === "outro" ? bars.length - (s.bars % bars.length || bars.length) : 0;
+        s.chords = joinChart(Array.from({ length: s.bars }, (_, i) => bars[(from + i) % bars.length]));
+    }
     return arr;
 }
 
@@ -139,8 +148,8 @@ export function buildPart(arr, index, part, bpm) {
     const notes = generate({
         kind, instrument, style: arr.style, key: arr.key, mode: arr.mode, bars: sec.bars, bpm, start: 0,
         seed: sec.seeds?.[part] ?? (sec.seed + PARTS.indexOf(part) * 101) % 2 ** 31,
-        chords: chart.length ? chart : splitChart(autoChords(arr, sec.bars, sec.seed)),
-        texture: arr.texture, expression: arr.expression, role: part, pattern,
+        chords: chart.length ? chart : splitChart(autoChords(arr, sec.bars, sec.seed, sec.type)),
+        texture: arr.texture, expression: arr.expression, role: part, pattern, section: sec.type,
         swing: g.swing, humanize: g.humanize, density: g.density, fills: g.fills, energy: sec.energy
     });
     const gain = ENERGY_GAIN[sec.energy - 1] ?? 1;

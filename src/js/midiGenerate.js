@@ -387,24 +387,48 @@ export function halvesToBars(halves, tonic) {
 /** Akor sayısına göre ölçünün vuruş paylaşımı. */
 const SPLITS = [[4], [2, 2], [2, 1, 1], [1, 1, 1, 1]];
 
+/** Bölüm türünün düzenlemedeki rolü: alçak (kıta), yüksek (nakarat), karşıtlık (köprü), yükseliş (hazırlık). */
+const SECTION_ROLE = { verse: "low", intro: "low", outro: "low", break: "low", interlude: "low", chorus: "high", drop: "high", solo: "high", bridge: "contrast", pre: "build", build: "build" };
+
 /** Akor zenginliği seçenekleri: "auto" tarzın kendi seçimi. */
 export const HARMONY_KEYS = ["auto", "triad", "seventh", "ninth"];
 
 /** Aralık dizisine uyan akor eki (yoksa null). */
 const qualityOf = iv => Object.keys(QUALITIES).find(q => QUALITIES[q].join() === iv.join()) ?? null;
 
+/** Pek çok tarzda ortak, kulağa tanıdık gelen yürüyüşler (tarzın kendi yürüyüşlerine karıştırılır). */
+const COMMON = {
+    major: [[0, 4, 5, 3], [0, 5, 3, 4], [5, 3, 0, 4], [0, 3, 4, 4], [0, 3, 5, 4], [3, 0, 4, 5], [0, 2, 3, 4], [0, 4, 3, 4], [3, 4, 0, 5], [0, 5, 1, 4], [0, 3, 1, 4], [5, 4, 3, 4], [0, 0, 3, 4], [1, 4, 0, 5]],
+    minor: [[0, 5, 2, 6], [0, 3, 4, 0], [0, 6, 5, 6], [0, 5, 3, 4], [0, 3, 6, 2], [5, 6, 0, 0], [0, 6, 5, 4], [0, 2, 5, 6], [3, 4, 0, 0], [0, 4, 5, 3], [0, 0, 5, 6], [5, 3, 0, 6]]
+};
 /**
- * Tarza uygun akor şeması: tarzın yürüyüşlerinden biri (bitince yenisi), dizinin akorlarıyla; zenginlik
- * (harmony) üçlü, yedili ya da dokuzlu akor seçer. Cümle sonlarında ara sıra dönüş akoru. Dönüş: ölçü başına yazı.
+ * Armonik ritim (akorların ne sıklıkla değiştiği), bölüm türüne göre olasılıklar. normal: ölçüde bir akor,
+ * slow: iki ölçüde bir, fast: ölçüde iki akor, split: cümle sonunda ölçüde iki akor (hareket katar).
  */
-export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto" }) {
+const HARMONIC_RHYTHM = {
+    verse: ["normal", "normal", "slow", "split"], chorus: ["normal", "normal", "split", "fast"], drop: ["normal", "split", "fast"],
+    pre: ["normal", "fast", "split"], build: ["normal", "fast"], bridge: ["normal", "slow", "split"], solo: ["normal", "split"],
+    intro: ["normal", "slow"], outro: ["normal", "slow"], break: ["slow", "normal"], interlude: ["slow", "normal"]
+};
+/** Batı tonal tarzlarında geçiş akorları, ödünç akorlar ve ortak yürüyüşler; diğerleri yalnız kendi yürüyüşlerini kullanır. */
+const STRICT = new Set(["jazz", "blues", "turkish", "bossa", "classical", "metal"]);
+
+/**
+ * Tarza uygun akor şeması. Yürüyüş tarzın (ve ortak havuzun) yürüyüşlerinden seçilir; bölüm türü verilirse
+ * akorların değişme sıklığı, köprünün başka bir akordan açılması, geçiş akorları (C – G/B – Am) ve ödünç
+ * akorlar (IV → iv, bVII) şarkıyı bölüm bölüm farklılaştırır. Zenginlik (harmony) üçlü, yedili ya da dokuzlu
+ * akor seçer. Dönüş: ölçü başına yazı.
+ */
+export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto", section }) {
     const st = STYLES[style] || STYLES.pop;
     const rand = rng(Number.isFinite(seed) ? seed : Math.floor(Math.random() * 2 ** 31));
     const m = MODES[mode] ? mode : st.mode;
     const scale = scaleOf(m);
     const size = harmony === "triad" ? 3 : harmony === "seventh" ? 4 : harmony === "ninth" ? 5 : st.ninth ? 5 : st.seventh ? 4 : 3;
+    const tonal = ["major", "minor"].includes(m) && !STRICT.has(style) && !st.power;
+    const note = d => KEY_NAMES[mod12(key + degreeSemis(scale, d))];
     const name = d => {
-        const root = KEY_NAMES[mod12(key + degreeSemis(scale, d))];
+        const root = note(d);
         if (st.power && harmony === "auto") return `${root}5`;
         // İstenen genişlikten başlayıp tanınan ilk akora iner (ör. dokuzlusu olmayan m7b5 yedili kalır).
         for (let n = size; n >= 3; n--) {
@@ -413,16 +437,50 @@ export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto" }
         }
         return root + (isMinorMode(m) && d === 0 ? "m" : "");
     };
+    /** Çevrim: akorun üçlüsü ya da başka bir sesi basta (C/E). */
+    const slash = (d, bassDeg) => `${name(d)}/${note(bassDeg)}`;
     // Dominant dönüşü yalnız batı tonal dizilerinde (hicaz ve frigyende yabancı duyulur).
     const turnaround = ["major", "minor", "harmonic", "dorian"].includes(m) && !st.power ? KEY_NAMES[mod12(key + 7)] + "7" : null;
+    const pool = tonal ? [...st.progressions, ...COMMON[isMinorMode(m) ? "minor" : "major"]] : st.progressions;
+    const pickProg = () => {
+        // Çoğunlukla tarzın kendi yürüyüşü; ara sıra ortak havuzdan (şarkılar birbirine benzemesin).
+        let p = rand() < 0.6 ? pick(rand, st.progressions) : pick(rand, pool);
+        // Köprü tonikten açılmasın: yürüyüşü tonik olmayan ilk akordan başlat.
+        if (section === "bridge" && p[0] === 0) { const k = p.findIndex(d => d !== 0); if (k > 0) p = [...p.slice(k), ...p.slice(0, k)]; }
+        return p;
+    };
+    const flow = section ? pick(rand, HARMONIC_RHYTHM[section] || ["normal"]) : "normal";
+    // Önce ölçü başına derece listesi (her ölçüde 1 ya da 2 derece).
     let prog = null, pos = 0;
-    return Array.from({ length: bars }, (_, i) => {
-        if (!prog || pos >= prog.length) { prog = pick(rand, st.progressions); pos = 0; }
-        const d0 = prog[pos++];
+    const nextDeg = () => {
+        if (!prog || pos >= prog.length) { prog = pickProg(); pos = 0; }
+        return prog[pos++];
+    };
+    const plan = [];
+    let held = null;
+    for (let i = 0; i < bars; i++) {
+        if (flow === "slow") { if (i % 2 === 0) held = nextDeg(); plan.push([held]); }
+        else if (flow === "fast") plan.push([nextDeg(), nextDeg()]);
+        else if (flow === "split" && i % 4 === 3 && i < bars - 1) plan.push([nextDeg(), nextDeg()]);
+        else plan.push([nextDeg()]);
+    }
+    if (bars >= 4 && bars % 4 === 0) plan[bars - 1] = [0];   // son ölçü tonikte: "kapandı" hissi
+    const borrow = tonal && !isMinorMode(m) && ["pop", "ballad", "rock", "gospel", "country", "rnb"].includes(style);
+    return plan.map((degs, i) => {
         const last = i === bars - 1;
-        const d = last && bars >= 4 && bars % 4 === 0 ? 0 : d0;
-        const text = name(d);
-        return turnaround && i % 4 === 3 && !last && d !== 4 && rand() < 0.4 ? `${text} ${turnaround}` : text;
+        const next = plan[i + 1]?.[0];
+        if (degs.length === 2) return degs[0] === degs[1] ? name(degs[0]) : `${name(degs[0])} ${name(degs[1])}`;
+        const d = degs[0], text = name(d);
+        if (tonal && !last && next !== undefined && next !== d && rand() < 0.35) {
+            const step = ((next - d) % 7 + 7) % 7;
+            // Bas basamak basamak yürüsün: C – C/E – F (dördüncü yukarı), C – G/B – Am (üçlü aşağı).
+            if (step === 3) return `${text} ${slash(d, d + 2)}`;
+            if (step === 5) return `${text} ${slash(d + 4, d + 6)}`;
+        }
+        // Ödünç akorlar: IV'ten toniğe dönerken minör iv, ya da V yerine bVII (rock, pop).
+        if (borrow && !last && d === 3 && next === 0 && rand() < 0.3) return `${text} ${note(3)}m`;
+        if (borrow && !last && d === 4 && rand() < 0.15) return `${KEY_NAMES[mod12(key + 10)]}`;
+        return turnaround && i % 4 === 3 && !last && d !== 4 && rand() < 0.3 ? `${text} ${turnaround}` : text;
     });
 }
 
@@ -564,6 +622,8 @@ export function generate(opts) {
     const density = clamp(Math.round(opts.density) || 2, 1, 3);
     const energy = clamp(Math.round(opts.energy) || 2, 1, 3);
     const pattern = opts.pattern && opts.pattern !== "style" ? opts.pattern : null;
+    // Bölüm rolü: aynı tarzda bile kıta, nakarat, köprü ve hazırlık birbirinden farklı çalınır (düzenleme).
+    const section = SECTION_ROLE[opts.section] || null;
     const prog = pick(rand, style.progressions);
     const degrees = Array.from({ length: bars }, (_, i) => prog[i % prog.length]);
     // Son ölçü (4 ve üzeri ölçüde) tonikte bitsin: dinleyene "kapandı" hissi verir.
@@ -631,11 +691,22 @@ export function generate(opts) {
 
     function chordPart() {
         // Çevrim (akorun hangi sesi üstte) ve ritim çeşidi seed'den gelir; seçilen kalıp tarzınkini değiştirir.
-        const center = (INSTRUMENTS[opts.instrument]?.center ?? 62) + pick(rand, [-4, -2, 0, 2, 4]);
+        const lift = section === "high" ? 3 : section === "low" ? -2 : 0;   // nakarat parlak (yukarıda), kıta koyu
+        const center = (INSTRUMENTS[opts.instrument]?.center ?? 62) + pick(rand, [-4, -2, 0, 2, 4]) + lift;
         const pat = CHORD_PATTERNS[pattern] || null;
-        const how = pat?.chords ?? style.chords;
+        let how = pat?.chords ?? style.chords;
         const base = pat?.rhythm ?? style.rhythm ?? CH.half;
-        const rhythm = pat ? base : varyRhythm(base);
+        let rhythm = pat ? base : varyRhythm(base);
+        // Bölüm düzenlemesi (kalıp seçilmediyse): kıta seyrek, köprü uzun ya da arpejli, hazırlık sekizliklerle iter.
+        let rhythmB = rhythm, push8 = false;
+        if (!pat && section && how !== "arp") {
+            if (section === "low" && rand() < 0.65) rhythm = thin(rhythm);
+            else if (section === "contrast") { if (how === "block" && rand() < 0.5) how = "arp"; else rhythm = thin(thin(rhythm)); }
+            else if (section === "build") push8 = true;
+            // İki ölçülük cümle: ikinci ölçü ritmin bir çeşidi (soru-cevap), tek ölçünün kopyası değil.
+            if (how !== "arp" && rand() < 0.6) rhythmB = varyRhythm(rhythm, 1 + Math.floor(rand() * 3));
+        }
+        const fat = section === "high" && !pat && rand() < 0.6;   // nakaratta üst sesi oktavla kalınlaştır
         const step = pat?.step ?? style.step ?? 0.5;
         const arp0 = pat?.arp ?? style.arp ?? [0, 1, 2, 1];
         const arp = pat ? arp0 : pick(rand, [arp0, [...arp0].reverse(), [0, 1, 2, 1], [0, 2, 1, 0]]);
@@ -644,8 +715,9 @@ export function generate(opts) {
         let prev = null;
         for (const seg of segments) {
             const tones = power(seg.tones);
-            const notes = voice(tones, center, prev);
-            prev = notes;
+            const notes0 = voice(tones, center, prev);
+            prev = notes0;
+            const notes = fat && notes0.length <= 4 ? [...notes0, notes0[notes0.length - 1] + 12] : notes0;
             const b0 = seg.bar * 4;
             if (how === "arp") {
                 // Arpın altında akorun kökü (en alt sesin altındaki ilk kök): klasik "Alberti" duygusu.
@@ -658,7 +730,9 @@ export function generate(opts) {
                 continue;
             }
             const strum = how === "strum";
-            for (const [b, len] of hitsIn(rhythm, seg)) {
+            // Hazırlık: son iki ölçüde sekizlik vuruşlar (nakarata doğru gerilim).
+            const r0 = push8 && seg.bar >= bars - 2 ? CH.eighths : seg.bar % 2 ? rhythmB : rhythm;
+            for (const [b, len] of hitsIn(r0, seg)) {
                 const accent = b % 2 === 0;
                 notes.forEach((p, i) => {
                     // Gitar vuruşu: notalar 12 ms arayla, aşağı/yukarı vuruşa göre sırayla gelir.
@@ -686,10 +760,27 @@ export function generate(opts) {
             return;
         }
         const own = pat?.rhythm && !pat.walk;
-        const rhythm = own ? pat.rhythm : varyRhythm(style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || CH.quarter);
-        const alt = own ? pat.alt : "random";
+        let rhythm = own ? pat.rhythm : varyRhythm(style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || CH.quarter);
+        let alt = own ? pat.alt : "random";
+        // Bölüm düzenlemesi (kalıp seçilmediyse): kıtada sade kökler, köprüde uzun notalar, hazırlıkta sekizlik nabız.
+        const user = Boolean(pattern);
+        if (!user && section === "low" && rand() < 0.5) { rhythm = thin(rhythm); alt = "none"; }
+        if (!user && section === "contrast" && rand() < 0.6) { rhythm = rand() < 0.5 ? CH.whole : CH.half; alt = "none"; }
+        const pulse = !user && section === "build";
         for (const seg of segments) {
-            hitsIn(rhythm, seg).forEach(([b, len], i) => {
+            const rr = pulse && seg.bar >= bars - 2 ? CH.eighths : rhythm;
+            const hits = hitsIn(rr, seg);
+            // Akor değişmeden hemen önce sonraki köke adım adım yaklaşma (bas çizgisi "yürür").
+            const next = segments[segments.indexOf(seg) + 1];
+            const lastHit = hits[hits.length - 1];
+            const approach = section && next && next.bass !== seg.bass && lastHit[0] + lastHit[1] >= seg.from + seg.len - 1e-6 && lastHit[1] >= 1 && rand() < 0.4;
+            if (approach) { const [b, l] = hits.pop(); hits.push([b, l - 0.5], [b + l - 0.5, 0.5]); }
+            hits.forEach(([b, len], i) => {
+                if (approach && i === hits.length - 1) {
+                    const d = next.bass - seg.bass;
+                    push(next.bass + (Math.abs(d) > 2 ? -Math.sign(d) * 2 : -Math.sign(d)), seg.bar * 4 + b, len, vel(false));
+                    return;
+                }
                 let p = seg.bass;
                 if (i > 0) {
                     if (alt === "fifth") p += i % 2 ? (seg.bass - 5 >= 28 ? seg.fifth - 12 : seg.fifth) : 0;
@@ -707,7 +798,10 @@ export function generate(opts) {
         const base = DRUM_PATTERNS[pattern] || DRUMS[opts.style] || DRUMS.pop;
         // Yoğunluk + enerji: sakin bölümde hi-hat seyrekleşir, güçlü bölümde sıklaşır.
         const busy = clamp(density + energy - 2, 1, 3);
-        const pattern1 = varyDrums(base, soft, busy);
+        let pattern1 = varyDrums(base, soft, busy);
+        if (!pattern && !soft && section) pattern1 = arrangeDrums(pattern1, section);
+        // İki ölçülük cümle: ikinci ölçüde kick'in yeri değişir (davul makinesi gibi tek ölçünün kopyası olmasın).
+        const pattern2 = soft ? pattern1 : answerBar(pattern1);
         const fills = opts.fills !== false;
         // Geçiş: trampet/tom inişi, trampet yuvarlanması ya da kısa tom çifti.
         const fillHits = pick(rand, [
@@ -719,8 +813,16 @@ export function generate(opts) {
         for (let bar = 0; bar < bars; bar++) {
             const fill = fills && !soft && bars >= 4 && (bar % 8 === 7 || bar === bars - 1);
             const hit = (p, b, v) => push(p, bar * 4 + b, 0.2, clamp(Math.round(v + (rand() - 0.5) * 10 * hf), 1, 127));
-            for (const [p, beats, v] of pattern1) for (const b of beats) if (!fill || b < 3) hit(p, b, b % 1 ? v - 12 : v);
-            if (fill) fillHits.forEach(([p, b, v]) => hit(p, b, v));
+            const build = !soft && section === "build" && bar >= bars - 2 && fills;
+            const pat1 = section && bar % 2 ? pattern2 : pattern1;
+            for (const [p, beats, v] of pat1) for (const b of beats) if ((!fill || b < 3) && !(build && p === 38)) hit(p, b, b % 1 ? v - 12 : v);
+            if (build) {
+                // Hazırlık: trampet sekizlikten onaltılığa sıklaşan, gittikçe güçlenen yükseliş.
+                const stepB = bar === bars - 1 ? 0.25 : 0.5;
+                for (let b = 0; b < 4 - 1e-6; b += stepB) hit(38, b, 60 + (bar - (bars - 2) + b / 4) * 25);
+            } else if (fill) fillHits.forEach(([p, b, v]) => hit(p, b, v));
+            // 4 ölçünün sonunda küçük bir süs (tam geçiş değil): cümle sonunu duyurur.
+            else if (section && !soft && bar % 4 === 3 && rand() < 0.55) pick(rand, [[[38, 3.75, 70]], [[36, 3.5, 90]], [[38, 3.5, 60], [38, 3.75, 76]], [[46, 3.5, 80]]]).forEach(([p, b, v]) => hit(p, b, v));
             // Trap: tek sayılı ölçülerde ölçü sonuna doğru hızlanan hi-hat yuvarlanması.
             if (style.rolls && !fill && bar % 2 === 1 && rand() < 0.7) {
                 const from = pick(rand, [2.5, 3, 3.5]), stepB = pick(rand, [0.125, 1 / 6]);
@@ -728,6 +830,42 @@ export function generate(opts) {
             }
             if (!soft && (bar % 8 === 0 || (energy === 3 && bar % 4 === 0))) hit(49, 0, 92);
         }
+    }
+
+    /** Bölüm düzenlemesi: nakarat ride ya da açık hi-hat ile genişler, kıta sıkı ve sade, köprü yarım tempo. */
+    function arrangeDrums(p0, role) {
+        const p = p0.map(([n, beats, v]) => [n, [...beats], v]);
+        const hat = p.find(r => r[0] === 42);
+        if (role === "high" && hat) {
+            const r = rand();
+            if (r < 0.35) hat[0] = 51;                                       // ride
+            else if (r < 0.7) { hat[1] = hat[1].filter(b => b % 1 === 0); p.push([46, [0.5, 1.5, 2.5, 3.5], hat[2] - 4]); }   // açık hi-hat ara vuruşlarda
+        } else if (role === "low" && hat && rand() < 0.5) {
+            const snare = p.find(r => r[0] === 38);
+            if (snare && rand() < 0.5) snare[0] = 37;                        // kıtada trampet yerine rim
+            hat[2] -= 8;
+        } else if (role === "contrast" && rand() < 0.6) {
+            // Yarım tempo: trampet yalnız 3. vuruşta, kick seyrek; hi-hat yerinde.
+            const snare = p.find(r => r[0] === 38 || r[0] === 39);
+            const kick = p.find(r => r[0] === 36);
+            if (snare) snare[1] = [2];
+            if (kick) kick[1] = kick[1].filter(b => b < 2 || b === 2.5 || b === 3.5).filter(b => b !== 1);
+            if (kick && !kick[1].length) kick[1] = [0];
+        }
+        return p;
+    }
+
+    /** Bir ölçülük kalıbın "cevap" ölçüsü: kick'lerden biri yer değiştirir ya da bir senkop eklenir. */
+    function answerBar(p0) {
+        const p = p0.map(([n, beats, v]) => [n, [...beats], v]);
+        const kick = p.find(r => r[0] === 36);
+        if (!kick || kick[1].length >= 4 && kick[1].every(b => Number.isInteger(b))) return p;   // dört vuruş düz kalır
+        const free = [0.5, 1.5, 2.5, 2.75, 3.25, 3.5].filter(b => !kick[1].includes(b));
+        const late = kick[1].filter(b => b >= 2);
+        if (late.length && rand() < 0.5) kick[1][kick[1].indexOf(pick(rand, late))] = pick(rand, free.filter(b => b >= 2) .concat([3.5]));
+        else kick[1].push(pick(rand, free));
+        kick[1] = [...new Set(kick[1])].sort((a, b) => a - b);
+        return p;
     }
 
     /** Davul kalıbının seed'e göre çeşidi: ek kick, trampet hayalet vuruşu, açık hi-hat ya da yoğun hi-hat; yoğunluk ayarı. */
@@ -757,9 +895,9 @@ export function generate(opts) {
     }
 
     /** Ritmin seed'e göre çeşidi: olduğu gibi, son vuruşu öne çekme, uzun vuruşu bölme ya da araya vuruş ekleme. */
-    function varyRhythm(base) {
+    function varyRhythm(base, forced) {
         const r = base.map(h => h.slice());
-        const kind = Math.floor(groove * 4);
+        const kind = forced ?? Math.floor(groove * 4);
         if (kind === 1 && r.length > 1) {
             const last = r[r.length - 1], prev = r[r.length - 2];
             if (last[0] - 0.5 > prev[0] + 0.25) { last[0] -= 0.5; last[1] += 0.5; prev[1] = Math.min(prev[1], last[0] - prev[0]); }
@@ -771,6 +909,13 @@ export function generate(opts) {
             if (gap >= 0) { const h = r[gap]; r.splice(gap, 1, [h[0], h[1] - 0.5], [h[0] + h[1] - 0.5, 0.5]); }
         }
         return r;
+    }
+
+    /** Seyreltme: yalnız tam vuruşlardaki darbeler kalır, her biri bir sonrakine kadar uzar. */
+    function thin(r) {
+        const keep = r.filter(([b]) => Number.isInteger(b) && b % 2 === 0);
+        const list = keep.length ? keep : [r[0]];
+        return list.map(([b], i) => [b, (list[i + 1]?.[0] ?? 4) - b]);
     }
 
     /** Şemalı melodide güçlü ve uzun notalar akor sesine, diğerleri akorun dizisine oturur. */
@@ -806,7 +951,9 @@ export function generate(opts) {
         // Yoğunluk: seyrekte az notalı, yoğunda çok notalı motif ritimleri seçilir.
         const byCount = [...style.melody].sort((a, b) => a.length - b.length);
         const half = Math.ceil(byCount.length / 2);
-        const pool = density === 1 ? byCount.slice(0, half) : density === 3 ? byCount.slice(-half) : style.melody;
+        // Kıta konuşur gibi (çok notalı, alçak), nakarat şarkı söyler gibi (az notalı, uzun, yüksek).
+        const pool = density === 1 || (density === 2 && section === "high") ? byCount.slice(0, half)
+            : density === 3 || (density === 2 && section === "low") ? byCount.slice(-half) : style.melody;
         const [lo0, hi0] = style.range;
         const shift = bass ? -24 : INSTRUMENTS[opts.instrument]?.shift ?? 0;
         const lo = lo0 + shift, hi = hi0 + shift;
@@ -981,11 +1128,18 @@ export function generate(opts) {
         };
 
         // Cümle planı: 8 ölçülük dönem (soru + cevap); kısa seçimlerde 4 ölçü. Son ölçü her zaman tam kapanış.
-        const plan8 = ["A", "B", "A2", "half", "A", "B", "D", "full"];
-        const plan4 = ["A", "B", "A2", "full"];
+        // Cümle planı bölüme göre: nakarat kanca gibi tekrar eder, köprü başka bir motifle açılır, hazırlık tırmanır.
+        const PLANS = {
+            low: [["A", "B", "A2", "half", "A", "B", "D", "full"], ["A", "A2", "B", "half", "A", "A2", "D", "full"], ["A", "B", "A", "half", "A", "B", "A2", "full"]],
+            high: [["A", "A", "B", "half", "A", "A", "D", "full"], ["A", "B", "A", "B", "A", "B", "D", "full"], ["A", "A2", "A", "half", "A", "A2", "D", "full"]],
+            contrast: [["B", "D", "B", "half", "D", "B", "D", "full"], ["D", "B", "A2", "half", "D", "B", "A2", "full"]],
+            build: [["A", "A2", "D", "half", "A", "A2", "D", "full"]]
+        };
+        const [plan8, plan4] = section && PLANS[section] ? (p => [p, [p[0], p[1], p[2], "full"]])(pick(rand, PLANS[section]))
+            : [["A", "B", "A2", "half", "A", "B", "D", "full"], ["A", "B", "A2", "full"]];
         const roleOf = i => (i === bars - 1 ? (bars === 1 ? "solo" : "full") : bars >= 8 ? plan8[i % 8] : plan4[i % 4]);
         const rA = pickRhythm(pool, null, 0);
-        const A = motif(rA, "arch");
+        const A = motif(rA, section === "build" ? "rise" : section === "contrast" ? pick(rand, ["fall", "rise"]) : "arch");
         const B = motif(pickRhythm(pool, rA), "fall");
         const D = motif(pickRhythm(pool), "rise");
         // Her 4 ölçülük cümle motifleri yeniden kullanır ama hiçbir zaman birebir değil: ilk cümle asıl hâli, tek
@@ -1039,7 +1193,8 @@ export function generate(opts) {
         };
 
         const events = [];   // { b (mutlak vuruş), len, deg, strong, role }
-        let prev = mid - 1, startA = null;
+        // Bölgeler: kıta alçak, nakarat yüksek, köprü ortada ama farklı bir sesten başlar.
+        let prev = mid - 1 + (section === "high" ? 2 : section === "low" ? -2 : section === "contrast" ? 1 : 0), startA = null;
         const phraseGain = { A: 0, B: -2, A2: 4, D: 7, half: -3, full: -4, solo: 0 };
         degrees.forEach((c, bar) => {
             const role = roleOf(bar);
