@@ -22,11 +22,13 @@ export function attachChordMenu({ root, host, selector, keyMode, onPick }) {
     const show = input => {
         hide();
         const { key, mode } = keyMode(), list = diatonicChords(key, mode);
-        const row = names => `<div class="chord-chips">${names.filter(Boolean).map(n => `<button type="button" tabindex="-1" data-chord-pick="${escapeHtml(n)}">${escapeHtml(n)}</button>`).join("")}</div>`;
+        const cols = ["triad", "seventh", "ninth", "sus2", "sus4"];
+        const btn = n => n ? `<button type="button" tabindex="-1" data-chord-pick="${escapeHtml(n)}">${escapeHtml(n)}</button>` : "<span></span>";
         menu = host.ownerDocument.createElement("div");
         menu.className = "chord-menu";
         menu.title = t("chordPicker.hint");
-        menu.innerHTML = row(list.map(c => c.triad)) + row(list.map(c => c.seventh));
+        menu.innerHTML = cols.map(c => `<span class="chord-col">${escapeHtml(t(`chordPicker.col.${c}`))}</span>`).join("")
+            + list.map(ch => cols.map(c => btn(ch[c])).join("")).join("");
         menu.addEventListener("mousedown", e => e.preventDefault());   // odak hücrede kalsın
         menu.addEventListener("click", e => {
             const btn = e.target.closest("[data-chord-pick]");

@@ -334,14 +334,24 @@ export function parseChord(text) {
     return { root: notePc(m[1]), quality, bass: notePc(m[3] || m[1]) };
 }
 
-/** Tonun (key: 0-11) dizisindeki akorlar: derece başına { triad: "Am", seventh: "Am7" }; dizide tanınan akor çıkmayan derece atlanır. */
+/** Tonun (key: 0-11) dizisindeki akorlar: derece başına üçlü, 7'li, 9'lu, sus2 ve sus4 ("Am", "Am7", "Am9"…); olmayan null. Üçlüsü tanınmayan derece atlanır. */
 export function diatonicChords(key, mode) {
     const s = scaleOf(mode), shape = (d, n) => Array.from({ length: n }, (_, i) => mod12(s[(d + 2 * i) % 7] - s[d])).join();
-    const nameOf = (d, n) => {
-        const q = Object.keys(QUALITIES).find(k => QUALITIES[k].length === n && QUALITIES[k].map(mod12).join() === shape(d, n));
-        return q === undefined ? null : KEY_NAMES[mod12(key + s[d])] + q;
-    };
-    return s.map((_, d) => ({ triad: nameOf(d, 3), seventh: nameOf(d, 4) })).filter(c => c.triad);
+    const qualityOf = (d, n) => Object.keys(QUALITIES).find(k => QUALITIES[k].length === n && QUALITIES[k].map(mod12).join() === shape(d, n));
+    const out = [];
+    for (let d = 0; d < 7; d++) {
+        const root = KEY_NAMES[mod12(key + s[d])], q3 = qualityOf(d, 3), q7 = qualityOf(d, 4);
+        if (q3 === undefined) continue;
+        const plain = q3 === "" || q3 === "m";
+        out.push({
+            triad: root + q3,
+            seventh: q7 === undefined ? null : root + q7,
+            ninth: { maj7: "maj9", m7: "m9", 7: "9" }[q7] ? root + { maj7: "maj9", m7: "m9", 7: "9" }[q7] : null,
+            sus2: plain ? root + "sus2" : null,
+            sus4: plain ? root + "sus4" : null
+        });
+    }
+    return out;
 }
 
 /** Bir ölçünün yazısı ("C" ya da "Dm7 G7", en çok 4 akor) → akor listesi; boşsa [], hatalıysa null. */
