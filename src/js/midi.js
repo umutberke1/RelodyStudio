@@ -11,6 +11,7 @@ import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } fro
 import * as history from "./history.js";
 import * as ops from "./midiOps.js";
 import * as gen from "./midiGenerate.js";
+import { chordPickerHtml, chordOf, targetCell, insertChord, keepFocus } from "./chordPicker.js";
 import { regenerate, contextKey } from "./midiRegen.js";
 import * as groups from "./channelGroups.js";
 import { channelsHtml, syncGroupChecks, renameGroup, wireChannelDrag } from "./channelList.js";
@@ -476,7 +477,7 @@ function openGenerate(project) {
     const auto = () => gen.autoChart({ ...home(), style: form.elements.style.value, bars: barCount() });
     form.querySelector('[data-gen="chart"]').addEventListener("click", () => {
         const { key, mode } = home(), tonic = gen.KEY_NAMES[key] + (mode === "minor" ? "m" : "");
-        openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), tonic, chart, auto, apply: next => { chart = next; showChart(); } });
+        openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), key, mode, tonic, chart, auto, apply: next => { chart = next; showChart(); } });
     });
     form.addEventListener("change", e => {
         if (e.target.name === "bars" && chart) { chart = fitChart(chart); showChart(); }
@@ -522,7 +523,7 @@ const PARTS = ["drums", "bass", "chords", "melody"];
  * (Enter: sonraki hücre, ok tuşları: gezinme, Ctrl+Enter: uygula) ya da tarza göre doldurulur.
  * apply(null): şema kaldırılır, tarzın kendi yürüyüşü kullanılır.
  */
-function openChordSheet({ owner, bars, tonic, chart, auto, apply }) {
+function openChordSheet({ owner, bars, key, mode, tonic, chart, auto, apply }) {
     const dlg = owner.createElement("dialog");
     dlg.className = "dialog dialog-wide dialog-chart";
     dlg.setAttribute("aria-labelledby", "chord-chart-title");
@@ -537,6 +538,7 @@ function openChordSheet({ owner, bars, tonic, chart, auto, apply }) {
                 </div>`).join("")}
             </div>
             <p class="field-hint">${escapeHtml(t("midi.gen.chart.keys"))}</p>
+            ${chordPickerHtml(key, mode)}
             <button class="btn chord-auto" type="button" data-chart="auto">${escapeHtml(t("midi.gen.chart.auto"))}</button>
             <div class="dialog-actions">
                 <button class="btn" value="clear" formnovalidate>${escapeHtml(t("midi.gen.chart.clear"))}</button>
@@ -551,6 +553,17 @@ function openChordSheet({ owner, bars, tonic, chart, auto, apply }) {
     const fill = list => list.flatMap(gen.barToHalves).forEach((x, i) => { inputs[i].value = x; check(inputs[i]); });
     if (chart) fill(chart);
     const go = i => inputs[i]?.focus();
+    // Akor listesi: tıklanan akor odaktaki (yoksa ilk boş) hücreye yazılır ve imleç sonraki hücreye geçer; Shift: ikinci akor olarak ekler.
+    dlg.addEventListener("mousedown", keepFocus);
+    dlg.addEventListener("click", e => {
+        const btn = e.target.closest("[data-chord-pick]");
+        if (!btn) return;
+        const cell = targetCell(inputs, owner.activeElement);
+        insertChord(cell, chordOf(btn), e.shiftKey);
+        tidy(cell);
+        if (!e.shiftKey) go(inputs.indexOf(cell) + 1);
+        else cell.focus();
+    });
     dlg.addEventListener("input", e => check(e.target));
     dlg.addEventListener("change", e => tidy(e.target));
     // Hücreye gelince yazı seçilir: yeni akor eskisinin üstüne yazılır.

@@ -422,6 +422,11 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .chord-bar input { width: 100%; min-width: 0; height: var(--control-h); padding: 0 var(--sp-1); border: 1px solid transparent; border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-1); font: inherit; font-size: var(--fs-lg); font-weight: 600; }
 .chord-bar input:invalid { border-color: var(--danger); }
 .chord-auto { justify-self: start; }
+.chord-picker { display: grid; gap: var(--sp-2); }
+.chord-chips { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.chord-chip { min-width: 44px; height: 30px; padding: 0 var(--sp-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-0); color: var(--text-1); font: 600 var(--fs-sm) var(--font-mono); cursor: pointer; }
+.chord-chip:hover { border-color: var(--accent); }
+.chord-custom { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .select-field { display: grid; gap: var(--sp-2); }
 .field-label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
 select {

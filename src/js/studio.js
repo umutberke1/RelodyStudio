@@ -7,6 +7,7 @@ import { DRUM_KIT_KEYS, INSTRUMENTS, INSTRUMENT_FAMILIES, createPreview } from "
 import { STYLES, STYLE_KEYS, STYLE_FAMILIES, KEY_NAMES, MODES, MODE_KEYS, PATTERN_KEYS, HARMONY_KEYS, barToHalves, halvesToBars, validCell, tidyCell } from "./midiGenerate.js";
 import { exportAudio, AUDIO_FORMATS, MAX_STEMS } from "./studioAudio.js";
 import * as song from "./songBuilder.js";
+import { chordPickerHtml, chordOf, targetCell, insertChord, keepFocus } from "./chordPicker.js";
 import * as midi from "./midi.js";
 import * as history from "./history.js";
 
@@ -22,6 +23,7 @@ let projectId = null;
 let busy = false;
 let tracks = [];            // klip önizlemeleri için diskteki izler
 let tab = "section";
+const PART_ORDER = ["melody", "chords", "bass", "drums"];   // Arayüzde gösterim sırası (üretim sırası song.PARTS)
 let partTab = "melody";     // Parça sekmesinde gösterilen parça
 let auditioner = null;      // enstrüman önizlemesi (düzenleyicinin çalmasından bağımsız)
 let frame = 0;
@@ -465,6 +467,7 @@ export function mount(el, project) {
         </div>`;
     el.addEventListener("keydown", onKey);
     el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("mousedown", keepFocus);
     el.addEventListener("focusout", onFocusOut);
     el.addEventListener("input", onInput);
     el.addEventListener("pointerdown", onScrub);
@@ -645,7 +648,7 @@ function renderTimeline() {
         bar += s.bars;
         return `<div class="ws-ruler" data-studio-ruler="${s.id}" data-bars="${s.bars}"><span>${first}</span></div>`;
     }).join("");
-    const rows = song.PARTS.map(part => {
+    const rows = PART_ORDER.map(part => {
         const name = t(`midi.gen.part.${part}`);
         const { instrument, track } = arr.parts[part];
         const options = instOptions(part, instrument);
@@ -785,6 +788,17 @@ async function flushChords() {
     } finally { flushing = false; }
 }
 
+/** Akor listesinden tıklanan akoru odaktaki (yoksa ilk boş) hücreye yazar; Shift ikinci akor olarak ekler. */
+function pickChord(btn, append) {
+    const cells = [...ws.querySelectorAll('input[name="studio-bar"]')];
+    const cell = targetCell(cells, document.activeElement);
+    if (!cell) return;
+    const focused = document.activeElement === cell, next = append ? null : cells[cells.indexOf(cell) + 1];
+    insertChord(cell, chordOf(btn), append);
+    if (next && focused) next.focus();   // hücreden çıkış yazımı işler
+    else { commitCell(cell); next?.focus(); }
+}
+
 function onFocusIn(e) { if (e.target.name === "studio-bar") e.target.select(); }
 function onFocusOut(e) { if (!painting && e.target.name === "studio-bar" && e.target.isConnected) commitCell(e.target); }
 
@@ -831,6 +845,7 @@ function renderInspector() {
                 </div>`;
             }).join("")}</div>
             <p class="field-hint">${escapeHtml(t("studio.chords.keys"))}</p>
+            ${chordPickerHtml(arr.key, arr.mode)}
         </div>
         ${part && sec.parts[part] ? `
         <div class="ws-field ws-clip-box">
@@ -879,7 +894,7 @@ function renderInspector() {
         const P = partTab, opts = song.partOpts(arr, P), name = t(`midi.gen.part.${P}`);
         const patterns = PATTERN_KEYS[P];
         return `
-        ${seg("part", song.PARTS.map(k => [k, t(`midi.gen.part.${k}`)]), P, "studio.part")}
+        ${seg("part", PART_ORDER.map(k => [k, t(`midi.gen.part.${k}`)]), P, "studio.part")}
         <h3 class="ws-sec-title" data-part="${P}">${escapeHtml(t("studio.partSettings", { part: name }))}</h3>
         <div class="ws-field">
             <span class="field-label">${escapeHtml(t(P === "drums" ? "midi.instrument.drums" : "midi.instrument"))}</span>
@@ -1164,6 +1179,8 @@ export function handleClick(e) {
     const open = e.target.closest("[data-studio-open]");
     if (open) { host.open(open.dataset.studioOpen); return true; }
     if (!ws?.contains(e.target)) return false;
+    const chordBtn = e.target.closest("[data-chord-pick]");
+    if (chordBtn) { pickChord(chordBtn, e.shiftKey); return true; }
     const action = e.target.closest("[data-studio-action]");
     const mixBtn = e.target.closest("[data-studio-mix]");
     const clip = e.target.closest("[data-studio-clip]");

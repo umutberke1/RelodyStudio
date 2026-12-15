@@ -334,6 +334,16 @@ export function parseChord(text) {
     return { root: notePc(m[1]), quality, bass: notePc(m[3] || m[1]) };
 }
 
+/** Tonun (key: 0-11) dizisindeki akorlar: derece başına { triad: "Am", seventh: "Am7" }; dizide tanınan akor çıkmayan derece atlanır. */
+export function diatonicChords(key, mode) {
+    const s = scaleOf(mode), shape = (d, n) => Array.from({ length: n }, (_, i) => mod12(s[(d + 2 * i) % 7] - s[d])).join();
+    const nameOf = (d, n) => {
+        const q = Object.keys(QUALITIES).find(k => QUALITIES[k].length === n && QUALITIES[k].map(mod12).join() === shape(d, n));
+        return q === undefined ? null : KEY_NAMES[mod12(key + s[d])] + q;
+    };
+    return s.map((_, d) => ({ triad: nameOf(d, 3), seventh: nameOf(d, 4) })).filter(c => c.triad);
+}
+
 /** Bir ölçünün yazısı ("C" ya da "Dm7 G7", en çok 4 akor) → akor listesi; boşsa [], hatalıysa null. */
 export function parseBar(text) {
     const chords = String(text ?? "").trim().split(/\s+/).filter(Boolean).map(parseChord);
