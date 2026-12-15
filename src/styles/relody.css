@@ -250,7 +250,8 @@ input[type="range"]:hover::-webkit-slider-thumb { background: #8055ff; }
 .inst-btn:hover, .inst-btn[aria-expanded="true"] { background: var(--accent-wash); }
 .inst-caret { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: .7; transition: transform 140ms var(--ease-out); }
 .inst-btn[aria-expanded="true"] .inst-caret { transform: rotate(180deg); }
-.inst-menu { min-width: 200px; max-width: 240px; display: flex; flex-direction: column; gap: 1px; }
+.inst-menu { min-width: 200px; max-width: 240px; max-height: min(70vh, 560px); overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.inst-menu .ctx-label { flex: none; margin-top: 4px; }
 .inst-menu button {
     display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 var(--sp-3) 0 var(--sp-2);
     border: 0; border-radius: 7px; background: none; color: var(--text-1); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer;

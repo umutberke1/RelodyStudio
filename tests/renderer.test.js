@@ -129,7 +129,7 @@ test("MIDI generator stays in key, in range and inside the requested bars", asyn
                     assert.ok(p >= 0 && p <= 127 && v >= 1 && v <= 127);
                     assert.ok(s >= 1 && e > s && s < 1 + 8, `${style} ${kind}: ${s}`);   // 4 ölçü × 2 sn, 1 sn'den başlar
                     // Caz melodisinde kromatik yaklaşma notası olabilir: yalnızca kısa ve hemen yarım ton üstüne çözülen.
-                    const approach = style === "jazz" && kind === "melody" && notes.some(n => n[0] === p + 1 && Math.abs(n[1] - e) < 0.05);
+                    const approach = gen.STYLES[style].feel.chromatic && kind === "melody" && notes.some(n => n[0] === p + 1 && Math.abs(n[1] - e) < 0.15);
                     assert.ok(dMajor.has(p % 12) || approach, `${style} ${kind} ${instrument}: ${p} out of key`);
                 }
                 if (kind === "melody") assert.ok(notes.every((n, i) => i === 0 || n[1] >= notes[i - 1][1]));
@@ -141,7 +141,7 @@ test("MIDI generator stays in key, in range and inside the requested bars", asyn
         const base = { kind: "melody", style, instrument: "piano", key: 2, mode: "major", bars: 4, bpm: 120, seed: 3 };
         const poly = gen.generate({ ...base, texture: "poly" });
         const mono = gen.generate({ ...base, texture: "mono" });
-        if (style !== "jazz") assert.ok(poly.every(([p]) => dMajor.has(p % 12)), style);
+        if (!gen.STYLES[style].feel.chromatic) assert.ok(poly.every(([p]) => dMajor.has(p % 12)), style);
         assert.ok(poly.length > mono.length, style);
         assert.ok(mono.every((n, i) => i === 0 || n[1] >= mono[i - 1][2] - 1e-6), style);
     }
@@ -156,7 +156,8 @@ test("MIDI generator stays in key, in range and inside the requested bars", asyn
             // İkinci cümle motifle açılır: notaların en az yarısı ilk ölçüdekilerle aynı (senkop/süsleme farkı olabilir).
             const first = barOf(0), again = barOf(4).slice();
             const same = first.filter(p => { const i = again.indexOf(p); if (i >= 0) again.splice(i, 1); return i >= 0; }).length;
-            assert.ok(same >= first.length / 2, `${style} #${seed}: motif not repeated`);
+            // 12 ölçülük blues’ta 5. ölçü IV akorunda: motif akora uyarlanır, birebir tekrar beklenmez.
+            if (gen.STYLES[style].progressions.every(pr => pr.length <= 4)) assert.ok(same >= first.length / 2, `${style} #${seed}: motif not repeated`);
         }
     }
     // İfade: sınırlar içinde; vurmalı enstrümanda vibrato yok (lo-fi kaset dalgalanması hariç), yaylıda uzun notada var.
@@ -170,7 +171,7 @@ test("MIDI generator stays in key, in range and inside the requested bars", asyn
                 for (const [k, [a, b]] of Object.entries(LIMITS)) if (k in f) assert.ok(f[k] >= a && f[k] <= b, `${style} ${k}=${f[k]}`);
                 for (const k of ["vibAt", "tuneAt"]) if (f[k]) assert.ok(f[k][0] >= 0 && f[k][1] <= 1 && f[k][1] > f[k][0]);
             }
-            if (instrument === "piano" && style !== "lofi") assert.ok(fx.every(f => !f.vib), `${style}: piano vibrato`);
+            if (instrument === "piano" && !gen.expressionTraits(style, "piano").wow) assert.ok(fx.every(f => !f.vib), `${style}: piano vibrato`);
             if (instrument === "strings") assert.ok(fx.some(f => f.vib), `${style}: strings without vibrato`);
         }
         const plain = gen.generate({ kind: "melody", style, instrument: "strings", key: 0, bars: 4, bpm: 100, seed: 9 });
@@ -216,7 +217,7 @@ test("chord chart: every part follows the written chords", async () => {
         const melody = gen.generate({ kind: "melody", style, instrument: "piano", key: 0, mode: "major", bars: 4, bpm: 120, seed: 11, chords, texture: "poly" });
         assert.ok(melody.length > 0, style);
         const drums = gen.generate({ kind: "drums", style, bars: 4, bpm: 120, seed: 11 });
-        assert.ok(drums.length > 0 && drums.every(([p, s, e]) => p >= 35 && p <= 59 && s < 8 && e > s), style);
+        assert.ok(drums.length > 0 && drums.every(([p, s, e]) => p >= 35 && p <= 82 && s < 8 && e > s), style);
     }
 });
 

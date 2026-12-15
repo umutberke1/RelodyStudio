@@ -624,6 +624,14 @@ function cleanSeeds(seeds) {
     return Object.keys(out).length ? { seeds: out } : {};
 }
 
+const MODE_KEYS = ["major", "minor", "dorian", "mixolydian", "lydian", "phrygian", "harmonic", "hicaz"];
+const HARMONY_KEYS = ["auto", "triad", "seventh", "ninth"];
+/** Şarkı geneli çalış ayarları (swing -1 = tarzınki). */
+const cleanGroove = g => ({
+    swing: int(g?.swing, -1, 100, -1), humanize: int(g?.humanize, 0, 100, 50), density: int(g?.density, 1, 3, 2),
+    harmony: HARMONY_KEYS.includes(g?.harmony) ? g.harmony : "auto", fills: g?.fills !== false
+});
+
 /** Arayüzden gelen düzenlemeyi (bölümler, akorlar, parçalar) bilinen alanlara ve sınırlara indirger. */
 function cleanArrangement(a) {
     const sections = (Array.isArray(a?.sections) ? a.sections : []).slice(0, 64).map(s => ({
@@ -635,10 +643,11 @@ function cleanArrangement(a) {
     }));
     if (!sections.length) throw Object.assign(new Error("Arrangement has no sections"), { code: "BAD_ARRANGEMENT" });
     return {
-        style: word(a.style, "pop"), key: int(a.key, 0, 11, 0), mode: a.mode === "minor" ? "minor" : "major",
-        texture: a.texture === "poly" ? "poly" : "mono", expression: a.expression === true,
+        style: word(a.style, "pop"), key: int(a.key, 0, 11, 0), mode: MODE_KEYS.includes(a.mode) ? a.mode : "major",
+        texture: a.texture === "poly" ? "poly" : "mono", expression: a.expression === true, groove: cleanGroove(a.groove),
         parts: Object.fromEntries(PART_KEYS.map(k => [k, {
             instrument: word(a.parts?.[k]?.instrument, "piano"),
+            pattern: word(a.parts?.[k]?.pattern, "style"), octave: int(a.parts?.[k]?.octave, -2, 2, 0),
             ...(/^g\d{1,4}$/.test(a.parts?.[k]?.track) ? { track: a.parts[k].track } : {})
         }])),
         sections

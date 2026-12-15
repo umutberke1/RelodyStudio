@@ -6,11 +6,12 @@ import { $, escapeHtml, ICONS, toast, openMenu, closeMenu } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { formatPrecise, parseTime } from "./timecode.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
-import { createPreview, INSTRUMENT_KEYS, DRUM_KIT_KEYS } from "./midiPreview.js";
+import { createPreview, INSTRUMENT_KEYS, DRUM_KIT_KEYS, INSTRUMENTS } from "./midiPreview.js";
 import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
 import * as history from "./history.js";
 import * as ops from "./midiOps.js";
 import * as gen from "./midiGenerate.js";
+import { attachChordMenu, insertChord } from "./chordPicker.js";
 import { regenerate, contextKey } from "./midiRegen.js";
 import * as groups from "./channelGroups.js";
 import { channelsHtml, syncGroupChecks, renameGroup, wireChannelDrag } from "./channelList.js";
@@ -121,9 +122,17 @@ const isGenerated = key => /^g\d+$/.test(key);
 /** MIDI Stüdyo çalışması: kaynak sesi yok; ses → MIDI ve orijinal ses denetimleri gösterilmez. */
 const isComposition = project => project?.kind === "composition";
 
+/** MIDI Stüdyo'da iz rengi parçanın rengidir (davul/bas/akor/melodi); düzenleme alanıyla aynı kalır. */
+const PART_STEM = { drums: "drums", bass: "bass", chords: "other", melody: "vocals" };
+function colorStem(key) {
+    const parts = currentProject()?.arrangement?.parts;
+    const part = parts && Object.keys(parts).find(p => parts[p]?.track === key);
+    return PART_STEM[part] || key;
+}
+
 function trackColor(key) {
     const probe = document.createElement("span");
-    probe.dataset.stem = key === "mix" ? "mix" : key;
+    probe.dataset.stem = key === "mix" ? "mix" : colorStem(key);
     document.body.append(probe);
     const c = getComputedStyle(probe).getPropertyValue("--c").trim();
     probe.remove();
@@ -388,16 +397,16 @@ function openGenerate(project) {
             <span class="choice-title">${escapeHtml(t(`midi.gen.kind.${k}`))}</span>
             <span class="choice-body">${escapeHtml(t(`midi.gen.kind.${k}Hint`))}</span>
         </label>`).join("");
-    const keyOptions = mode => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
+    const keyOptions = mode => gen.MODE_KEYS.map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
         `<option value="${k}:${m}"${k === key && m === mode ? " selected" : ""}>${escapeHtml(keyLabel(k, m))}</option>`).join("")}</optgroup>`).join("");
     const instOptions = (st, chosen) => gen.STYLES[st].instruments.map(k =>
         `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
-    const comp = st => gen.STYLES[st].instruments.filter(k => k !== "bass");
+    const comp = st => gen.STYLES[st].instruments.filter(k => INSTRUMENTS[k]?.family !== "bass");
     const compOptions = (st, chosen) => comp(st).map(k =>
         `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
     const chosenComp = comp(style).includes(saved.comp) ? saved.comp : comp(style)[1] ?? comp(style)[0];
     const chosenInst = gen.STYLES[style].instruments.includes(saved.instrument) ? saved.instrument : gen.STYLES[style].instruments[0];
-    const mode = saved.style === style && (saved.mode === "major" || saved.mode === "minor") ? saved.mode : gen.STYLES[style].mode;
+    const mode = saved.style === style && gen.MODE_KEYS.includes(saved.mode) ? saved.mode : gen.STYLES[style].mode;
     dlg.innerHTML = `
         <form method="dialog" class="export-form">
             <h2 id="midi-generate-title" class="dialog-title">${escapeHtml(t("midi.gen.title"))}</h2>
@@ -409,7 +418,8 @@ function openGenerate(project) {
             <div class="gen-grid">
                 <label class="select-field">
                     <span class="field-label">${escapeHtml(t("midi.gen.style"))}</span>
-                    <select name="style">${gen.STYLE_KEYS.map(k => `<option value="${k}"${k === style ? " selected" : ""}>${escapeHtml(t(`midi.gen.style.${k}`))}</option>`).join("")}</select>
+                    <select name="style">${gen.STYLE_FAMILIES.map(f => `<optgroup label="${escapeHtml(t(`studio.family.${f}`))}">${gen.STYLE_KEYS.filter(k => gen.STYLES[k].family === f).map(k =>
+                        `<option value="${k}"${k === style ? " selected" : ""}>${escapeHtml(t(`midi.gen.style.${k}`))}</option>`).join("")}</optgroup>`).join("")}</select>
                 </label>
                 <label class="select-field">
                     <span class="field-label">${escapeHtml(t("midi.instrument"))}</span>
@@ -434,7 +444,7 @@ function openGenerate(project) {
             <p class="field-hint gen-chart-summary" data-gen="chart-summary" hidden></p>
             <fieldset class="field gen-band" data-gen="band"${kind === "band" ? "" : " hidden"}>
                 <legend class="field-label">${escapeHtml(t("midi.gen.parts"))}</legend>
-                <div class="gen-parts">${PARTS.map(p => `
+                <div class="gen-parts">${[...PARTS].reverse().map(p => `
                     <label class="check"><input type="checkbox" name="part" value="${p}"${parts.includes(p) ? " checked" : ""}><span>${escapeHtml(t(`midi.gen.part.${p}`))}</span></label>`).join("")}
                 </div>
                 <label class="select-field">
@@ -467,7 +477,7 @@ function openGenerate(project) {
     const auto = () => gen.autoChart({ ...home(), style: form.elements.style.value, bars: barCount() });
     form.querySelector('[data-gen="chart"]').addEventListener("click", () => {
         const { key, mode } = home(), tonic = gen.KEY_NAMES[key] + (mode === "minor" ? "m" : "");
-        openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), tonic, chart, auto, apply: next => { chart = next; showChart(); } });
+        openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), key, mode, tonic, chart, auto, apply: next => { chart = next; showChart(); } });
     });
     form.addEventListener("change", e => {
         if (e.target.name === "bars" && chart) { chart = fitChart(chart); showChart(); }
@@ -492,7 +502,8 @@ function openGenerate(project) {
     dlg.addEventListener("close", () => {
         if (dlg.returnValue !== "ok") return;
         const kind = form.querySelector('input[name="kind"]:checked')?.value ?? "band";
-        const chosen = [...form.querySelectorAll('input[name="part"]:checked')].map(i => i.value);
+        const picked = new Set([...form.querySelectorAll('input[name="part"]:checked')].map(i => i.value));
+        const chosen = PARTS.filter(p => picked.has(p));   // üretim sırası sabit, gösterim sırası ayrı
         if (kind === "band" && !chosen.length) { toast(t("midi.gen.noParts"), { error: true }); return; }
         const choice = {
             kind, style: form.elements.style.value, instrument: form.elements.instrument.value,
@@ -513,7 +524,7 @@ const PARTS = ["drums", "bass", "chords", "melody"];
  * (Enter: sonraki hücre, ok tuşları: gezinme, Ctrl+Enter: uygula) ya da tarza göre doldurulur.
  * apply(null): şema kaldırılır, tarzın kendi yürüyüşü kullanılır.
  */
-function openChordSheet({ owner, bars, tonic, chart, auto, apply }) {
+function openChordSheet({ owner, bars, key, mode, tonic, chart, auto, apply }) {
     const dlg = owner.createElement("dialog");
     dlg.className = "dialog dialog-wide dialog-chart";
     dlg.setAttribute("aria-labelledby", "chord-chart-title");
@@ -542,6 +553,11 @@ function openChordSheet({ owner, bars, tonic, chart, auto, apply }) {
     const fill = list => list.flatMap(gen.barToHalves).forEach((x, i) => { inputs[i].value = x; check(inputs[i]); });
     if (chart) fill(chart);
     const go = i => inputs[i]?.focus();
+    // Hücreye odaklanınca akor menüsü açılır: tıklanan akor hücreye yazılır ve imleç sonrakine geçer; Shift: ikinci akor olarak ekler.
+    attachChordMenu({
+        root: dlg, host: dlg, selector: "input", keyMode: () => ({ key, mode }),
+        onPick: (cell, chord, append) => { insertChord(cell, chord, append); tidy(cell); if (append) cell.focus(); else go(inputs.indexOf(cell) + 1); }
+    });
     dlg.addEventListener("input", e => check(e.target));
     dlg.addEventListener("change", e => tidy(e.target));
     // Hücreye gelince yazı seçilir: yeni akor eskisinin üstüne yazılır.
@@ -1073,10 +1089,10 @@ function parsePitch(text) {
 }
 
 const trackRow = (tr, on = true) => `
-        <div class="midi-track" data-stem="${tr.key}" draggable="true">
+        <div class="midi-track" data-stem="${tr.key}" style="--c:${trackColor(tr.key)}" draggable="true">
             <label class="pick" title="${escapeHtml(t("midi.track.toggle"))}">
                 <input type="checkbox" name="midi-track" value="${tr.key}"${on ? " checked" : ""}>
-                <span class="stem-chip" data-stem="${tr.key}"><i></i>${escapeHtml(trackLabel(tr))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
+                <span class="stem-chip" data-stem="${colorStem(tr.key)}"><i></i>${escapeHtml(trackLabel(tr))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
             </label>
             <button class="inst-btn" type="button" data-midi-action="inst-menu" data-key="${tr.key}" aria-haspopup="menu" aria-expanded="false"
                 aria-label="${escapeHtml(t("midi.instrument.for", { track: trackLabel(tr) }))}" title="${escapeHtml(t(isDrumTrack(tr) ? "midi.instrument.drumsHint" : "midi.instrument"))}">
@@ -1403,9 +1419,30 @@ function openFunctionsMenu(r, btn) {
             item("half", notes => ops.stretch(notes, 0.5, { duration })),
             item("scale", (notes, _all, tr) => { if (!tr.drum) ops.snapToScale(notes, scale); }, { disabled: !scale }),
             "-",
-            ...harmonyItems(r)
+            ...harmonyItems(r),
+            "-",
+            { label: t("midi.toStudio.selection"), icon: ICONS.midi, disabled: !r.roll.selectionSize, run: () => sendToStudio(r, currentProject()) }
         ]
     });
+}
+
+/**
+ * Notaları MIDI Stüdyo'da yeni bir çalışmaya taşır (melodi parçası olarak). key verilirse o kanal: kanalda seçim
+ * varsa yalnız seçili notalar, yoksa bütünü. key yoksa davul dışı bütün seçili notalar.
+ */
+function sendToStudio(r, project, key = null) {
+    if (!project || !host.sendToStudio) return;
+    const drums = new Set(r.data.tracks.filter(isDrumTrack).map(x => x.key));
+    const picked = r.roll.selectedNotes().filter(([, k]) => (key ? k === key : !drums.has(k)));
+    const tr = r.data.tracks.find(x => x.key === (key ?? picked[0]?.[1]));
+    const notes = picked.length ? picked.map(([n]) => n) : key ? tr.notes.map(n => n.slice()) : [];
+    if (!tr || !notes.length) { toast(t("studio.fromMelody.empty"), { error: true }); return; }
+    pause();
+    if (detached) window.focus();   // çalışma ana pencerede açılır
+    host.sendToStudio({
+        name: `${project.name} · ${trackLabel(tr)}`, bpm: r.data.bpm, firstBeat: r.data.firstBeat || 0, notes,
+        instrument: INSTRUMENT_KEYS.includes(tr.instrument) ? tr.instrument : undefined
+    }).catch(err => { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); });
 }
 
 /** "Ton değiştir" ve "Akoru değiştir" öğeleri. prepare: önce hedef notaları seçmek için (kanal menüsü). Davul atlanır. */
@@ -1931,7 +1968,14 @@ function openInstMenu(btn) {
     const el = d.createElement("div");
     el.className = "ctx-menu inst-menu";
     el.setAttribute("role", "menu");
-    el.innerHTML = instrumentKeys(tr).map(k => `<button type="button" role="menuitemradio" aria-checked="${k === cur}" data-inst="${k}"><span class="inst-check" aria-hidden="true">✓</span>${escapeHtml(instrumentLabel(tr, k))}</button>`).join("");
+    // Enstrümanlar aileye göre başlıklı gruplar hâlinde (piyano, gitar, yaylı…); uzun liste menü içinde kayar.
+    let family = null;
+    el.innerHTML = instrumentKeys(tr).map(k => {
+        const f = isDrumTrack(tr) ? null : INSTRUMENTS[k]?.family ?? null;
+        const head = f && f !== family ? `<div class="ctx-label">${escapeHtml(t(`studio.ifamily.${f}`))}</div>` : "";
+        family = f ?? family;
+        return `${head}<button type="button" role="menuitemradio" aria-checked="${k === cur}" data-inst="${k}"><span class="inst-check" aria-hidden="true">✓</span>${escapeHtml(instrumentLabel(tr, k))}</button>`;
+    }).join("");
     d.body.appendChild(el);
     const rect = btn.getBoundingClientRect(), mw = el.offsetWidth, h = el.offsetHeight;
     el.style.left = `${Math.max(8, Math.min(rect.left, w.innerWidth - mw - 8))}px`;
@@ -2343,7 +2387,7 @@ function openTrackMenu(r, row, e) {
     const setVolume = v => { setPref(`vol.${r.projectId}.${key}`, v); r.preview.setTrackVolume(key, v / 100); };
     const rect = row.getBoundingClientRect();
     openMenu({
-        x: e.clientX || rect.left, y: e.clientY || rect.bottom, stem: key, title: trackLabel(tr),
+        x: e.clientX || rect.left, y: e.clientY || rect.bottom, stem: colorStem(key), title: trackLabel(tr),
         // Fareyle açıldıysa odak nota paneline döner: onay kutusunda kalırsa boşluk şarkıyı oynatmaz.
         doc: row.ownerDocument, restoreFocus: e.button === 2 ? r.roll : row.querySelector('input[name="midi-track"]'), onSpace: togglePreview,
         items: [
@@ -2360,6 +2404,7 @@ function openTrackMenu(r, row, e) {
             { label: t("midi.track.selectNotes"), icon: ICONS.cursor, disabled: !on || !tr.notes.length, run: () => { r.roll.selectTrack(key); r.roll.focus(); } },
             ...(tr.drum ? [] : harmonyItems(r, { prepare: () => r.roll.selectTrack(key), disabled: !on || !tr.notes.length })),
             { label: t("midi.track.export"), icon: ICONS.download, disabled: !tr.notes.length, run: () => openExport(project, [key]) },
+            ...(isDrumTrack(tr) ? [] : [{ label: t("midi.toStudio"), icon: ICONS.midi, disabled: !tr.notes.length, run: () => sendToStudio(r, project, key) }]),
             ...(isGenerated(key) ? ["-", { label: t("midi.gen.remove"), icon: ICONS.trash, danger: true, disabled: r.data.tracks.length < 2,
                 run: () => removeGenerated(project, tr).catch(err => { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); }) }] : [])
         ]

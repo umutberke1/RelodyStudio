@@ -1,11 +1,20 @@
 // MIDI Stüdyo düzenlemesi: bölümler (giriş, kıta, nakarat…), akor yazısı ve bölümlerden nota üretimi.
 // Saf modül (DOM yok). Ölçü 4/4; zamanlar saniye, notalar [perde, başlangıç, bitiş, velocity, fx?].
-import { STYLES, KEY_NAMES, autoChart, generate, parseChord } from "./midiGenerate.js";
+import { STYLES, KEY_NAMES, MODES, autoChart, generate, parseChord, enrichChart, diatonicChords } from "./midiGenerate.js";
+import { INSTRUMENTS } from "./midiPreview.js";
 
 export const PARTS = ["drums", "bass", "chords", "melody"];
 export const SECTION_BARS = [1, 2, 4, 8, 12, 16, 32];
 const ENERGY_GAIN = [0.8, 1, 1.12];
-export const DRUM_KIT_FOR = { rock: "rock", jazz: "jazz", lofi: "analog", trap: "analog", edm: "electronic" };
+/** Tarzın davul kiti (yoksa standart). */
+export const DRUM_KIT_FOR = Object.fromEntries(Object.entries(STYLES).filter(([, st]) => st.kit).map(([k, st]) => [k, st.kit]));
+
+/** Şarkı geneli çalış ayarları ve varsayılanları (eski kayıtlarda alan yoksa bunlar geçerli). */
+export const GROOVE_DEFAULTS = { swing: -1, humanize: 50, density: 2, harmony: "auto", fills: true };
+export const grooveOf = arr => ({ ...GROOVE_DEFAULTS, ...arr?.groove });
+export const OCTAVES = [-2, -1, 0, 1, 2];
+/** Parçanın ayarları: kalıp ("style" = tarzınki) ve oktav kayması. */
+export const partOpts = (arr, part) => ({ pattern: arr.parts[part]?.pattern || "style", octave: arr.parts[part]?.octave || 0 });
 
 const ALL = { drums: true, bass: true, chords: true, melody: true };
 /** Bölüm türü → varsayılan uzunluk, enerji ve çalan parçalar. */
@@ -18,14 +27,20 @@ export const SECTION_TYPES = {
     build: { bars: 8, energy: 2, parts: { ...ALL, melody: false } },
     drop: { bars: 16, energy: 3, parts: ALL },
     break: { bars: 8, energy: 1, parts: { ...ALL, drums: false, bass: false } },
+    solo: { bars: 8, energy: 3, parts: ALL },
+    interlude: { bars: 4, energy: 1, parts: { ...ALL, melody: false, drums: false } },
     outro: { bars: 4, energy: 1, parts: { ...ALL, melody: false } }
 };
 
 /** Hazır şarkı yapıları. "blank" boş başlar: notalar elle yazılır ya da sonradan üretilir. */
 export const TEMPLATES = {
     song: ["intro", "verse", "chorus", "verse", "chorus", "bridge", "chorus", "outro"],
-    loop: ["verse"],
+    short: ["intro", "verse", "chorus", "verse", "chorus", "outro"],
+    ballad: ["intro", "verse", "pre", "chorus", "verse", "pre", "chorus", "bridge", "chorus", "outro"],
+    hiphop: ["intro", "verse", "chorus", "verse", "chorus", "verse", "chorus", "outro"],
     club: ["intro", "build", "drop", "break", "build", "drop", "outro"],
+    jam: ["intro", "verse", "solo", "interlude", "verse", "solo", "outro"],
+    loop: ["verse"],
     blank: ["verse"]
 };
 
@@ -74,7 +89,11 @@ export function transposeChart(text, semitones) {
 }
 
 /** Tarza uygun akor yazısı. */
-export const autoChords = ({ style, key, mode }, bars, seed) => joinChart(autoChart({ style, key, mode, bars, seed }));
+export const autoChords = (arr, bars, seed, section) =>
+    joinChart(autoChart({ style: arr.style, key: arr.key, mode: arr.mode, bars, seed, harmony: grooveOf(arr).harmony, section }));
+
+/** Bütün bölümlerin akorlarını yeni zenginliğe çevirir (yürüyüş aynı kalır). */
+export const enrichAll = (arr, harmony) => { for (const s of arr.sections) s.chords = enrichChart(s.chords, harmony, arr.key); };
 
 /** Aynı türdeki bölümler aynı tohumu ve akorları paylaşır: nakarat her gelişinde aynı duyulur. */
 export function makeSection(arr, type, like) {
@@ -85,25 +104,34 @@ export function makeSection(arr, type, like) {
     return {
         id: newSectionId(), type, bars, energy: twin?.energy ?? def.energy, seed,
         parts: { ...(twin?.parts ?? def.parts) },
-        chords: twin?.chords ?? autoChords(arr, bars, seed)
+        chords: twin?.chords ?? autoChords(arr, bars, seed, type)
     };
 }
 
 /** Yeni düzenlemenin başlangıç hâli. */
 export function createArrangement({ template = "song", style = "pop", key = 0, mode } = {}) {
     const st = STYLES[style] || STYLES.pop;
-    const comp = st.instruments.filter(k => k !== "bass");
+    const comp = st.instruments.filter(k => INSTRUMENTS[k] && INSTRUMENTS[k].family !== "bass");
     const arr = {
-        style, key, mode: mode || st.mode, texture: "mono", expression: true,
+        style, key, mode: MODES[mode] ? mode : st.mode, texture: "mono", expression: true, groove: { ...GROOVE_DEFAULTS },
         parts: {
             drums: { instrument: DRUM_KIT_FOR[style] ?? "standard" },
-            bass: { instrument: "bass" },
+            bass: { instrument: st.bassInst || "bass" },
             chords: { instrument: comp[1] ?? comp[0] },
             melody: { instrument: comp[0] }
         },
         sections: []
     };
     for (const type of TEMPLATES[template] || TEMPLATES.song) arr.sections.push(makeSection(arr, type));
+    // Giriş ve çıkış çoğu şarkıda nakaratın akorlarını çalar: şarkı baştan sona tek bir bütün gibi duyulur.
+    const hook = arr.sections.find(s => s.type === "chorus" || s.type === "drop");
+    if (hook) for (const s of arr.sections) {
+        if (s.type !== "intro" && s.type !== "outro") continue;
+        const bars = splitChart(hook.chords);
+        // Çıkış nakaratın son ölçüleriyle biter (tonikte kapanır).
+        const from = s.type === "outro" ? bars.length - (s.bars % bars.length || bars.length) : 0;
+        s.chords = joinChart(Array.from({ length: s.bars }, (_, i) => bars[(from + i) % bars.length]));
+    }
     return arr;
 }
 
@@ -114,17 +142,20 @@ export function buildPart(arr, index, part, bpm) {
     const { start, end } = sectionRange(arr.sections, index, bpm);
     const chart = splitChart(sec.chords).map(bar => bar.replace(/%/g, "").trim());
     const kind = part === "drums" ? "drums" : part === "melody" ? "melody" : "chords";
-    const instrument = part === "bass" ? "bass" : arr.parts[part].instrument;
+    const instrument = arr.parts[part].instrument;
+    const g = grooveOf(arr), { pattern, octave } = partOpts(arr, part);
     // 0. saniyede üretilip sonra kaydırılır: üreticinin eşik hesapları başlangıca göre değişmesin, eş bölümler aynı çıksın.
     const notes = generate({
         kind, instrument, style: arr.style, key: arr.key, mode: arr.mode, bars: sec.bars, bpm, start: 0,
         seed: sec.seeds?.[part] ?? (sec.seed + PARTS.indexOf(part) * 101) % 2 ** 31,
-        chords: chart.length ? chart : splitChart(autoChords(arr, sec.bars, sec.seed)),
-        texture: arr.texture, expression: arr.expression
+        chords: chart.length ? chart : splitChart(autoChords(arr, sec.bars, sec.seed, sec.type)),
+        texture: arr.texture, expression: arr.expression, role: part, pattern, section: sec.type,
+        swing: g.swing, humanize: g.humanize, density: g.density, fills: g.fills, energy: sec.energy
     });
     const gain = ENERGY_GAIN[sec.energy - 1] ?? 1;
-    return notes.filter(n => n[1] + start < end - 0.001).map(n => {
-        const out = [n[0], +(n[1] + start).toFixed(4), +Math.min(n[2] + start, end).toFixed(4), Math.min(127, Math.max(1, Math.round(n[3] * gain)))];
+    const shift = part === "drums" ? 0 : octave * 12;
+    return notes.filter(n => n[1] + start < end - 0.001 && n[0] + shift >= 0 && n[0] + shift <= 127).map(n => {
+        const out = [n[0] + shift, +(n[1] + start).toFixed(4), +Math.min(n[2] + start, end).toFixed(4), Math.min(127, Math.max(1, Math.round(n[3] * gain)))];
         if (n[4]) out.push(n[4]);
         return out;
     });
@@ -166,3 +197,42 @@ export function rearrange(notes, before, after, bpm) {
 /** Tempo değişince notalar ölçüdeki yerlerinde kalsın diye zamanları orantılar. */
 export const retime = (notes, fromBpm, toBpm) => notes.map(n =>
     [n[0], +(n[1] * fromBpm / toBpm).toFixed(4), +(n[2] * fromBpm / toBpm).toFixed(4), ...n.slice(3)]);
+
+/**
+ * Bir melodiye uyan akor yürüyüşü: ölçü başına, tonun dizisel üçlülerinden melodinin en çok vurguladığı
+ * seslere oturanı seçer (ilk vuruştaki ve uzun sesler daha ağır basar). Melodi susan ölçüde önceki akor sürer.
+ * notes 0. saniyeden ölçüye hizalı; dönüş: ölçü başına bir akor adı.
+ */
+export function harmonize(notes, { key = 0, mode = "major", bars, bpm }) {
+    const scale = MODES[mode] || MODES.major, bar = barSeconds(bpm), beat = bar / 4;
+    const chords = diatonicChords(key, mode).map(c => {
+        const root = parseChord(c.triad).root;
+        const d = scale.findIndex(x => (key + x) % 12 === root);
+        return { name: c.triad, root, tones: [0, 2, 4].map(i => (key + scale[(d + i) % 7]) % 12) };
+    });
+    const tonic = chords[0]?.name ?? KEY_NAMES[key];
+    const out = [];
+    for (let b = 0; b < bars; b++) {
+        const from = b * bar, to = from + bar, w = Array(12).fill(0);
+        for (const n of notes) {
+            const len = Math.min(n[2], to) - Math.max(n[1], from);
+            if (len <= 0) continue;
+            const at = n[1] - from;
+            const strong = at > -0.02 && at < beat ? 1.5 : at > 2 * beat - 0.02 && at < 3 * beat ? 1.2 : 1;
+            w[n[0] % 12] += len * strong;
+        }
+        const total = w.reduce((a, v) => a + v, 0);
+        const prev = out[b - 1];
+        if (!total || !chords.length) { out.push(prev ?? tonic); continue; }
+        let best = tonic, top = -Infinity;
+        for (const c of chords) {
+            let score = 0;
+            for (let pc = 0; pc < 12; pc++) score += c.tones.includes(pc) ? w[pc] * (pc === c.root ? 1.3 : 1) : -0.5 * w[pc];
+            if (c.name === prev) score += total * 0.15;
+            if (c.name === tonic) score += total * 0.05;
+            if (score > top) { top = score; best = c.name; }
+        }
+        out.push(best);
+    }
+    return out;
+}

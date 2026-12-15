@@ -1368,7 +1368,9 @@ async function start() {
         paintProgress,
         confirm: confirmDialog,
         onPreviewPlay: () => { view?.audio.pause(); mixer.pause(); },
-        onKey: onGlobalKey
+        onKey: onGlobalKey,
+        // Şarkının MIDI'sindeki bir melodiyle MIDI Stüdyo'da yeni çalışma.
+        sendToStudio: source => studio.createFromMelody(source)
     });
     studio.init({
         getProject: id => state.projects.find(p => p.id === id) || null,
@@ -1377,7 +1379,7 @@ async function start() {
         rename: startRename,
         renameTo: renameProject,
         reveal: (id = state.selectedId) => api.library.reveal(id).catch(reportError),
-        remove: (id = null) => (id ? removeMany([id]) : removeSelected()),
+        remove: (id = null) => (Array.isArray(id) ? removeMany(id) : id ? removeMany([id]) : removeSelected()),
         // Yeni çalışma listede henüz yoksa kitaplık yeniden okunur.
         open: async project => {
             const id = typeof project === "string" ? project : project.id;

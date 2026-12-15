@@ -1702,6 +1702,8 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
         get drawTrack() { return drawTarget()?.key ?? null; },
         setDrawTrack(key) { if (trackOf(key)) activeKey = key; },
         get selectionSize() { return selection.size; },
+        /** Seçili notalar ve izleri: [[nota, izAnahtarı], …] (kopyalar). */
+        selectedNotes() { return [...selection].map(([n, tr]) => [n.slice(), tr.key]); },
         setPlayhead(sec, follow) {
             playhead = sec;
             // Çalarken çizgi görünümün sağına yaklaşırsa sayfa çevir.

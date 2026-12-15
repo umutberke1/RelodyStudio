@@ -79,3 +79,62 @@ test("another variation changes every part, even with written chords", async () 
         }
     }
 });
+
+test("chord richness rewrites chords without changing the progression", async () => {
+    const gen = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    assert.equal(gen.enrichChart("C | Am F | G | Bdim/D", "seventh", 0), "Cmaj7 | Am7 Fmaj7 | G7 | Bm7b5/D");
+    assert.equal(gen.enrichChart("Cmaj7 | Am7 | G9", "triad", 0), "C | Am | G");
+    assert.equal(gen.enrichChart("Dm | G", "ninth", 0), "Dm9 | G9");
+    assert.equal(gen.enrichChart("C5 | Csus4", "seventh", 0), "C5 | Csus4");   // güç ve sus akorları olduğu gibi
+    const ninth = gen.autoChart({ style: "pop", key: 0, mode: "major", bars: 8, seed: 3, harmony: "ninth" });
+    assert.ok(ninth.every(bar => gen.parseBar(bar)?.length), ninth.join("|"));
+    assert.ok(gen.autoChart({ style: "metal", key: 4, bars: 4, seed: 1 }).every(bar => /^[A-G][#b]?5( |$)/.test(bar)));
+});
+
+test("part options: chosen patterns, octave and bass instruments", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ template: "loop", style: "house", key: 0 });
+    const before = m.buildPart(arr, 0, "bass", 124);
+    arr.parts.bass.octave = 1;
+    const up = m.buildPart(arr, 0, "bass", 124);
+    assert.deepEqual(up.map(n => n[0]), before.map(n => n[0] + 12));
+    // Bas parçası, seçilen enstrüman bas ailesinden olmasa da (çello) bas hattı çalar: aynı anda tek nota.
+    arr.parts.bass = { ...arr.parts.bass, instrument: "cello", octave: 0, pattern: "quarter" };
+    const line = m.buildPart(arr, 0, "bass", 124);
+    assert.ok(line.every((n, i) => i === 0 || n[1] > line[i - 1][1]));
+    arr.parts.drums.pattern = "four";
+    const kicks = m.buildPart(arr, 0, "drums", 124).filter(n => n[0] === 36);
+    assert.ok(kicks.length >= arr.sections[0].bars * 4 - 2);   // geçiş ölçüsünde son vuruş fill’e kalır
+});
+
+test("sections are arranged differently: verse is lower and busier, chorus higher, intro and outro reuse the chorus chords", async () => {
+    const m = await load();
+    const g = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    let lower = 0, busier = 0, runs = 0;
+    for (const style of ["pop", "rock", "rnb", "edm", "funk"]) for (let seed = 1; seed <= 6; seed++) {
+        const base = { kind: "melody", instrument: "lead", style, key: 0, bars: 8, bpm: 110, seed, chords: ["C", "Am", "F", "G", "C", "Am", "F", "C"] };
+        const verse = g.generate({ ...base, section: "verse" }), chorus = g.generate({ ...base, section: "chorus" });
+        const avg = ns => ns.reduce((s, n) => s + n[0], 0) / ns.length;
+        runs++;
+        if (avg(verse) < avg(chorus)) lower++;
+        if (verse.length >= chorus.length) busier++;
+    }
+    assert.ok(lower / runs > 0.7, `verse lower in ${lower}/${runs}`);
+    assert.ok(busier / runs > 0.6, `verse busier in ${busier}/${runs}`);
+    const arr = m.createArrangement({ template: "song", style: "pop", key: 0 });
+    const chorus = m.splitChart(arr.sections.find(s => s.type === "chorus").chords);
+    const intro = m.splitChart(arr.sections.find(s => s.type === "intro").chords);
+    assert.deepStrictEqual(intro, chorus.slice(0, intro.length));
+    assert.strictEqual(m.splitChart(arr.sections.find(s => s.type === "outro").chords).at(-1), chorus.at(-1));
+});
+
+test("harmonize picks chords that fit the melody, bar by bar", async () => {
+    const m = await load();
+    const bar = m.barSeconds(120);   // 2 s
+    const notes = [];
+    // 1. ölçü C-E-G, 2. ölçü F-A-C, 3. ölçü G-B-D, 4. ölçü sessiz
+    [[60, 64, 67], [65, 69, 72], [67, 71, 74]].forEach((tones, b) =>
+        tones.forEach((p, i) => notes.push([p, b * bar + i * 0.5, b * bar + i * 0.5 + 0.5, 90])));
+    assert.deepEqual(m.harmonize(notes, { key: 0, mode: "major", bars: 4, bpm: 120 }), ["C", "F", "G", "G"]);
+    assert.deepEqual(m.harmonize([], { key: 9, mode: "minor", bars: 2, bpm: 120 }), ["Am", "Am"]);
+});
