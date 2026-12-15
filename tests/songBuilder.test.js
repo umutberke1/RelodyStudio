@@ -79,3 +79,30 @@ test("another variation changes every part, even with written chords", async () 
         }
     }
 });
+
+test("chord richness rewrites chords without changing the progression", async () => {
+    const gen = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    assert.equal(gen.enrichChart("C | Am F | G | Bdim/D", "seventh", 0), "Cmaj7 | Am7 Fmaj7 | G7 | Bm7b5/D");
+    assert.equal(gen.enrichChart("Cmaj7 | Am7 | G9", "triad", 0), "C | Am | G");
+    assert.equal(gen.enrichChart("Dm | G", "ninth", 0), "Dm9 | G9");
+    assert.equal(gen.enrichChart("C5 | Csus4", "seventh", 0), "C5 | Csus4");   // güç ve sus akorları olduğu gibi
+    const ninth = gen.autoChart({ style: "pop", key: 0, mode: "major", bars: 8, seed: 3, harmony: "ninth" });
+    assert.ok(ninth.every(bar => gen.parseBar(bar)?.length), ninth.join("|"));
+    assert.ok(gen.autoChart({ style: "metal", key: 4, bars: 4, seed: 1 }).every(bar => /^[A-G][#b]?5( |$)/.test(bar)));
+});
+
+test("part options: chosen patterns, octave and bass instruments", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ template: "loop", style: "house", key: 0 });
+    const before = m.buildPart(arr, 0, "bass", 124);
+    arr.parts.bass.octave = 1;
+    const up = m.buildPart(arr, 0, "bass", 124);
+    assert.deepEqual(up.map(n => n[0]), before.map(n => n[0] + 12));
+    // Bas parçası, seçilen enstrüman bas ailesinden olmasa da (çello) bas hattı çalar: aynı anda tek nota.
+    arr.parts.bass = { ...arr.parts.bass, instrument: "cello", octave: 0, pattern: "quarter" };
+    const line = m.buildPart(arr, 0, "bass", 124);
+    assert.ok(line.every((n, i) => i === 0 || n[1] > line[i - 1][1]));
+    arr.parts.drums.pattern = "four";
+    const kicks = m.buildPart(arr, 0, "drums", 124).filter(n => n[0] === 36);
+    assert.ok(kicks.length >= arr.sections[0].bars * 4 - 2);   // geçiş ölçüsünde son vuruş fill’e kalır
+});

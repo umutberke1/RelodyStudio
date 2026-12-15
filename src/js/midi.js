@@ -6,7 +6,7 @@ import { $, escapeHtml, ICONS, toast, openMenu, closeMenu } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { formatPrecise, parseTime } from "./timecode.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
-import { createPreview, INSTRUMENT_KEYS, DRUM_KIT_KEYS } from "./midiPreview.js";
+import { createPreview, INSTRUMENT_KEYS, DRUM_KIT_KEYS, INSTRUMENTS } from "./midiPreview.js";
 import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
 import * as history from "./history.js";
 import * as ops from "./midiOps.js";
@@ -388,16 +388,16 @@ function openGenerate(project) {
             <span class="choice-title">${escapeHtml(t(`midi.gen.kind.${k}`))}</span>
             <span class="choice-body">${escapeHtml(t(`midi.gen.kind.${k}Hint`))}</span>
         </label>`).join("");
-    const keyOptions = mode => ["major", "minor"].map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
+    const keyOptions = mode => gen.MODE_KEYS.map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
         `<option value="${k}:${m}"${k === key && m === mode ? " selected" : ""}>${escapeHtml(keyLabel(k, m))}</option>`).join("")}</optgroup>`).join("");
     const instOptions = (st, chosen) => gen.STYLES[st].instruments.map(k =>
         `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
-    const comp = st => gen.STYLES[st].instruments.filter(k => k !== "bass");
+    const comp = st => gen.STYLES[st].instruments.filter(k => INSTRUMENTS[k]?.family !== "bass");
     const compOptions = (st, chosen) => comp(st).map(k =>
         `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
     const chosenComp = comp(style).includes(saved.comp) ? saved.comp : comp(style)[1] ?? comp(style)[0];
     const chosenInst = gen.STYLES[style].instruments.includes(saved.instrument) ? saved.instrument : gen.STYLES[style].instruments[0];
-    const mode = saved.style === style && (saved.mode === "major" || saved.mode === "minor") ? saved.mode : gen.STYLES[style].mode;
+    const mode = saved.style === style && gen.MODE_KEYS.includes(saved.mode) ? saved.mode : gen.STYLES[style].mode;
     dlg.innerHTML = `
         <form method="dialog" class="export-form">
             <h2 id="midi-generate-title" class="dialog-title">${escapeHtml(t("midi.gen.title"))}</h2>
@@ -409,7 +409,8 @@ function openGenerate(project) {
             <div class="gen-grid">
                 <label class="select-field">
                     <span class="field-label">${escapeHtml(t("midi.gen.style"))}</span>
-                    <select name="style">${gen.STYLE_KEYS.map(k => `<option value="${k}"${k === style ? " selected" : ""}>${escapeHtml(t(`midi.gen.style.${k}`))}</option>`).join("")}</select>
+                    <select name="style">${gen.STYLE_FAMILIES.map(f => `<optgroup label="${escapeHtml(t(`studio.family.${f}`))}">${gen.STYLE_KEYS.filter(k => gen.STYLES[k].family === f).map(k =>
+                        `<option value="${k}"${k === style ? " selected" : ""}>${escapeHtml(t(`midi.gen.style.${k}`))}</option>`).join("")}</optgroup>`).join("")}</select>
                 </label>
                 <label class="select-field">
                     <span class="field-label">${escapeHtml(t("midi.instrument"))}</span>
@@ -1931,7 +1932,14 @@ function openInstMenu(btn) {
     const el = d.createElement("div");
     el.className = "ctx-menu inst-menu";
     el.setAttribute("role", "menu");
-    el.innerHTML = instrumentKeys(tr).map(k => `<button type="button" role="menuitemradio" aria-checked="${k === cur}" data-inst="${k}"><span class="inst-check" aria-hidden="true">✓</span>${escapeHtml(instrumentLabel(tr, k))}</button>`).join("");
+    // Enstrümanlar aileye göre başlıklı gruplar hâlinde (piyano, gitar, yaylı…); uzun liste menü içinde kayar.
+    let family = null;
+    el.innerHTML = instrumentKeys(tr).map(k => {
+        const f = isDrumTrack(tr) ? null : INSTRUMENTS[k]?.family ?? null;
+        const head = f && f !== family ? `<div class="ctx-label">${escapeHtml(t(`studio.ifamily.${f}`))}</div>` : "";
+        family = f ?? family;
+        return `${head}<button type="button" role="menuitemradio" aria-checked="${k === cur}" data-inst="${k}"><span class="inst-check" aria-hidden="true">✓</span>${escapeHtml(instrumentLabel(tr, k))}</button>`;
+    }).join("");
     d.body.appendChild(el);
     const rect = btn.getBoundingClientRect(), mw = el.offsetWidth, h = el.offsetHeight;
     el.style.left = `${Math.max(8, Math.min(rect.left, w.innerWidth - mw - 8))}px`;

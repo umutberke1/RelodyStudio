@@ -14,21 +14,91 @@ const TIMBRE = {
     vocals: { type: "sine", cutoff: 0, level: 0.3 },
     default: { type: "triangle", cutoff: 0, level: 0.24 }
 };
-// Seçilebilir enstrümanlar: katmanlar (osilatör tipi, harmonik çarpanı m, seviye g, detune cents),
-// zarf (attack sn, sustain oranı, tau = sönme zaman sabiti sn, release sn), isteğe bağlı filtre ve vibrato.
+// Seçilebilir enstrümanlar. Ses: katmanlar (osilatör tipi, harmonik çarpanı m, seviye g, detune cents, pan, kendi sönmesi d),
+// zarf (attack sn, sustain oranı, tau = sönme zaman sabiti sn, release sn). İsteğe bağlı: süzgeç (cutoff Hz, filter tipi, q,
+// fenv = başlangıçta cutoff çarpanı, fenvT = kapanma süresi), drive (doygunluk), pitch (başlangıç perde kayması {st, t}),
+// noise (tokmak/nefes/pena gürültüsü {g, cut, d, type}), trem (tremolo {rate, depth}), vibrato (Hz), reverb (yankı gönderimi).
 // sustain 0 ise nota vurmalı çalgı gibi kendiliğinden söner.
+// Üretici bilgisi: family (gruplama ve parçaya uygunluk), gm (General MIDI programı, dışa aktarmada electron/midi.js ile aynı),
+// sus (sürdürülen ses: ifade/vibrato uygun), bend (perde kaydırma uygun), center (akor çalarken ses yüksekliği), shift (melodi oktav kayması).
+const pluck = (g, cut = 2500, d = 0.02) => ({ g, cut, d, type: "bandpass" });
+const breath = (g, cut = 4000) => ({ g, cut, d: 0.08, type: "bandpass" });
 export const INSTRUMENTS = {
-    piano: { level: 0.3, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.35 }, { type: "sine", m: 3, g: 0.12 }], attack: 0.004, sustain: 0, tau: 0.8, release: 0.12 },
-    epiano: { level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.4, cents: 4 }, { type: "sine", m: 7, g: 0.05 }], attack: 0.004, sustain: 0, tau: 0.7, release: 0.15 },
-    organ: { level: 0.15, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.5 }, { type: "sine", m: 4, g: 0.25 }, { type: "sine", m: 0.5, g: 0.5 }], attack: 0.012, sustain: 1, tau: 0.05, release: 0.04 },
-    guitar: { level: 0.2, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "triangle", m: 2, g: 0.3 }], attack: 0.002, sustain: 0, tau: 0.6, release: 0.1, cutoff: 2600 },
-    bass: { level: 0.24, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 0.5, g: 0.5 }], attack: 0.006, sustain: 0.6, tau: 0.3, release: 0.08, cutoff: 700 },
-    strings: { level: 0.11, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -8 }, { type: "sawtooth", m: 1, g: 1, cents: 8 }], attack: 0.14, sustain: 1, tau: 0.1, release: 0.25, cutoff: 2400 },
-    flute: { level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.1 }], attack: 0.07, sustain: 1, tau: 0.1, release: 0.1, vibrato: 7 },
-    lead: { level: 0.12, layers: [{ type: "square", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.7, cents: 7 }], attack: 0.01, sustain: 0.8, tau: 0.2, release: 0.07, cutoff: 3200 },
-    bell: { level: 0.24, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 3, g: 0.3 }, { type: "sine", m: 5.4, g: 0.15 }], attack: 0.002, sustain: 0, tau: 0.5, release: 0.2 }
+    // Tuşlular
+    piano: { family: "keys", gm: 0, level: 0.3, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.35 }, { type: "sine", m: 3, g: 0.12, d: 0.4 }, { type: "sine", m: 5, g: 0.04, d: 0.1 }], attack: 0.004, sustain: 0, tau: 0.9, release: 0.14, cutoff: 2600, fenv: 2.2, fenvT: 0.35, noise: pluck(0.08, 3500, 0.012), reverb: 0.2 },
+    brightpiano: { family: "keys", gm: 1, level: 0.27, layers: [{ type: "sawtooth", m: 1, g: 0.5 }, { type: "triangle", m: 1, g: 0.8 }, { type: "sine", m: 2, g: 0.4 }, { type: "sine", m: 4, g: 0.1, d: 0.2 }], attack: 0.003, sustain: 0, tau: 0.8, release: 0.12, cutoff: 4200, fenv: 1.8, fenvT: 0.3, noise: pluck(0.1, 5000, 0.01), reverb: 0.18 },
+    epiano: { family: "keys", gm: 4, level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.4, cents: 4 }, { type: "sine", m: 7, g: 0.08, d: 0.08 }], attack: 0.004, sustain: 0, tau: 1, release: 0.18, trem: { rate: 4.2, depth: 0.18 }, reverb: 0.22 },
+    fmpiano: { family: "keys", gm: 5, level: 0.27, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.3, pan: -0.2 }, { type: "sine", m: 14, g: 0.12, d: 0.05, pan: 0.2 }, { type: "sine", m: 1, g: 0.5, cents: 7 }], attack: 0.003, sustain: 0, tau: 1.1, release: 0.2, reverb: 0.25 },
+    clav: { family: "keys", gm: 7, level: 0.2, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 2, g: 0.3 }], attack: 0.002, sustain: 0, tau: 0.35, release: 0.05, cutoff: 1800, q: 4, fenv: 3, fenvT: 0.05, reverb: 0.08 },
+    harpsichord: { family: "keys", gm: 6, level: 0.18, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "sawtooth", m: 2, g: 0.5, cents: 3 }], attack: 0.002, sustain: 0, tau: 0.9, release: 0.15, cutoff: 4000, noise: pluck(0.12, 6000, 0.008), reverb: 0.25 },
+    organ: { family: "keys", gm: 16, sus: true, level: 0.15, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.5 }, { type: "sine", m: 4, g: 0.25 }, { type: "sine", m: 0.5, g: 0.5 }], attack: 0.012, sustain: 1, tau: 0.05, release: 0.04, reverb: 0.15 },
+    rockorgan: { family: "keys", gm: 18, sus: true, level: 0.13, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.7 }, { type: "sine", m: 3, g: 0.5 }, { type: "sine", m: 4, g: 0.3 }, { type: "sine", m: 0.5, g: 0.6 }], attack: 0.008, sustain: 1, tau: 0.05, release: 0.05, drive: 2.5, trem: { rate: 6.4, depth: 0.22 }, reverb: 0.15 },
+    churchorgan: { family: "keys", gm: 19, sus: true, level: 0.12, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.8 }, { type: "sine", m: 4, g: 0.5 }, { type: "sine", m: 8, g: 0.25 }, { type: "sine", m: 0.5, g: 0.7 }, { type: "triangle", m: 3, g: 0.2 }], attack: 0.07, sustain: 1, tau: 0.1, release: 0.4, reverb: 0.55 },
+    accordion: { family: "keys", gm: 21, sus: true, level: 0.11, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -7, pan: -0.25 }, { type: "sawtooth", m: 1, g: 1, cents: 7, pan: 0.25 }, { type: "square", m: 0.5, g: 0.3 }], attack: 0.04, sustain: 0.95, tau: 0.2, release: 0.08, cutoff: 2200, trem: { rate: 5.5, depth: 0.1 }, reverb: 0.15 },
+    // Vurmalı perdeli
+    bell: { family: "mallets", gm: 14, center: 72, shift: 12, level: 0.24, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 3, g: 0.3 }, { type: "sine", m: 5.4, g: 0.15, d: 0.3 }], attack: 0.002, sustain: 0, tau: 0.6, release: 0.25, reverb: 0.3 },
+    celesta: { family: "mallets", gm: 8, center: 74, shift: 12, level: 0.24, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 4, g: 0.2, d: 0.25 }, { type: "sine", m: 2, g: 0.15 }], attack: 0.002, sustain: 0, tau: 0.55, release: 0.25, reverb: 0.35 },
+    musicbox: { family: "mallets", gm: 10, center: 76, shift: 12, level: 0.24, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 3, g: 0.25, d: 0.2 }, { type: "sine", m: 6.8, g: 0.08, d: 0.05 }], attack: 0.001, sustain: 0, tau: 0.9, release: 0.3, reverb: 0.4 },
+    vibes: { family: "mallets", gm: 11, center: 68, level: 0.25, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 4, g: 0.3, d: 0.15 }, { type: "sine", m: 10, g: 0.05, d: 0.03 }], attack: 0.002, sustain: 0, tau: 1.4, release: 0.4, trem: { rate: 5, depth: 0.3 }, reverb: 0.3 },
+    marimba: { family: "mallets", gm: 12, center: 66, level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 4, g: 0.25, d: 0.03 }, { type: "sine", m: 10, g: 0.08, d: 0.01 }], attack: 0.002, sustain: 0, tau: 0.32, release: 0.1, noise: pluck(0.05, 2000, 0.006), reverb: 0.2 },
+    kalimba: { family: "mallets", gm: 108, center: 70, level: 0.28, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 5.9, g: 0.18, d: 0.04 }, { type: "triangle", m: 2, g: 0.1, d: 0.1 }], attack: 0.002, sustain: 0, tau: 0.55, release: 0.2, reverb: 0.3 },
+    steeldrum: { family: "mallets", gm: 114, center: 70, level: 0.24, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.5, d: 0.3 }, { type: "sine", m: 3, g: 0.3, cents: 12, d: 0.15 }, { type: "sine", m: 4.2, g: 0.1, d: 0.06 }], attack: 0.004, sustain: 0, tau: 0.6, release: 0.2, pitch: { st: 0.4, t: 0.04 }, reverb: 0.25 },
+    // Gitarlar ve telliler
+    guitar: { family: "guitar", gm: 25, sus: true, center: 58, level: 0.2, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "triangle", m: 2, g: 0.3 }], attack: 0.002, sustain: 0, tau: 0.7, release: 0.1, cutoff: 2000, fenv: 2, fenvT: 0.15, noise: pluck(0.12, 3000, 0.01), reverb: 0.18 },
+    nylon: { family: "guitar", gm: 24, sus: true, center: 58, level: 0.26, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.3 }, { type: "sawtooth", m: 1, g: 0.15, d: 0.15 }], attack: 0.003, sustain: 0, tau: 0.8, release: 0.15, cutoff: 1800, noise: pluck(0.08, 2200, 0.012), reverb: 0.22 },
+    electric: { family: "guitar", gm: 27, sus: true, center: 60, level: 0.17, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 1, g: 0.3, cents: 5 }], attack: 0.002, sustain: 0.2, tau: 1.2, release: 0.12, cutoff: 1500, q: 2, fenv: 1.8, fenvT: 0.2, reverb: 0.22 },
+    muted: { family: "guitar", gm: 28, center: 58, level: 0.22, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "triangle", m: 2, g: 0.2 }], attack: 0.002, sustain: 0, tau: 0.12, release: 0.04, cutoff: 900, q: 1.5, reverb: 0.1 },
+    overdrive: { family: "guitar", gm: 29, sus: true, center: 56, level: 0.09, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -6, pan: -0.3 }, { type: "sawtooth", m: 1, g: 1, cents: 6, pan: 0.3 }, { type: "square", m: 0.5, g: 0.3 }], attack: 0.003, sustain: 0.7, tau: 0.6, release: 0.1, cutoff: 2300, drive: 4, reverb: 0.15 },
+    distortion: { family: "guitar", gm: 30, sus: true, center: 52, level: 0.07, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -8, pan: -0.45 }, { type: "sawtooth", m: 1, g: 1, cents: 8, pan: 0.45 }, { type: "sawtooth", m: 0.5, g: 0.5 }], attack: 0.002, sustain: 0.85, tau: 0.5, release: 0.08, cutoff: 3000, q: 1.2, drive: 9, reverb: 0.12 },
+    harp: { family: "guitar", gm: 46, center: 64, level: 0.26, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.4, d: 0.2 }, { type: "sine", m: 3, g: 0.1, d: 0.08 }], attack: 0.002, sustain: 0, tau: 1.2, release: 0.4, noise: pluck(0.05, 2500, 0.01), reverb: 0.4 },
+    banjo: { family: "guitar", gm: 105, center: 62, level: 0.17, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 1, g: 0.4, cents: 4 }], attack: 0.001, sustain: 0, tau: 0.3, release: 0.08, cutoff: 3600, q: 2, noise: pluck(0.15, 4000, 0.006), reverb: 0.15 },
+    // Yaylılar ve koro
+    strings: { family: "strings", gm: 48, sus: true, level: 0.11, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -8, pan: -0.4 }, { type: "sawtooth", m: 1, g: 1, cents: 8, pan: 0.4 }, { type: "sawtooth", m: 2, g: 0.2 }], attack: 0.14, sustain: 1, tau: 0.1, release: 0.3, cutoff: 2400, reverb: 0.4 },
+    pizzicato: { family: "strings", gm: 45, level: 0.24, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.4, d: 0.05 }], attack: 0.003, sustain: 0, tau: 0.25, release: 0.15, cutoff: 1800, reverb: 0.35 },
+    violin: { family: "strings", gm: 40, sus: true, level: 0.13, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.4, cents: 5 }], attack: 0.06, sustain: 1, tau: 0.1, release: 0.2, cutoff: 3500, q: 1.5, vibrato: 5.5, reverb: 0.35 },
+    cello: { family: "strings", gm: 42, sus: true, center: 52, shift: -12, level: 0.15, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.5, cents: 4 }], attack: 0.08, sustain: 1, tau: 0.1, release: 0.25, cutoff: 1500, vibrato: 5, reverb: 0.35 },
+    choir: { family: "strings", gm: 52, sus: true, level: 0.18, layers: [{ type: "sine", m: 1, g: 1, cents: -6, pan: -0.35 }, { type: "sine", m: 1, g: 1, cents: 6, pan: 0.35 }, { type: "triangle", m: 2, g: 0.3 }, { type: "sine", m: 3, g: 0.12 }], attack: 0.25, sustain: 1, tau: 0.2, release: 0.4, cutoff: 2000, vibrato: 5, reverb: 0.5 },
+    // Bakır üflemeliler
+    brass: { family: "brass", gm: 61, sus: true, center: 60, level: 0.12, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -6, pan: -0.3 }, { type: "sawtooth", m: 1, g: 1, cents: 6, pan: 0.3 }], attack: 0.04, sustain: 0.85, tau: 0.2, release: 0.12, cutoff: 1400, fenv: 2.4, fenvT: 0.12, reverb: 0.25 },
+    trumpet: { family: "brass", gm: 56, sus: true, level: 0.14, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 1, g: 0.25 }], attack: 0.03, sustain: 0.9, tau: 0.15, release: 0.08, cutoff: 2000, fenv: 2, fenvT: 0.08, vibrato: 5.5, reverb: 0.25 },
+    trombone: { family: "brass", gm: 57, sus: true, center: 54, shift: -12, level: 0.15, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.4 }], attack: 0.05, sustain: 0.9, tau: 0.2, release: 0.1, cutoff: 1100, fenv: 1.8, fenvT: 0.1, reverb: 0.25 },
+    horn: { family: "brass", gm: 60, sus: true, center: 56, level: 0.2, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.3 }], attack: 0.08, sustain: 1, tau: 0.2, release: 0.2, cutoff: 900, reverb: 0.4 },
+    synthbrass: { family: "brass", gm: 62, sus: true, center: 60, level: 0.11, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -7, pan: -0.4 }, { type: "sawtooth", m: 1, g: 1, cents: 7, pan: 0.4 }], attack: 0.02, sustain: 0.8, tau: 0.25, release: 0.1, cutoff: 1100, fenv: 3.2, fenvT: 0.15, reverb: 0.2 },
+    // Tahta üflemeliler
+    sax: { family: "winds", gm: 65, sus: true, level: 0.15, layers: [{ type: "square", m: 1, g: 0.6 }, { type: "sawtooth", m: 1, g: 0.5 }], attack: 0.03, sustain: 0.9, tau: 0.2, release: 0.08, cutoff: 1800, q: 2, vibrato: 5, noise: breath(0.05, 3000), reverb: 0.25 },
+    flute: { family: "winds", gm: 73, sus: true, level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.1 }], attack: 0.07, sustain: 1, tau: 0.1, release: 0.1, vibrato: 7, noise: breath(0.12, 5000), reverb: 0.3 },
+    clarinet: { family: "winds", gm: 71, sus: true, level: 0.17, layers: [{ type: "square", m: 1, g: 1 }, { type: "sine", m: 1, g: 0.4 }], attack: 0.04, sustain: 0.95, tau: 0.2, release: 0.08, cutoff: 1600, reverb: 0.25 },
+    oboe: { family: "winds", gm: 68, sus: true, level: 0.14, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 2, g: 0.3 }], attack: 0.03, sustain: 0.95, tau: 0.2, release: 0.08, cutoff: 2500, q: 3, vibrato: 5.5, reverb: 0.25 },
+    panflute: { family: "winds", gm: 75, sus: true, level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.05 }], attack: 0.06, sustain: 0.9, tau: 0.2, release: 0.15, noise: breath(0.2, 3000), reverb: 0.4 },
+    // Sentezleyiciler
+    lead: { family: "synth", gm: 80, sus: true, level: 0.12, layers: [{ type: "square", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.7, cents: 7 }], attack: 0.01, sustain: 0.8, tau: 0.2, release: 0.07, cutoff: 3200, reverb: 0.2 },
+    sawlead: { family: "synth", gm: 81, sus: true, level: 0.1, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -10, pan: -0.3 }, { type: "sawtooth", m: 1, g: 1, cents: 10, pan: 0.3 }, { type: "sawtooth", m: 2, g: 0.25 }], attack: 0.006, sustain: 0.85, tau: 0.25, release: 0.1, cutoff: 3500, fenv: 1.6, fenvT: 0.2, reverb: 0.25 },
+    pluck: { family: "synth", gm: 84, level: 0.17, layers: [{ type: "sawtooth", m: 1, g: 1, pan: -0.2 }, { type: "sawtooth", m: 1, g: 0.8, cents: 9, pan: 0.2 }], attack: 0.002, sustain: 0, tau: 0.35, release: 0.15, cutoff: 900, fenv: 5, fenvT: 0.07, reverb: 0.35 },
+    supersaw: { family: "synth", gm: 81, sus: true, level: 0.055, layers: [-18, -9, 0, 9, 18].map((cents, i) => ({ type: "sawtooth", m: 1, g: 1, cents, pan: (i - 2) * 0.35 })), attack: 0.01, sustain: 0.9, tau: 0.3, release: 0.2, cutoff: 5000, reverb: 0.35 },
+    chiplead: { family: "synth", gm: 80, sus: true, level: 0.1, layers: [{ type: "square", m: 1, g: 1 }], attack: 0.002, sustain: 0.9, tau: 0.1, release: 0.02, vibrato: 6, reverb: 0.1 },
+    // Pedler (dolgu)
+    pad: { family: "pad", gm: 89, sus: true, center: 60, level: 0.09, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -10, pan: -0.5 }, { type: "sawtooth", m: 1, g: 1, cents: 10, pan: 0.5 }, { type: "triangle", m: 0.5, g: 0.5 }], attack: 0.6, sustain: 1, tau: 0.3, release: 1.2, cutoff: 1200, q: 0.5, reverb: 0.5 },
+    airpad: { family: "pad", gm: 91, sus: true, center: 64, level: 0.16, layers: [{ type: "sine", m: 1, g: 1, pan: -0.3 }, { type: "sine", m: 2, g: 0.3, cents: 6, pan: 0.3 }, { type: "triangle", m: 4, g: 0.08, cents: -5 }], attack: 0.9, sustain: 1, tau: 0.4, release: 1.5, trem: { rate: 0.4, depth: 0.2 }, reverb: 0.65 },
+    sweeppad: { family: "pad", gm: 95, sus: true, center: 60, level: 0.09, layers: [{ type: "sawtooth", m: 1, g: 1, cents: -12, pan: -0.6 }, { type: "sawtooth", m: 1, g: 1, cents: 12, pan: 0.6 }], attack: 0.5, sustain: 1, tau: 0.3, release: 1.2, cutoff: 700, q: 3, fenv: 4, fenvT: 1.6, reverb: 0.55 },
+    // Baslar
+    bass: { family: "bass", gm: 33, level: 0.26, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.45 }], attack: 0.004, sustain: 0.5, tau: 0.4, release: 0.06, cutoff: 900, fenv: 1.6, fenvT: 0.08, noise: pluck(0.05, 1500, 0.008), reverb: 0.03 },
+    pickbass: { family: "bass", gm: 34, level: 0.22, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.5 }], attack: 0.002, sustain: 0.45, tau: 0.35, release: 0.05, cutoff: 1400, fenv: 2, fenvT: 0.05, noise: pluck(0.1, 2500, 0.006), reverb: 0.03 },
+    slapbass: { family: "bass", gm: 36, level: 0.22, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 2, g: 0.2, d: 0.05 }], attack: 0.002, sustain: 0.3, tau: 0.25, release: 0.05, cutoff: 2400, fenv: 3, fenvT: 0.04, noise: pluck(0.18, 3000, 0.005), reverb: 0.03 },
+    upright: { family: "bass", gm: 32, level: 0.32, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sine", m: 2, g: 0.3 }], attack: 0.008, sustain: 0.2, tau: 0.5, release: 0.08, cutoff: 700, noise: pluck(0.08, 900, 0.015), reverb: 0.06 },
+    fretless: { family: "bass", gm: 35, sus: true, level: 0.3, layers: [{ type: "sine", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.5 }], attack: 0.02, sustain: 0.7, tau: 0.4, release: 0.1, cutoff: 800, vibrato: 4, reverb: 0.05 },
+    synthbass: { family: "bass", gm: 38, level: 0.2, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 0.5, g: 0.6 }], attack: 0.003, sustain: 0.6, tau: 0.3, release: 0.06, cutoff: 500, q: 4, fenv: 4, fenvT: 0.1, reverb: 0.03 },
+    subbass: { family: "bass", gm: 39, level: 0.42, layers: [{ type: "sine", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.15 }], attack: 0.004, sustain: 0.55, tau: 1.2, release: 0.12, pitch: { st: 7, t: 0.045 }, drive: 1.8, reverb: 0 },
+    // Dünya çalgıları
+    sitar: { family: "world", gm: 104, center: 62, level: 0.15, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.6, cents: 12 }], attack: 0.002, sustain: 0, tau: 1.2, release: 0.2, cutoff: 3000, q: 6, fenv: 2, fenvT: 0.3, reverb: 0.3 },
+    baglama: { family: "world", gm: 106, center: 64, level: 0.15, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 2, g: 0.3 }, { type: "sawtooth", m: 1, g: 0.4, cents: 9 }], attack: 0.001, sustain: 0, tau: 0.55, release: 0.1, cutoff: 2800, q: 3, noise: pluck(0.25, 3500, 0.006), reverb: 0.25 },
+    kanun: { family: "world", gm: 107, center: 66, level: 0.22, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.3 }, { type: "sine", m: 2, g: 0.3, d: 0.2 }], attack: 0.001, sustain: 0, tau: 0.8, release: 0.2, cutoff: 3500, noise: pluck(0.15, 4500, 0.006), reverb: 0.35 },
+    oud: { family: "world", gm: 24, center: 58, level: 0.24, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.35 }], attack: 0.002, sustain: 0, tau: 0.6, release: 0.12, cutoff: 1400, fenv: 1.8, fenvT: 0.1, noise: pluck(0.15, 1800, 0.01), reverb: 0.3 },
+    ney: { family: "world", gm: 77, sus: true, level: 0.28, layers: [{ type: "sine", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.25 }, { type: "sine", m: 2, g: 0.06 }], attack: 0.12, sustain: 0.95, tau: 0.2, release: 0.2, vibrato: 5, noise: breath(0.3, 2500), reverb: 0.45 }
 };
 export const INSTRUMENT_KEYS = ["auto", ...Object.keys(INSTRUMENTS)];
+/** Enstrüman aileleri (menülerde bu sırayla gruplanır). */
+export const INSTRUMENT_FAMILIES = ["keys", "mallets", "guitar", "strings", "brass", "winds", "synth", "pad", "bass", "world"];
+export const instrumentFamily = k => INSTRUMENTS[k]?.family ?? null;
 
 // Davul kitleri (General MIDI perdeleri). kick/tom: perdesi düşen sinüs (f0 Hz, sweep başlangıç çarpanı,
 // sweepT sn, click tokmak tıkı); snare: süzülmüş gürültü + üçgen gövde; hi-hat ve ziller süzülmüş gürültü.
@@ -68,19 +138,69 @@ export const DRUM_KITS = {
         tom: { scale: 1.25, decay: 0.3 },
         hat: { cut: 8000, decay: 0.04, level: 0.3 }, open: { cut: 7000, decay: 0.25, level: 0.3 },
         ride: { cut: 7000, decay: 1.4, level: 0.4 }, crash: { cut: 4500, decay: 1.6, level: 0.35 }
+    },
+    trap: {
+        kick: { f0: 44, sweep: 3, sweepT: 0.05, decay: 1.4, click: 0.25, level: 1.05 },
+        snare: { cut: 1600, decay: 0.16, body: 210, bodyEnd: 190, bodyLevel: 0.6, noise: 1 },
+        tom: { scale: 0.8, decay: 0.7 },
+        hat: { cut: 9500, decay: 0.03, level: 0.45 }, open: { cut: 8500, decay: 0.25, level: 0.4 },
+        ride: { cut: 7000, decay: 0.5, level: 0.25 }, crash: { cut: 5000, decay: 1.2, level: 0.4 }, reverb: 0.05
+    },
+    house: {
+        kick: { f0: 52, sweep: 3.5, sweepT: 0.03, decay: 0.38, click: 0.45, level: 1 },
+        snare: { cut: 2000, decay: 0.2, body: 190, bodyEnd: 175, bodyLevel: 0.55, noise: 1 },
+        tom: { scale: 1, decay: 0.35 },
+        hat: { cut: 9000, decay: 0.045, level: 0.5 }, open: { cut: 8000, decay: 0.22, level: 0.45 },
+        ride: { cut: 7000, decay: 0.7, level: 0.3 }, crash: { cut: 5000, decay: 1.4, level: 0.4 }, reverb: 0.1
+    },
+    lofi: {
+        kick: { f0: 54, sweep: 2.2, sweepT: 0.07, decay: 0.3, level: 0.9 },
+        snare: { cut: 1100, decay: 0.2, body: 200, bodyEnd: 170, bodyLevel: 0.7, noise: 0.6, filter: "bandpass" },
+        tom: { scale: 0.95, decay: 0.35 },
+        hat: { cut: 5500, decay: 0.05, level: 0.35, filter: "bandpass" }, open: { cut: 5000, decay: 0.25, level: 0.3, filter: "bandpass" },
+        ride: { cut: 4500, decay: 0.6, level: 0.22, filter: "bandpass" }, crash: { cut: 3500, decay: 1, level: 0.3, filter: "bandpass" }, reverb: 0.12
+    },
+    brush: {
+        kick: { f0: 64, sweep: 1.6, sweepT: 0.06, decay: 0.25, level: 0.65 },
+        snare: { cut: 3000, decay: 0.35, body: 230, bodyEnd: 210, bodyLevel: 0.15, noise: 0.45, attack: 0.03, filter: "bandpass" },
+        tom: { scale: 1.2, decay: 0.3 },
+        hat: { cut: 7500, decay: 0.05, level: 0.25 }, open: { cut: 7000, decay: 0.3, level: 0.25 },
+        ride: { cut: 6500, decay: 1.5, level: 0.35 }, crash: { cut: 4500, decay: 1.6, level: 0.3 }, reverb: 0.2
     }
 };
+
 export const DRUM_KIT_KEYS = Object.keys(DRUM_KITS);
 
-const KICKS = new Set([35, 36]), SNARES = new Set([37, 38, 39, 40]), TOMS = { 41: 80, 43: 95, 45: 115, 47: 135, 48: 160, 50: 190 };
+const KICKS = new Set([35, 36]), SNARES = new Set([37, 38, 40]), TOMS = { 41: 80, 43: 95, 45: 115, 47: 135, 48: 160, 50: 190 };
+// El perküsyonu (bütün kitlerde ortak): bongo/conga/timbale perdeleri (Hz) ve tahta sesleri.
+const SKINS = { 60: [420, 0.12], 61: [310, 0.14], 62: [360, 0.05], 63: [330, 0.18], 64: [220, 0.22], 65: [520, 0.15], 66: [380, 0.2] };
+const WOODS = { 75: 2500, 76: 1900, 77: 1400 };
 function drumVoice(p, kit) {
     if (KICKS.has(p)) return { kind: "kick", ...kit.kick };
+    if (p === 39) return { kind: "clap", cut: 1300, decay: 0.18, level: 0.75, ...kit.clap };
     if (SNARES.has(p)) return { kind: "snare", ...kit.snare, ...(p === 37 ? { decay: 0.06, noise: 0.4 } : null) };
     if (TOMS[p]) return { kind: "tom", f0: TOMS[p] * kit.tom.scale, sweep: 2.6, sweepT: 0.08, decay: kit.tom.decay };
     if (p === 42 || p === 44) return { kind: "noise", ...kit.hat };
     if (p === 46) return { kind: "noise", ...kit.open };
     if (p === 51 || p === 53 || p === 59) return { kind: "noise", ...kit.ride };
+    if (p === 54) return { kind: "noise", cut: 8000, decay: 0.12, level: 0.32, attack: 0.004 };            // tef
+    if (p === 69 || p === 70 || p === 82) return { kind: "noise", cut: 6500, decay: 0.045, level: 0.3, attack: 0.012 };   // shaker / marakas
+    if (p === 56) return { kind: "cowbell", decay: 0.22, level: 0.28 };
+    if (SKINS[p]) return { kind: "tom", f0: SKINS[p][0], sweep: 1.25, sweepT: 0.02, decay: SKINS[p][1], level: 0.6 };
+    if (WOODS[p]) return { kind: "wood", f0: WOODS[p], decay: 0.05, level: 0.45 };
+    if (p === 80 || p === 81) return { kind: "wood", f0: 5200, decay: p === 81 ? 0.6 : 0.12, level: 0.18 };   // üçgen zil
     return { kind: "noise", ...kit.crash };   // crash, splash, china ve diğerleri
+}
+
+/** Doygunluk eğrisi (tanh), sertliğe göre bağlam dışında bir kez kurulur. */
+const curves = new Map();
+function driveCurve(k) {
+    if (!curves.has(k)) {
+        const c = new Float32Array(1024);
+        for (let i = 0; i < c.length; i++) { const x = i / 511.5 - 1; c[i] = Math.tanh(k * x) / Math.tanh(k); }
+        curves.set(k, c);
+    }
+    return curves.get(k);
 }
 
 const hz = p => 440 * 2 ** ((p - 69) / 12);
@@ -98,6 +218,36 @@ export function createPreview({ onEnded, context = null } = {}) {
         const d = buffer.getChannelData(0);
         for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
         noise = { buffer, sampleRate: ctx.sampleRate, ctx };
+        return buffer;
+    };
+    /** Süzülmüş gürültüyü bir düğüme verir (davul, pena ve nefes sesleri). */
+    function noiseInto(type, cut, node, t0, stopAt) {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuffer();
+        const f = ctx.createBiquadFilter();
+        f.type = type;
+        f.frequency.value = cut;
+        if (type === "bandpass") f.Q.value = 0.8;
+        src.connect(f).connect(node);
+        src.start(t0, Math.random() * 0.5);
+        src.stop(stopAt);
+    }
+    let impulse = null;   // yankı (oda) dürtü yanıtı: bağlam başına bir kez
+    const reverbBuffer = () => {
+        if (impulse?.ctx === ctx) return impulse.buffer;
+        const rate = ctx.sampleRate, len = Math.floor(rate * 2.4), pre = Math.floor(rate * 0.012);
+        const buffer = ctx.createBuffer(2, len, rate);
+        for (let ch = 0; ch < 2; ch++) {
+            const d = buffer.getChannelData(ch);
+            // Sönen gürültü; yüksek frekanslar daha çabuk söner diye basit bir yumuşatma.
+            let last = 0;
+            for (let i = pre; i < len; i++) {
+                const k = (i - pre) / (len - pre);
+                last += ((Math.random() * 2 - 1) - last) * (0.9 - 0.6 * k);
+                d[i] = last * (1 - k) ** 3;
+            }
+        }
+        impulse = { ctx, buffer };
         return buffer;
     };
 
@@ -178,17 +328,37 @@ export function createPreview({ onEnded, context = null } = {}) {
             return g;
         };
         const end = t0 + attack + v.decay * 2 + 0.05;
-        const noiseSrc = (type, cut, gainNode, stopAt) => {
-            const src = ctx.createBufferSource();
-            src.buffer = noiseBuffer();
+        const noiseSrc = (type, cut, gainNode, stopAt) => noiseInto(type, cut, gainNode, t0, stopAt);
+        if (v.kind === "clap") {
+            // El çırpma: birkaç çok kısa gürültü patlaması, ardından kısa bir kuyruk.
+            const g = ctx.createGain();
+            g.gain.setValueAtTime(0, t0);
+            for (const [i, at] of [0, 0.011, 0.022].entries()) {
+                g.gain.setValueAtTime(amp * (1 - i * 0.15), t0 + at);
+                g.gain.setTargetAtTime(0, t0 + at + 0.001, 0.003);
+            }
+            g.gain.setValueAtTime(amp * 0.8, t0 + 0.033);
+            g.gain.setTargetAtTime(0, t0 + 0.034, v.decay / 3);
+            g.connect(dest);
+            noiseSrc("bandpass", v.cut, g, end + 0.05);
+            return;
+        }
+        if (v.kind === "cowbell" || v.kind === "wood") {
             const f = ctx.createBiquadFilter();
-            f.type = type;
-            f.frequency.value = cut;
-            if (type === "bandpass") f.Q.value = 0.8;
-            src.connect(f).connect(gainNode);
-            src.start(t0, Math.random() * 0.5);
-            src.stop(stopAt);
-        };
+            f.type = "bandpass";
+            f.frequency.value = v.kind === "wood" ? v.f0 : 800;
+            f.Q.value = v.kind === "wood" ? 3 : 1.5;
+            f.connect(env(amp));
+            for (const fr of v.kind === "wood" ? [v.f0] : [560, 845]) {
+                const osc = ctx.createOscillator();
+                osc.type = v.kind === "wood" ? "sine" : "square";
+                osc.frequency.value = fr;
+                osc.connect(f);
+                osc.start(t0);
+                osc.stop(end);
+            }
+            return;
+        }
         if (v.kind === "kick" || v.kind === "tom") {
             const osc = ctx.createOscillator();
             osc.frequency.setValueAtTime(v.f0 * v.sweep, t0);
@@ -332,15 +502,49 @@ export function createPreview({ onEnded, context = null } = {}) {
         g.gain.cancelAndHoldAtTime?.(end);
         g.gain.setTargetAtTime(0, end, inst.release / 3);
         const stopAt = end + inst.release * 2;
+        // Zincir: katmanlar → zarf (g) → doygunluk → süzgeç → tremolo → pan/fade.
         let out = g;
+        if (inst.drive) {
+            const shaper = ctx.createWaveShaper();
+            shaper.curve = driveCurve(inst.drive);
+            shaper.oversample = "2x";
+            out.connect(shaper);
+            out = shaper;
+        }
         if (inst.cutoff) {
             const f = ctx.createBiquadFilter();
-            f.type = "lowpass";
-            f.frequency.value = Math.max(inst.cutoff, hz(n[0]) * 2.5);
-            g.connect(f);
+            f.type = inst.filter || "lowpass";
+            if (inst.q) f.Q.value = inst.q;
+            // Güçlü vuruş daha parlak duyulur; süzgeç notanın perdesini izler (tiz notalar boğulmasın).
+            const base = Math.min(16000, Math.max(inst.cutoff * (0.65 + 0.7 * n[3] / 127), hz(n[0]) * 2.5));
+            if (inst.fenv) {
+                f.frequency.setValueAtTime(Math.min(18000, base * inst.fenv), t0);
+                f.frequency.setTargetAtTime(base, t0 + inst.attack, inst.fenvT || 0.2);
+            } else f.frequency.value = base;
+            out.connect(f);
             out = f;
         }
-        out.connect(noteOut(tr, n, t0, start));
+        if (inst.trem) {
+            const tg = ctx.createGain(), lfo = ctx.createOscillator(), depth = ctx.createGain();
+            tg.gain.value = 1 - inst.trem.depth / 2;
+            depth.gain.value = inst.trem.depth / 2;
+            lfo.frequency.value = inst.trem.rate;
+            lfo.connect(depth).connect(tg.gain);
+            lfo.start(t0);
+            lfo.stop(stopAt);
+            out.connect(tg);
+            out = tg;
+        }
+        const dest = noteOut(tr, n, t0, start);
+        out.connect(dest);
+        if (inst.noise && t0 >= start - 0.01) {
+            // Tokmak, pena ya da nefes: notanın başında kısa süzülmüş gürültü.
+            const ng = ctx.createGain(), nz = inst.noise;
+            ng.gain.setValueAtTime(amp * nz.g * 2, t0);
+            ng.gain.setTargetAtTime(0, t0 + 0.001, nz.d);
+            ng.connect(dest);
+            noiseInto(nz.type || "bandpass", nz.cut, ng, t0, t0 + nz.d * 8 + 0.02);
+        }
         const f0 = hz(n[0]);
         let lfoGain = null;
         const noteLfo = noteVibrato(n, t0, stopAt, start);
@@ -357,13 +561,26 @@ export function createPreview({ onEnded, context = null } = {}) {
         for (const l of inst.layers) {
             const osc = ctx.createOscillator();
             osc.type = l.type;
-            osc.frequency.value = f0 * l.m;
+            const fr = f0 * l.m;
+            if (inst.pitch && t0 >= start - 0.01) {
+                // 808 ve çelik tambur gibi: perde yukarıdan hızla oturur.
+                osc.frequency.setValueAtTime(fr * 2 ** (inst.pitch.st / 12), t0);
+                osc.frequency.exponentialRampToValueAtTime(fr, t0 + inst.pitch.t);
+            } else osc.frequency.value = fr;
             setDetune(osc.detune, n, l.cents || 0, t0, start);
             lfoGain?.connect(osc.detune);
             noteLfo?.connect(osc.detune);
             const lg = ctx.createGain();
-            lg.gain.value = l.g;
-            osc.connect(lg).connect(g);
+            if (l.d) {   // katmanın kendi sönmesi (vuruş parlaklığı, çan tınısı)
+                lg.gain.setValueAtTime(l.g, t0);
+                lg.gain.setTargetAtTime(0, t0 + 0.002, l.d);
+            } else lg.gain.value = l.g;
+            osc.connect(lg);
+            if (l.pan) {
+                const p = ctx.createStereoPanner();
+                p.pan.value = l.pan;
+                lg.connect(p).connect(g);
+            } else lg.connect(g);
             osc.start(t0);
             osc.stop(stopAt);
         }
@@ -412,8 +629,14 @@ export function createPreview({ onEnded, context = null } = {}) {
         const origBus = ctx.createGain();
         origBus.gain.value = originalLevel;
         origBus.connect(bus);
+        // Ortak yankı: her iz enstrümanına göre bir miktar gönderir (piyano az, pedler çok, bas hiç).
+        const reverb = ctx.createConvolver();
+        reverb.buffer = reverbBuffer();
+        const wet = ctx.createGain();
+        wet.gain.value = 0.55;
+        reverb.connect(wet).connect(midiBus);
         const startAt = offline ? 0 : ctx.currentTime + 0.06;
-        const runTracks = tracks.map(t => ({ ...channel(t, midiBus), i: firstIndex(t.notes, offset) }));
+        const runTracks = tracks.map(t => ({ ...channel(t, midiBus, reverb), i: firstIndex(t.notes, offset) }));
         run = {
             bus, comp, midiBus, origBus, clickBus: bus, startAt, offset, segments: [{ startAt, offset }], tracks: runTracks,
             originals: originals.map(o => ({ ...o })), origins: [], duration, loop, metronome, beat: firstBeatIndex(metronome, offset), timer: 0
@@ -426,7 +649,7 @@ export function createPreview({ onEnded, context = null } = {}) {
     }
 
     /** Bir izin ses kanalı: ses düzeyi, (otomatik tınıda) süzgeç, enstrüman ya da davul kiti. */
-    function channel(t, destination) {
+    function channel(t, destination, reverb = null) {
         const gain = ctx.createGain();
         const volume = t.volume ?? 1;
         gain.gain.value = t.enabled === false ? 0 : volume;
@@ -442,7 +665,14 @@ export function createPreview({ onEnded, context = null } = {}) {
         }
         gain.connect(destination);
         const drum = Boolean(t.drum) || t.instrument === "drums";
-        return { key: t.key, enabled: t.enabled !== false, volume, notes: t.notes, gain, input, inst, drum, kit: DRUM_KITS[t.instrument] || DRUM_KITS.standard };
+        const kit = DRUM_KITS[t.instrument] || DRUM_KITS.standard;
+        const send = drum ? kit.reverb ?? 0.08 : inst ? inst.reverb ?? 0.15 : 0.05;
+        if (reverb && send > 0) {
+            const s = ctx.createGain();
+            s.gain.value = send;
+            gain.connect(s).connect(reverb);
+        }
+        return { key: t.key, enabled: t.enabled !== false, volume, notes: t.notes, gain, input, inst, drum, kit };
     }
 
     /** Tek bir notayı hemen çalar (klavyeye ya da notaya tıklayınca). */

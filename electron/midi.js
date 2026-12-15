@@ -16,8 +16,17 @@ const SOURCE_KEYS = ["mix", "vocals", "drums", "bass", "other", "accompaniment",
 const PROGRAMS = { vocals: 53, bass: 33 };
 // Önizlemede seçilen enstrüman → General MIDI programı (dışa aktarmada).
 // Davul kitleri: GS kit program numaraları (davul kanalında program değişikliği kiti seçer).
-const DRUM_KIT_PROGRAMS = { standard: 0, rock: 16, electronic: 24, analog: 25, jazz: 32 };
-const INSTRUMENT_PROGRAMS = { piano: 0, epiano: 4, organ: 16, guitar: 25, bass: 33, strings: 48, flute: 73, lead: 80, bell: 14 };
+const DRUM_KIT_PROGRAMS = { standard: 0, rock: 16, electronic: 24, analog: 25, jazz: 32, trap: 25, house: 24, lofi: 8, brush: 40 };
+// src/js/midiPreview.js INSTRUMENTS[k].gm ile aynı tutulur.
+const INSTRUMENT_PROGRAMS = {
+    piano: 0, brightpiano: 1, epiano: 4, fmpiano: 5, clav: 7, harpsichord: 6, organ: 16, rockorgan: 18, churchorgan: 19, accordion: 21,
+    bell: 14, celesta: 8, musicbox: 10, vibes: 11, marimba: 12, kalimba: 108, steeldrum: 114,
+    guitar: 25, nylon: 24, electric: 27, muted: 28, overdrive: 29, distortion: 30, harp: 46, banjo: 105,
+    strings: 48, pizzicato: 45, violin: 40, cello: 42, choir: 52, brass: 61, trumpet: 56, trombone: 57, horn: 60, synthbrass: 62,
+    sax: 65, flute: 73, clarinet: 71, oboe: 68, panflute: 75, lead: 80, sawlead: 81, pluck: 84, supersaw: 81, chiplead: 80,
+    pad: 89, airpad: 91, sweeppad: 95, bass: 33, pickbass: 34, slapbass: 36, upright: 32, fretless: 35, synthbass: 38, subbass: 39,
+    sitar: 104, baglama: 106, kanun: 107, oud: 24, ney: 77
+};
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const MAX_IMPORT_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı var
 const MONO_KEYS =new Set(["vocals", "bass"]);
