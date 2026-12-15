@@ -1,6 +1,6 @@
 {
   "name": "relody-studio",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "description": "Relody Studio: cihaz üstünde stem ayırma ve sesten MIDI'ye dönüştürme",
   "main": "electron/main.js",
   "private": true,
