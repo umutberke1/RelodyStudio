@@ -25,7 +25,12 @@ const INSTRUMENT_PROGRAMS = {
     strings: 48, pizzicato: 45, violin: 40, cello: 42, choir: 52, brass: 61, trumpet: 56, trombone: 57, horn: 60, synthbrass: 62,
     sax: 65, flute: 73, clarinet: 71, oboe: 68, panflute: 75, lead: 80, sawlead: 81, pluck: 84, supersaw: 81, chiplead: 80,
     pad: 89, airpad: 91, sweeppad: 95, bass: 33, pickbass: 34, slapbass: 36, upright: 32, fretless: 35, synthbass: 38, subbass: 39,
-    sitar: 104, baglama: 106, kanun: 107, oud: 24, ney: 77
+    sitar: 104, baglama: 106, kanun: 107, oud: 24, ney: 77,
+    honkytonk: 3, bandoneon: 23, xylophone: 13, glockenspiel: 9, tubularbell: 14, jazzguitar: 26, ukulele: 24, mandolin: 25, viola: 41,
+    contrabass: 43, tremolo: 44, synthstrings: 50, slowstrings: 49, synthvoice: 54, tuba: 58, mutedtrumpet: 59, brassstab: 61, tenorsax: 66,
+    barisax: 67, bassoon: 70, englishhorn: 69, piccolo: 72, recorder: 74, whistle: 78, ocarina: 79, harmonica: 22, calliope: 82, fifthslead: 86,
+    acidlead: 87, voicelead: 85, softlead: 80, newagepad: 88, polysynthpad: 90, bowedpad: 92, halopad: 94, crystalpad: 98, atmosphere: 99,
+    acidbass: 38, reesebass: 39, wobblebass: 39, santur: 15, kemence: 110, zurna: 111, cumbus: 105, tulum: 109, shamisen: 106, koto: 107, duduk: 68
 };
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const MAX_IMPORT_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı var

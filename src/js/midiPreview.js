@@ -95,6 +95,61 @@ export const INSTRUMENTS = {
     oud: { family: "world", gm: 24, center: 58, level: 0.24, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.35 }], attack: 0.002, sustain: 0, tau: 0.6, release: 0.12, cutoff: 1400, fenv: 1.8, fenvT: 0.1, noise: pluck(0.15, 1800, 0.01), reverb: 0.3 },
     ney: { family: "world", gm: 77, sus: true, level: 0.28, layers: [{ type: "sine", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.25 }, { type: "sine", m: 2, g: 0.06 }], attack: 0.12, sustain: 0.95, tau: 0.2, release: 0.2, vibrato: 5, noise: breath(0.3, 2500), reverb: 0.45 }
 };
+// Ek enstrümanlar: var olan bir tınının üstüne ince ayarla türetilir (gm: dışa aktarmada General MIDI programı).
+const from = (base, over) => ({ ...INSTRUMENTS[base], ...over });
+const sine = (m, g, extra = {}) => ({ type: "sine", m, g, ...extra });
+const tri = (m, g, extra = {}) => ({ type: "triangle", m, g, ...extra });
+const saw = (m, g, extra = {}) => ({ type: "sawtooth", m, g, ...extra });
+Object.assign(INSTRUMENTS, {
+    honkytonk: from("piano", { gm: 3, layers: [tri(1, 1), tri(1, 0.8, { cents: 16 }), sine(2, 0.3)], cutoff: 5000 }),
+    bandoneon: from("accordion", { gm: 23, cutoff: 2400, attack: 0.05 }),
+    xylophone: from("marimba", { gm: 13, center: 72, tau: 0.2, layers: [sine(1, 1), sine(3, 0.5, { d: 0.02 }), sine(6, 0.2, { d: 0.01 })] }),
+    glockenspiel: from("bell", { gm: 9, center: 79, tau: 0.5, layers: [sine(1, 1), sine(4, 0.3, { d: 0.3 }), sine(7.1, 0.12, { d: 0.1 })] }),
+    tubularbell: from("bell", { gm: 14, center: 66, shift: 0, tau: 2.2, release: 0.6, layers: [sine(1, 1), sine(2.76, 0.4, { d: 0.8 }), sine(5.4, 0.2, { d: 0.4 }), sine(8.9, 0.1, { d: 0.2 })] }),
+    jazzguitar: from("electric", { gm: 26, layers: [tri(1, 1), saw(1, 0.25)], cutoff: 1100, sustain: 0.1, fenv: 1.3 }),
+    ukulele: from("nylon", { gm: 24, center: 66, tau: 0.4, cutoff: 3200 }),
+    mandolin: from("banjo", { gm: 25, center: 67, tau: 0.35, cutoff: 3000 }),
+    viola: from("violin", { gm: 41, cutoff: 2800, center: 58 }),
+    contrabass: from("cello", { gm: 43, center: 40, shift: -24, cutoff: 900 }),
+    tremolo: from("strings", { gm: 44, trem: { rate: 9, depth: 0.4 } }),
+    synthstrings: from("strings", { gm: 50, layers: [saw(1, 1, { cents: -12, pan: -0.5 }), saw(1, 1, { cents: 12, pan: 0.5 }), { type: "square", m: 0.5, g: 0.3 }], cutoff: 3200 }),
+    slowstrings: from("strings", { gm: 49, attack: 0.5, release: 0.9 }),
+    synthvoice: from("choir", { gm: 54, layers: [sine(1, 1), tri(2, 0.2), sine(3, 0.1)], vibrato: 5.5 }),
+    tuba: from("trombone", { gm: 58, center: 40, shift: -24, cutoff: 700 }),
+    mutedtrumpet: from("trumpet", { gm: 59, cutoff: 1300, q: 4 }),
+    brassstab: from("brass", { gm: 61, attack: 0.015, sustain: 0.2, tau: 0.12 }),
+    tenorsax: from("sax", { gm: 66, cutoff: 1500 }),
+    barisax: from("sax", { gm: 67, cutoff: 1100, shift: -12 }),
+    bassoon: from("oboe", { gm: 70, cutoff: 900, shift: -12 }),
+    englishhorn: from("oboe", { gm: 69, cutoff: 1800 }),
+    piccolo: from("flute", { gm: 72, shift: 12, layers: [sine(1, 1), sine(2, 0.2)] }),
+    recorder: from("flute", { gm: 74, vibrato: 0, noise: breath(0.06, 5000), layers: [sine(1, 1), sine(3, 0.08)] }),
+    whistle: from("flute", { gm: 78, shift: 12, vibrato: 6, noise: breath(0.04, 6000), layers: [sine(1, 1)] }),
+    ocarina: from("flute", { gm: 79, noise: breath(0.05, 3000), layers: [sine(1, 1), tri(1, 0.1)] }),
+    harmonica: from("accordion", { family: "winds", gm: 22, cutoff: 3000, attack: 0.03, sustain: 0.95 }),
+    calliope: from("lead", { gm: 82, layers: [sine(1, 1), tri(2, 0.3)], noise: breath(0.1, 5000), vibrato: 5 }),
+    fifthslead: from("sawlead", { gm: 86, layers: [saw(1, 1, { cents: -6, pan: -0.3 }), saw(1.4983, 0.8, { cents: 6, pan: 0.3 })] }),
+    acidlead: from("sawlead", { gm: 87, cutoff: 900, q: 8, fenv: 4, fenvT: 0.2, sustain: 0.6 }),
+    voicelead: from("lead", { gm: 85, layers: [sine(1, 1), tri(2, 0.25), sine(3, 0.1)], vibrato: 5.5, attack: 0.05 }),
+    softlead: from("lead", { gm: 80, layers: [tri(1, 1), sine(2, 0.3)], cutoff: 2500, attack: 0.03 }),
+    newagepad: from("airpad", { gm: 88 }),
+    polysynthpad: from("pad", { gm: 90, attack: 0.05, sustain: 0.9 }),
+    bowedpad: from("pad", { gm: 92, cutoff: 1800 }),
+    halopad: from("airpad", { gm: 94, trem: { rate: 0.4, depth: 0.15 } }),
+    crystalpad: from("airpad", { gm: 98, release: 1.5, layers: [sine(1, 1, { pan: -0.3 }), sine(4, 0.15, { pan: 0.3 }), sine(6.7, 0.06)] }),
+    atmosphere: from("pad", { gm: 99, cutoff: 1200, attack: 0.9 }),
+    acidbass: from("synthbass", { gm: 38, cutoff: 450, q: 10, fenv: 6, fenvT: 0.15 }),
+    reesebass: from("synthbass", { gm: 39, layers: [saw(1, 1, { cents: -14 }), saw(1, 1, { cents: 14 }), sine(0.5, 0.6)], cutoff: 700, q: 2 }),
+    wobblebass: from("subbass", { gm: 39, trem: { rate: 3.5, depth: 0.7 }, layers: [saw(1, 0.6), sine(1, 1)], cutoff: 800 }),
+    santur: from("kanun", { gm: 15, center: 68, tau: 0.7, layers: [tri(1, 1), sine(2, 0.3, { d: 0.2 })] }),
+    kemence: from("violin", { family: "world", gm: 110, cutoff: 3200, vibrato: 6 }),
+    zurna: from("oboe", { family: "world", gm: 111, cutoff: 3500, q: 4, layers: [saw(1, 1), { type: "square", m: 1, g: 0.6, cents: 15 }] }),
+    cumbus: from("banjo", { family: "world", gm: 105, cutoff: 3800 }),
+    tulum: from("accordion", { family: "world", gm: 109, cutoff: 2600, layers: [saw(1, 1, { cents: -5 }), saw(1, 1, { cents: 5 }), { type: "square", m: 0.5, g: 0.4 }] }),
+    shamisen: from("banjo", { family: "world", gm: 106, cutoff: 2200, tau: 0.25 }),
+    koto: from("kanun", { gm: 107, tau: 1, cutoff: 2800 }),
+    duduk: from("oboe", { family: "world", gm: 68, cutoff: 1300, attack: 0.08, vibrato: 5, layers: [saw(1, 1), sine(1, 0.5)] })
+});
 export const INSTRUMENT_KEYS = ["auto", ...Object.keys(INSTRUMENTS)];
 /** Enstrüman aileleri (menülerde bu sırayla gruplanır). */
 export const INSTRUMENT_FAMILIES = ["keys", "mallets", "guitar", "strings", "brass", "winds", "synth", "pad", "bass", "world"];

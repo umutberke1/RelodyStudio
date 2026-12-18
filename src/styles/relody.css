@@ -349,6 +349,8 @@ input[type="range"]::-webkit-slider-thumb { width: 14px; height: 14px; margin-to
 .gen-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3) var(--sp-4); }
 .gen-grid select { width: 100%; }
 .gen-expr { align-items: flex-start; }
+.gen-creativity { margin-top: var(--sp-3); }
+.gen-creativity input[type="range"] { width: 100%; }
 .gen-expr .field-hint { display: block; margin: 2px 0 0; }
 /* MIDI başlığı: düğmeler yazıyı kırmak yerine alt satıra geçer. */
 #midi-section:focus { outline: none; }   /* yalnızca boşluk tuşu panele ait olsun diye odaklanır */

@@ -127,7 +127,8 @@ const PART_STEM = { drums: "drums", bass: "bass", chords: "other", melody: "voca
 function colorStem(key) {
     const parts = currentProject()?.arrangement?.parts;
     const part = parts && Object.keys(parts).find(p => parts[p]?.track === key);
-    return PART_STEM[part] || key;
+    // Ek kanallar (p5…p20) rolünün rengini taşır.
+    return PART_STEM[parts?.[part]?.role || part] || key;
 }
 
 function trackColor(key) {
@@ -386,6 +387,9 @@ function openGenerate(project) {
     const key = Number.isInteger(saved.key) && saved.key >= 0 && saved.key < 12 ? saved.key : 0;
     const texture = saved.texture === "poly" ? "poly" : "mono";
     const expression = saved.expression === true;
+    const stereo = saved.stereo !== false;
+    const creativity = Number.isFinite(saved.creativity) ? Math.min(100, Math.max(0, saved.creativity)) : 60;
+    const creativityText = v => `%${v} · ${t(Number(v) < 35 ? "studio.creativity.safe" : Number(v) < 70 ? "studio.creativity.balanced" : "studio.creativity.bold")}`;
     let chart = Array.isArray(saved.chords) && saved.chords.length && saved.chords.every(x => typeof x === "string" && gen.parseBar(x)) ? saved.chords : null;
     const parts = PARTS.filter(p => (Array.isArray(saved.parts) ? saved.parts.includes(p) : true));
     const melodic = kind !== "chords";
@@ -456,6 +460,16 @@ function openGenerate(project) {
                 <input type="checkbox" name="expression"${expression ? " checked" : ""}>
                 <span>${escapeHtml(t("midi.gen.expr"))}<span class="field-hint" data-gen="expr-hint">${escapeHtml(exprHint(style, chosenInst))}</span></span>
             </label>
+            <label class="select-field gen-stereo">
+                <span class="field-label">${escapeHtml(t("studio.stereo"))}</span>
+                <select name="stereo">${["stereo", "mono"].map(k => `<option value="${k}"${(k === "stereo") === stereo ? " selected" : ""}>${escapeHtml(t(`studio.stereo.${k}`))}</option>`).join("")}</select>
+                <span class="field-hint">${escapeHtml(t("studio.stereoHint"))}</span>
+            </label>
+            <label class="select-field gen-creativity">
+                <span class="field-label">${escapeHtml(t("studio.creativity"))} <output data-gen="creativity-out">${creativityText(creativity)}</output></span>
+                <input type="range" name="creativity" min="0" max="100" step="5" value="${creativity}">
+                <span class="field-hint">${escapeHtml(t("midi.gen.creativityHint"))}</span>
+            </label>
             <div class="dialog-actions">
                 <button class="btn" value="cancel" formnovalidate>${escapeHtml(t("common.cancel"))}</button>
                 <button class="btn btn-primary" value="ok">${ICONS.midi}<span>${escapeHtml(t("midi.gen.ok"))}</span></button>
@@ -474,7 +488,10 @@ function openGenerate(project) {
     if (chart) chart = fitChart(chart);
     showChart();
     const home = () => { const [k, mode] = form.elements.key.value.split(":"); return { key: Number(k), mode }; };
-    const auto = () => gen.autoChart({ ...home(), style: form.elements.style.value, bars: barCount() });
+    const auto = () => gen.autoChart({ ...home(), style: form.elements.style.value, bars: barCount(), creativity: Number(form.elements.creativity.value) });
+    form.addEventListener("input", e => {
+        if (e.target.name === "creativity") form.querySelector('[data-gen="creativity-out"]').textContent = creativityText(e.target.value);
+    });
     form.querySelector('[data-gen="chart"]').addEventListener("click", () => {
         const { key, mode } = home(), tonic = gen.KEY_NAMES[key] + (mode === "minor" ? "m" : "");
         openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), key, mode, tonic, chart, auto, apply: next => { chart = next; showChart(); } });
@@ -509,7 +526,7 @@ function openGenerate(project) {
             kind, style: form.elements.style.value, instrument: form.elements.instrument.value,
             ...home(), bars: barCount(), parts: chosen, comp: form.elements.comp.value,
             texture: form.elements.texture.value === "poly" ? "poly" : "mono",
-            expression: form.elements.expression.checked,
+            expression: form.elements.expression.checked, creativity: Number(form.elements.creativity.value), stereo: form.elements.stereo.value === "stereo",
             chords: chart
         };
         localStorage.setItem("midi.gen", JSON.stringify(choice));

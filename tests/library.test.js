@@ -272,3 +272,28 @@ test("studio compositions live in their own folder, old ones are moved there", a
     await assert.rejects(fs.access(path.join(projects, "MIDI Studio")));
     await library.remove(made.id);
 });
+
+test("a composition opens one MIDI track per channel, up to 16, drums flagged by role", async () => {
+    const keys = ["p5", "melody", "p6", "drums", "p7"];
+    const parts = Object.fromEntries(keys.map(k => [k, { instrument: "piano", role: k === "p6" ? "drums" : "chords", name: `Kanal ${k}` }]));
+    const made = await library.createComposition({
+        name: "Kanal denemesi", arrangement: { parts, sections: [{ parts: { p5: true, p6: true } }] }, trackNames: { p5: "Pad", p6: "Perküsyon" }
+    });
+    const data = await library.readMidi(made.id);
+    assert.equal(data.tracks.length, 5);
+    assert.deepEqual(data.tracks.map(t => !!t.drum), [false, false, true, true, false]);   // melody (role=melody), p5…
+    assert.equal(data.tracks[0].name, "Pad");
+    const arr = (await library.get(made.id)).arrangement;
+    assert.deepEqual(Object.keys(arr.parts), keys);
+    assert.deepEqual(Object.keys(arr.sections[0].parts), keys);
+    assert.equal(arr.parts.p6.role, "drums");
+    assert.equal(arr.parts.melody.role, undefined);
+    assert.ok(arr.parts.p5.track && arr.parts.p6.track);
+    await library.remove(made.id);
+    // 16'dan fazla ek kanal kesilir
+    const many = await library.createComposition({
+        name: "Çok kanal", arrangement: { parts: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`p${i + 5}`, { role: "melody" }])), sections: [{}] }
+    });
+    assert.equal((await library.readMidi(many.id)).tracks.length, 16);
+    await library.remove(many.id);
+});

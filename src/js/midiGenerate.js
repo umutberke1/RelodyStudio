@@ -234,6 +234,138 @@ export const STYLES = {
         progressions: [[0, 3, 4, 0], [0, 5, 3, 4], [0, 1, 4, 0]],
         chords: "arp", step: 0.5, arp: [0, 2, 1, 2], melody: R.classical, cadence: C.classical,
         feel: { legato: 0.98, push: 0, human: 7, rest: 0.05, repeat: 0.05 }, vel: 76, range: [62, 84]
+    },
+    punk: {
+        family: "popRock", bpm: 172, mode: "major", kit: "rock", instruments: ["distortion", "overdrive", "electric", "rockorgan", "pickbass"], bassInst: "pickbass", bass: "eighths",
+        progressions: [[0, 3, 4, 4], [0, 4, 5, 3], [0, 5, 3, 4]],
+        chords: "strum", rhythm: CH.eighths, melody: R.rock, cadence: C.rock,
+        feel: { legato: 0.8, push: 0.1, human: 6, rest: 0.1, repeat: 0.35 }, vel: 106, range: [57, 76]
+    },
+    indie: {
+        family: "popRock", bpm: 118, mode: "major", instruments: ["electric", "guitar", "piano", "vibes", "bell", "bass"], bassInst: "pickbass", bass: "quarter",
+        progressions: [[0, 5, 3, 4], [0, 3, 5, 4], [3, 0, 4, 5], [0, 2, 3, 5]],
+        chords: "strum", rhythm: CH.pop, melody: R.pop.concat(R.rock.slice(1, 3)), cadence: C.pop,
+        feel: { legato: 0.9, push: 0.3, human: 11, rest: 0.2, repeat: 0.1 }, vel: 88, range: [58, 77]
+    },
+    folk: {
+        family: "popRock", bpm: 100, mode: "major", kit: "brush", drums: "country", instruments: ["nylon", "guitar", "banjo", "flute", "harp", "mandolin", "upright"], bassInst: "upright", bass: "rootfifth",
+        progressions: [[0, 3, 4, 0], [0, 4, 5, 3], [0, 0, 3, 4], [0, 5, 3, 4]],
+        chords: "arp", step: 0.5, arp: [0, 2, 1, 2], melody: R.pop, cadence: C.pop,
+        feel: { legato: 0.93, push: 0.2, human: 11, rest: 0.2, repeat: 0.1 }, vel: 80, range: [60, 79]
+    },
+    kpop: {
+        family: "popRock", bpm: 120, mode: "major", kit: "electronic", drums: "pop", instruments: ["lead", "piano", "pluck", "supersaw", "strings", "bell", "bass"], bassInst: "synthbass", bass: "syncopated",
+        progressions: [[0, 4, 5, 3], [5, 3, 0, 4], [3, 4, 2, 5], [0, 5, 3, 4]],
+        chords: "block", rhythm: CH.pop, melody: R.pop.concat(R.edm.slice(1, 3)), cadence: C.pop,
+        feel: { legato: 0.88, push: 0.4, human: 5, rest: 0.12, repeat: 0.2 }, vel: 96, range: [62, 81]
+    },
+    drill: {
+        family: "urban", bpm: 142, mode: "minor", kit: "trap", rolls: true, instruments: ["bell", "pluck", "strings", "piano", "choir", "subbass"], bassInst: "subbass", bass: "slide",
+        progressions: [[0, 5, 6, 4], [0, 3, 5, 6], [0, 6, 5, 0]],
+        chords: "block", rhythm: CH.whole, melody: R.trap, cadence: C.trap,
+        feel: { legato: 0.8, push: 0.3, human: 3, rest: 0.2, repeat: 0.3 }, vel: 94, range: [60, 77]
+    },
+    dancehall: {
+        family: "urban", bpm: 98, mode: "minor", kit: "house", drums: "reggaeton", instruments: ["pluck", "steeldrum", "lead", "piano", "brass", "subbass"], bassInst: "subbass", bass: "dembow",
+        progressions: [[0, 5, 2, 6], [0, 3, 6, 5], [0, 6, 0, 6]],
+        chords: "block", rhythm: CH.dembow, melody: R.reggae.concat(R.trap.slice(0, 2)), cadence: C.pop,
+        feel: { legato: 0.85, push: 0.35, human: 6, rest: 0.2, repeat: 0.25 }, vel: 94, range: [60, 79]
+    },
+    disco: {
+        family: "soul", bpm: 118, mode: "major", seventh: true, instruments: ["brass", "strings", "clav", "electric", "piano", "bass"], bassInst: "pickbass", bass: "octave",
+        progressions: [[1, 4, 0, 0], [0, 5, 1, 4], [5, 1, 4, 0], [3, 4, 0, 5]],
+        chords: "block", rhythm: CH.offbeat, melody: R.pop.concat(R.funk.slice(1, 3)), cadence: C.pop,
+        feel: { legato: 0.85, push: 0.4, human: 6, rest: 0.15, repeat: 0.2 }, vel: 98, range: [60, 79]
+    },
+    soul: {
+        family: "soul", bpm: 98, mode: "major", seventh: true, swing: 0.08, instruments: ["sax", "epiano", "rockorgan", "trumpet", "electric", "bass"], bassInst: "pickbass", bass: "syncopated",
+        progressions: [[0, 5, 3, 4], [0, 2, 3, 4], [1, 4, 0, 5], [0, 3, 1, 4]],
+        chords: "block", rhythm: CH.gospel, melody: R.pop.concat(R.blues.slice(1, 3)), cadence: C.pop,
+        feel: { legato: 0.92, push: 0.35, human: 12, rest: 0.2, repeat: 0.1, chromatic: 0.1 }, vel: 86, range: [58, 77]
+    },
+    neosoul: {
+        family: "soul", bpm: 86, mode: "major", seventh: true, swing: 0.1, kit: "lofi", drums: "lofi", instruments: ["epiano", "guitar", "vibes", "airpad", "sax", "fretless"], bassInst: "fretless", bass: "syncopated",
+        progressions: [[3, 2, 1, 0], [1, 4, 0, 5], [0, 5, 1, 4], [2, 5, 1, 4]],
+        chords: "block", rhythm: CH.charleston, melody: R.lofi, cadence: C.lofi,
+        feel: { legato: 0.95, push: 0.3, human: 14, rest: 0.2, repeat: 0.1, chromatic: 0.12 }, vel: 76, range: [60, 79]
+    },
+    trance: {
+        family: "electronic", bpm: 138, mode: "minor", kit: "house", instruments: ["supersaw", "pluck", "airpad", "lead", "strings", "bass"], bassInst: "synthbass", bass: "offbeat",
+        progressions: [[0, 5, 2, 6], [0, 6, 5, 6], [5, 6, 0, 0], [0, 3, 5, 6]],
+        chords: "arp", step: 0.25, arp: [0, 1, 2, 1], melody: R.edm.concat(R.ambient.slice(0, 2)), cadence: C.edm,
+        feel: { legato: 0.85, push: 0.3, human: 2, rest: 0.1, repeat: 0.25 }, vel: 100, range: [62, 83]
+    },
+    dubstep: {
+        family: "electronic", bpm: 140, mode: "minor", kit: "electronic", instruments: ["sawlead", "lead", "sweeppad", "pluck", "synthbrass", "wobblebass"], bassInst: "wobblebass", bass: "half",
+        progressions: [[0, 5, 3, 6], [0, 0, 5, 6], [0, 3, 0, 6]],
+        chords: "block", rhythm: CH.whole, melody: R.trap.slice(0, 2).concat(R.edm.slice(0, 1)), cadence: C.trap,
+        feel: { legato: 0.85, push: 0.25, human: 2, rest: 0.2, repeat: 0.35 }, vel: 102, range: [58, 77]
+    },
+    chillout: {
+        family: "electronic", bpm: 100, mode: "major", seventh: true, soft: true, kit: "lofi", drums: "lofi", instruments: ["flute", "epiano", "guitar", "vibes", "airpad", "bell", "fretless"], bassInst: "fretless", bass: "half",
+        progressions: [[0, 3, 0, 3], [3, 0, 4, 5], [0, 5, 3, 4], [1, 4, 0, 5]],
+        chords: "arp", step: 0.5, arp: [0, 1, 2, 1], melody: R.ambient.concat(R.lofi.slice(0, 2)), cadence: C.lofi,
+        feel: { legato: 0.97, push: 0.15, human: 12, rest: 0.2, repeat: 0.05 }, vel: 66, range: [62, 83]
+    },
+    chiptune: {
+        family: "electronic", bpm: 140, mode: "major", kit: "electronic", drums: "synthwave", instruments: ["chiplead", "chiplead", "pluck", "lead", "bell", "synthbass"], bassInst: "synthbass", bass: "eighths",
+        progressions: [[0, 4, 5, 3], [0, 5, 3, 4], [0, 3, 4, 4], [5, 3, 0, 4]],
+        chords: "arp", step: 0.25, arp: [0, 1, 2, 1], melody: R.edm.concat(R.pop.slice(1, 3)), cadence: C.edm,
+        feel: { legato: 0.75, push: 0.3, human: 0, rest: 0.1, repeat: 0.3 }, vel: 96, range: [64, 84]
+    },
+    amapiano: {
+        family: "world", bpm: 112, mode: "minor", seventh: true, kit: "house", instruments: ["piano", "pluck", "flute", "airpad", "kalimba", "subbass"], bassInst: "subbass", bass: "syncopated",
+        progressions: [[0, 3, 5, 6], [1, 4, 0, 5], [0, 5, 3, 4]],
+        chords: "block", rhythm: CH.afro, melody: R.afro, cadence: C.pop,
+        feel: { legato: 0.85, push: 0.4, human: 8, rest: 0.25, repeat: 0.2 }, vel: 88, range: [60, 79]
+    },
+    cumbia: {
+        family: "world", bpm: 92, mode: "minor", kit: "standard", instruments: ["accordion", "trumpet", "piano", "flute", "guitar", "bass"], bassInst: "bass", bass: "tumbao",
+        progressions: [[0, 3, 4, 0], [0, 6, 5, 4], [0, 3, 0, 4]],
+        chords: "block", rhythm: CH.montuno, melody: R.latin, cadence: C.pop,
+        feel: { legato: 0.82, push: 0.3, human: 8, rest: 0.2, repeat: 0.2 }, vel: 90, range: [60, 79]
+    },
+    bachata: {
+        family: "world", bpm: 130, mode: "major", seventh: true, kit: "standard", instruments: ["electric", "nylon", "piano", "guitar", "brass", "bass"], bassInst: "bass", bass: "syncopated",
+        progressions: [[0, 5, 3, 4], [0, 3, 4, 0], [5, 3, 0, 4]],
+        chords: "arp", step: 0.5, arp: [0, 2, 1, 2], melody: R.latin.concat(R.pop.slice(0, 2)), cadence: C.pop,
+        feel: { legato: 0.9, push: 0.3, human: 10, rest: 0.15, repeat: 0.15 }, vel: 84, range: [62, 81]
+    },
+    flamenco: {
+        family: "world", bpm: 110, mode: "phrygian", kit: "standard", instruments: ["nylon", "nylon", "violin", "oud", "upright"], bassInst: "upright", bass: "syncopated",
+        progressions: [[0, 1, 0, 1], [0, 6, 5, 1], [0, 1, 6, 0]],
+        chords: "strum", rhythm: CH.eighths, melody: R.turkish, cadence: C.pop,
+        feel: { legato: 0.85, push: 0.35, human: 9, rest: 0.15, repeat: 0.2, chromatic: 0.1 }, vel: 94, range: [60, 79]
+    },
+    arabesque: {
+        family: "world", bpm: 96, mode: "hicaz", kit: "standard", instruments: ["oud", "kanun", "violin", "ney", "strings", "bass"], bassInst: "bass", bass: "half",
+        progressions: [[0, 1, 0, 0], [0, 6, 1, 0], [0, 3, 1, 0]],
+        chords: "block", rhythm: [[0, 1.5], [1.5, 1], [2.5, 1.5]], melody: R.turkish, cadence: C.pop,
+        feel: { legato: 0.9, push: 0.2, human: 10, rest: 0.15, repeat: 0.15, chromatic: 0.1 }, vel: 90, range: [60, 79]
+    },
+    celtic: {
+        family: "world", bpm: 120, mode: "dorian", kit: "brush", drums: "country", instruments: ["flute", "harp", "violin", "nylon", "mandolin", "upright"], bassInst: "upright", bass: "rootfifth",
+        progressions: [[0, 6, 0, 6], [0, 5, 6, 0], [0, 3, 6, 0]],
+        chords: "arp", step: 0.5, arp: [0, 1, 2, 1], melody: R.pop.concat(R.reggae.slice(0, 2)), cadence: C.pop,
+        feel: { legato: 0.9, push: 0.3, human: 9, rest: 0.15, repeat: 0.1 }, vel: 84, range: [64, 83]
+    },
+    bollywood: {
+        family: "world", bpm: 100, mode: "harmonic", kit: "standard", instruments: ["violin", "strings", "sitar", "flute", "accordion", "bass"], bassInst: "bass", bass: "half",
+        progressions: [[0, 5, 3, 0], [0, 3, 4, 0], [0, 1, 0, 0]],
+        chords: "block", rhythm: CH.pop, melody: R.turkish.concat(R.pop.slice(0, 2)), cadence: C.pop,
+        feel: { legato: 0.92, push: 0.25, human: 10, rest: 0.15, repeat: 0.1, chromatic: 0.1 }, vel: 88, range: [60, 81]
+    },
+    baroque: {
+        family: "orchestral", bpm: 100, mode: "major", soft: true, drums: "classical", instruments: ["harpsichord", "harpsichord", "violin", "flute", "oboe", "cello"], bassInst: "cello",
+        progressions: [[0, 3, 4, 0], [0, 5, 3, 4], [0, 1, 4, 0], [0, 3, 1, 4]],
+        chords: "arp", step: 0.25, arp: [0, 2, 1, 2], melody: R.classical, cadence: C.classical,
+        feel: { legato: 0.9, push: 0, human: 5, rest: 0.05, repeat: 0.05 }, vel: 76, range: [62, 84]
+    },
+    epic: {
+        family: "orchestral", bpm: 120, mode: "minor", kit: "rock", drums: "cinematic", instruments: ["strings", "strings", "horn", "choir", "brass", "piano", "cello"], bassInst: "cello", bass: "eighths",
+        progressions: [[0, 5, 2, 6], [0, 6, 5, 6], [0, 3, 5, 4], [5, 6, 0, 0]],
+        chords: "block", rhythm: CH.whole, melody: R.cinematic.concat(R.rock.slice(0, 2)), cadence: C.rock,
+        feel: { legato: 0.98, push: 0.1, human: 6, rest: 0.1, repeat: 0.1 }, vel: 98, range: [58, 79]
     }
 };
 export const STYLE_KEYS = Object.keys(STYLES);
@@ -252,6 +384,12 @@ export function rng(seed) {
 }
 const pick = (rand, list) => list[Math.floor(rand() * list.length)];
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+/** Yaratıcılık 0–100 (yok ya da 50 = tarzın olağan hâli) → -1 (sade, tanıdık) … +1 (cesur, sürprizli). */
+export const creativeK = c => clamp((Number.isFinite(c) ? c : 50) / 50 - 1, -1, 1);
+/** Stereo yerleşim, davulda: GM perdesi → -1..1 (davulcunun karşısından bakış: hi-hat sağda, ride sağda, crash solda, tomlar soldan sağa). */
+const DRUM_PAN = { 42: 0.3, 44: 0.3, 46: 0.35, 51: 0.4, 59: 0.4, 53: 0.4, 49: -0.35, 57: 0.35, 52: -0.3, 55: -0.4, 41: -0.4, 43: -0.25, 45: -0.1, 47: 0.1, 48: 0.25, 50: 0.4, 37: -0.15, 39: 0.2, 54: 0.25, 56: -0.3, 70: 0.3 };
+/** Yaratıcılığın kendi rastgele akışı: ana akışın tükettiği sayılar kaymaz, 50'de sonuç eskisiyle aynı kalır. */
+const creativeRand = seed => rng(((Number.isFinite(seed) ? seed : Math.floor(Math.random() * 2 ** 31)) ^ 0x7f4a7c15) >>> 0);
 
 /** Dizi derecesindeki (0 tabanlı, oktavı aşabilir) notanın tonun köküne göre yarım ton farkı. */
 const degreeSemis = (scale, d) => scale[((d % 7) + 7) % 7] + 12 * Math.floor(d / 7);
@@ -319,9 +457,15 @@ const QUALITIES = {
     "": [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 7, 10], maj7: [0, 4, 7, 11], m7: [0, 3, 7, 10], 6: [0, 4, 7, 9], m6: [0, 3, 7, 9],
     9: [0, 4, 7, 10, 14], maj9: [0, 4, 7, 11, 14], m9: [0, 3, 7, 10, 14], add9: [0, 4, 7, 14], dim: [0, 3, 6], dim7: [0, 3, 6, 9],
     m7b5: [0, 3, 6, 10], aug: [0, 4, 8], sus2: [0, 2, 7], sus4: [0, 5, 7], "7sus4": [0, 5, 7, 10], 5: [0, 7],
-    mmaj7: [0, 3, 7, 11], 13: [0, 4, 7, 10, 14, 21], m11: [0, 3, 7, 10, 14, 17], "7b9": [0, 4, 7, 10, 13]
+    mmaj7: [0, 3, 7, 11], 13: [0, 4, 7, 10, 14, 21], m11: [0, 3, 7, 10, 14, 17], "7b9": [0, 4, 7, 10, 13],
+    // Daha zengin akorlar
+    69: [0, 4, 7, 9, 14], m69: [0, 3, 7, 9, 14], madd9: [0, 3, 7, 14], add11: [0, 4, 7, 17], maj13: [0, 4, 7, 11, 14, 21], m13: [0, 3, 7, 10, 14, 21],
+    "maj7#11": [0, 4, 7, 11, 18], maj7sus2: [0, 2, 7, 11], maj7sus4: [0, 5, 7, 11], mmaj9: [0, 3, 7, 11, 14],
+    11: [0, 4, 7, 10, 14, 17], "9sus4": [0, 5, 7, 10, 14], "13sus4": [0, 5, 7, 10, 14, 21],
+    "7#9": [0, 4, 7, 10, 15], "7b5": [0, 4, 6, 10], "7#5": [0, 4, 8, 10], "7#11": [0, 4, 7, 10, 18], "9#5": [0, 4, 8, 10, 14], "9b5": [0, 4, 6, 10, 14],
+    "maj7#5": [0, 4, 8, 11], "m7#5": [0, 3, 8, 10], m9b5: [0, 3, 6, 10, 14]
 };
-const ALIASES = { maj: "", M: "", min: "m", "-": "m", M7: "maj7", "Δ": "maj7", min7: "m7", "-7": "m7", "°": "dim", "°7": "dim7", "ø": "m7b5", "+": "aug", sus: "sus4", j: "maj7", j7: "maj7", h: "m7b5", o: "dim", o7: "dim7", mM7: "mmaj7" };
+const ALIASES = { maj: "", M: "", min: "m", "-": "m", M7: "maj7", "Δ": "maj7", min7: "m7", "-7": "m7", "°": "dim", "°7": "dim7", "ø": "m7b5", "+": "aug", sus: "sus4", j: "maj7", j7: "maj7", h: "m7b5", o: "dim", o7: "dim7", mM7: "mmaj7", "maj7(#11)": "maj7#11", "+7": "7#5", aug7: "7#5", "ø9": "m9b5", "m(add9)": "madd9", add2: "add9", "M9": "maj9", "M13": "maj13", "7+": "7#5", "9+": "9#5", "7alt": "7#9" };
 const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const notePc = text => mod12(NOTE_PC[text[0].toUpperCase()] + (text[1] === "#" ? 1 : text[1] === "b" ? -1 : 0));
 
@@ -334,7 +478,7 @@ export function parseChord(text) {
     return { root: notePc(m[1]), quality, bass: notePc(m[3] || m[1]) };
 }
 
-/** Tonun (key: 0-11) dizisindeki akorlar: derece başına üçlü, 7'li, 9'lu, sus2 ve sus4 ("Am", "Am7", "Am9"…); olmayan null. Üçlüsü tanınmayan derece atlanır. */
+/** Tonun (key: 0-11) dizisindeki akorlar: derece başına üçlü, 6'lı, 7'li, 9'lu, add9, zengin (11'li/13'lü), sus2 ve sus4 ("Am", "Am7", "Am9"…); olmayan null. Üçlüsü tanınmayan derece atlanır. */
 export function diatonicChords(key, mode) {
     const s = scaleOf(mode), shape = (d, n) => Array.from({ length: n }, (_, i) => mod12(s[(d + 2 * i) % 7] - s[d])).join();
     const qualityOf = (d, n) => Object.keys(QUALITIES).find(k => QUALITIES[k].length === n && QUALITIES[k].map(mod12).join() === shape(d, n));
@@ -347,6 +491,9 @@ export function diatonicChords(key, mode) {
             triad: root + q3,
             seventh: q7 === undefined ? null : root + q7,
             ninth: { maj7: "maj9", m7: "m9", 7: "9" }[q7] ? root + { maj7: "maj9", m7: "m9", 7: "9" }[q7] : null,
+            sixth: plain ? root + (q3 === "m" ? "m6" : "6") : null,
+            add9: plain ? root + (q3 === "m" ? "madd9" : "add9") : null,
+            rich: { maj7: "maj7#11", m7: "m11", 7: "13" }[q7] ? root + { maj7: "maj7#11", m7: "m11", 7: "13" }[q7] : null,
             sus2: plain ? root + "sus2" : null,
             sus4: plain ? root + "sus4" : null
         });
@@ -421,6 +568,13 @@ const COMMON = {
     major: [[0, 4, 5, 3], [0, 5, 3, 4], [5, 3, 0, 4], [0, 3, 4, 4], [0, 3, 5, 4], [3, 0, 4, 5], [0, 2, 3, 4], [0, 4, 3, 4], [3, 4, 0, 5], [0, 5, 1, 4], [0, 3, 1, 4], [5, 4, 3, 4], [0, 0, 3, 4], [1, 4, 0, 5]],
     minor: [[0, 5, 2, 6], [0, 3, 4, 0], [0, 6, 5, 6], [0, 5, 3, 4], [0, 3, 6, 2], [5, 6, 0, 0], [0, 6, 5, 4], [0, 2, 5, 6], [3, 4, 0, 0], [0, 4, 5, 3], [0, 0, 5, 6], [5, 3, 0, 6]]
 };
+/** Yüksek yaratıcılıkta havuza katılan, daha az duyulmuş (ama diziye uyan) yürüyüşler. */
+const BOLD = {
+    major: [[5, 2, 3, 4], [0, 2, 5, 3], [3, 0, 2, 4], [0, 4, 5, 2], [1, 3, 0, 5], [0, 2, 1, 4], [3, 5, 0, 4]],
+    minor: [[0, 6, 3, 2], [0, 2, 6, 5], [5, 2, 6, 0], [0, 3, 5, 6], [0, 6, 2, 4], [0, 5, 6, 3]]
+};
+/** Bir akorun yerine geçebilen komşu dereceler (ortak sesleri paylaşır: ör. I → vi ya da iii). */
+const SUBS = { 0: [5, 2], 1: [3, 5], 2: [5, 0], 3: [1, 5], 4: [2, 6], 5: [0, 3], 6: [4, 2] };
 /**
  * Armonik ritim (akorların ne sıklıkla değiştiği), bölüm türüne göre olasılıklar. normal: ölçüde bir akor,
  * slow: iki ölçüde bir, fast: ölçüde iki akor, split: cümle sonunda ölçüde iki akor (hareket katar).
@@ -431,7 +585,7 @@ const HARMONIC_RHYTHM = {
     intro: ["normal", "slow"], outro: ["normal", "slow"], break: ["slow", "normal"], interlude: ["slow", "normal"]
 };
 /** Batı tonal tarzlarında geçiş akorları, ödünç akorlar ve ortak yürüyüşler; diğerleri yalnız kendi yürüyüşlerini kullanır. */
-const STRICT = new Set(["jazz", "blues", "turkish", "bossa", "classical", "metal"]);
+const STRICT = new Set(["jazz", "blues", "turkish", "bossa", "classical", "metal", "baroque", "flamenco", "arabesque", "bollywood"]);
 
 /**
  * Tarza uygun akor şeması. Yürüyüş tarzın (ve ortak havuzun) yürüyüşlerinden seçilir; bölüm türü verilirse
@@ -439,9 +593,10 @@ const STRICT = new Set(["jazz", "blues", "turkish", "bossa", "classical", "metal
  * akorlar (IV → iv, bVII) şarkıyı bölüm bölüm farklılaştırır. Zenginlik (harmony) üçlü, yedili ya da dokuzlu
  * akor seçer. Dönüş: ölçü başına yazı.
  */
-export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto", section }) {
+export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto", section, creativity }) {
     const st = STYLES[style] || STYLES.pop;
     const rand = rng(Number.isFinite(seed) ? seed : Math.floor(Math.random() * 2 ** 31));
+    const cv = creativeK(creativity), crand = creativeRand(seed), odds = 1 + cv;   // odds: ara ve ödünç akor olasılığı çarpanı (0 … 2)
     const m = MODES[mode] ? mode : st.mode;
     const scale = scaleOf(m);
     const size = harmony === "triad" ? 3 : harmony === "seventh" ? 4 : harmony === "ninth" ? 5 : st.ninth ? 5 : st.seventh ? 4 : 3;
@@ -461,10 +616,10 @@ export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto", 
     const slash = (d, bassDeg) => `${name(d)}/${note(bassDeg)}`;
     // Dominant dönüşü yalnız batı tonal dizilerinde (hicaz ve frigyende yabancı duyulur).
     const turnaround = ["major", "minor", "harmonic", "dorian"].includes(m) && !st.power ? KEY_NAMES[mod12(key + 7)] + "7" : null;
-    const pool = tonal ? [...st.progressions, ...COMMON[isMinorMode(m) ? "minor" : "major"]] : st.progressions;
+    const pool = tonal ? [...st.progressions, ...COMMON[isMinorMode(m) ? "minor" : "major"], ...(cv > 0.3 ? BOLD[isMinorMode(m) ? "minor" : "major"] : [])] : st.progressions;
     const pickProg = () => {
         // Çoğunlukla tarzın kendi yürüyüşü; ara sıra ortak havuzdan (şarkılar birbirine benzemesin).
-        let p = rand() < 0.6 ? pick(rand, st.progressions) : pick(rand, pool);
+        let p = rand() < 0.6 - 0.35 * cv ? pick(rand, st.progressions) : pick(rand, pool);
         // Köprü tonikten açılmasın: yürüyüşü tonik olmayan ilk akordan başlat.
         if (section === "bridge" && p[0] === 0) { const k = p.findIndex(d => d !== 0); if (k > 0) p = [...p.slice(k), ...p.slice(0, k)]; }
         return p;
@@ -485,22 +640,26 @@ export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto", 
         else plan.push([nextDeg()]);
     }
     if (bars >= 4 && bars % 4 === 0) plan[bars - 1] = [0];   // son ölçü tonikte: "kapandı" hissi
-    const borrow = tonal && !isMinorMode(m) && ["pop", "ballad", "rock", "gospel", "country", "rnb"].includes(style);
+    // Yaratıcı: bazı ölçüler komşu akorla değişir (ilk ve son ölçü yerinde kalır).
+    if (cv > 0) for (let i = 1; i < bars - 1; i++) if (plan[i].length === 1 && crand() < 0.3 * cv) plan[i] = [pick(crand, SUBS[plan[i][0]] || [plan[i][0]])];
+    const borrow = tonal && !isMinorMode(m) && (["pop", "ballad", "rock", "gospel", "country", "rnb"].includes(style) || cv > 0.4);
     return plan.map((degs, i) => {
         const last = i === bars - 1;
         const next = plan[i + 1]?.[0];
         if (degs.length === 2) return degs[0] === degs[1] ? name(degs[0]) : `${name(degs[0])} ${name(degs[1])}`;
         const d = degs[0], text = name(d);
-        if (tonal && !last && next !== undefined && next !== d && rand() < 0.35) {
+        if (tonal && !last && next !== undefined && next !== d && rand() < 0.35 * odds) {
             const step = ((next - d) % 7 + 7) % 7;
             // Bas basamak basamak yürüsün: C – C/E – F (dördüncü yukarı), C – G/B – Am (üçlü aşağı).
             if (step === 3) return `${text} ${slash(d, d + 2)}`;
             if (step === 5) return `${text} ${slash(d + 4, d + 6)}`;
         }
         // Ödünç akorlar: IV'ten toniğe dönerken minör iv, ya da V yerine bVII (rock, pop).
-        if (borrow && !last && d === 3 && next === 0 && rand() < 0.3) return `${text} ${note(3)}m`;
-        if (borrow && !last && d === 4 && rand() < 0.15) return `${KEY_NAMES[mod12(key + 10)]}`;
-        return turnaround && i % 4 === 3 && !last && d !== 4 && rand() < 0.3 ? `${text} ${turnaround}` : text;
+        if (borrow && !last && d === 3 && next === 0 && rand() < 0.3 * odds) return `${text} ${note(3)}m`;
+        if (borrow && !last && d === 4 && rand() < 0.15 * odds) return `${KEY_NAMES[mod12(key + 10)]}`;
+        // Yaratıcı: sıradaki akorun dominantı araya girer (ikincil dominant: Dm – E7 – Am gibi).
+        if (tonal && cv > 0.25 && !last && next !== undefined && next !== d && next !== 0 && crand() < 0.35 * cv) return `${text} ${KEY_NAMES[mod12(key + degreeSemis(scale, next) + 7)]}7`;
+        return turnaround && i % 4 === 3 && !last && d !== 4 && rand() < 0.3 * odds ? `${text} ${turnaround}` : text;
     });
 }
 
@@ -573,7 +732,19 @@ const DRUMS = {
     turkish: [[36, [0, 1.5, 2], 100], [39, [1, 3], 92], [64, [0, 1.5, 2], 82], [63, [1, 2.5, 3, 3.5], 74], [62, [0.75, 3.25], 60], [54, EIGHTHS, 44]],
     cinematic: [[36, [0, 2.5], 104], [41, [0, 1.5, 2, 3], 86], [43, [0.75, 2.75], 72], [38, [3], 88]],
     classical: [[36, [0], 60], [51, [0, 2], 45]],
-    ambient: [[36, [0], 55], [51, [0, 1, 2, 3], 42]]
+    ambient: [[36, [0], 55], [51, [0, 1, 2, 3], 42]],
+    punk: [[36, [0, 1.5, 2, 3.5], 110], [38, [1, 3], 114], [42, EIGHTHS, 92]],
+    disco: [[36, [0, 1, 2, 3], 108], [38, [1, 3], 98], [46, OFFBEATS, 84], [42, [0, 1, 2, 3], 50]],
+    soul: [[36, [0, 1.5, 2.5], 96], [38, [1, 3], 98], [42, EIGHTHS, 58], [44, [3.5], 40]],
+    trance: [[36, [0, 1, 2, 3], 116], [39, [1, 3], 92], [46, OFFBEATS, 82], [42, SIXTEENTHS, 40]],
+    dubstep: [[36, [0, 1.75], 112], [38, [2], 116], [42, EIGHTHS, 60]],
+    drill: [[36, [0, 2.25, 3.5], 108], [39, [1.5], 104], [42, SIXTEENTHS, 58]],
+    amapiano: [[36, [0, 1, 2, 3], 106], [39, [1, 3], 90], [42, SIXTEENTHS.filter((_, i) => i % 2), 54], [70, [0.5, 1.75, 2.5, 3.75], 60]],
+    cumbia: [[36, [0, 2], 98], [38, [1.5, 3.5], 86], [70, EIGHTHS, 60], [64, [0.5, 2.5], 70]],
+    bachata: [[36, [0, 2], 80], [64, [1, 3], 84], [63, OFFBEATS, 70], [42, EIGHTHS, 50]],
+    flamenco: [[36, [0, 2], 82], [39, [1, 2.5, 3], 92], [54, EIGHTHS, 52]],
+    arabesque: [[36, [0, 2], 102], [64, [1, 1.5, 3], 88], [54, EIGHTHS, 46]],
+    bollywood: [[36, [0, 2], 96], [38, [1, 3], 84], [64, OFFBEATS, 70], [54, EIGHTHS, 48]]
 };
 
 /** Seçilebilir davul kalıpları (tarzın kendi kalıbı yerine). */
@@ -629,6 +800,8 @@ export const PATTERN_KEYS = { drums: DRUM_PATTERN_KEYS, bass: BASS_PATTERN_KEYS,
 export function generate(opts) {
     const style = STYLES[opts.style] || STYLES.pop;
     const rand = rng(Number.isFinite(opts.seed) ? opts.seed : Math.floor(Math.random() * 2 ** 31));
+    const cv = creativeK(opts.creativity), crand = creativeRand(opts.seed);
+    const stereo = opts.stereo === true;   // stereo: notalara pan yerleşimi; mono: her şey ortada
     const bars = clamp(Math.round(opts.bars) || DEFAULT_BARS, 1, 64);
     const beat = 60 / clamp(opts.bpm || 120, 40, 240);
     const start = Math.max(0, opts.start || 0);
@@ -693,7 +866,10 @@ export function generate(opts) {
         // Bitiş de swing'li ızgaraya göre (uzun-kısa), %95'te: art arda gelen notalar üst üste binmesin.
         const s0 = time(b0), s = lag ? +(s0 + rand() * lag).toFixed(4) : s0;
         const e = +(s0 + (start + swing(b0 + len) * beat - s0) * 0.95).toFixed(4);
-        if (p >= 0 && p <= 127 && e > s) out.push([p, s, e, v]);
+        if (!(p >= 0 && p <= 127 && e > s)) return;
+        // Stereo: davul parçaya göre yerleşir, akor sesleri perdeyle (alçak solda, tiz sağda; arpej sağa sola gezer), bas ortada kalır.
+        const pan = !stereo || bass ? 0 : opts.kind === "drums" ? DRUM_PAN[p] || 0 : Math.round(clamp((p - 58) / 20, -0.45, 0.45) * 20) / 20;
+        out.push(pan ? [p, s, e, v, { pan }] : [p, s, e, v]);
     };
 
     // Çalış biçimi parça başına bir kez seçilir (bölüm boyunca tutarlı): aynı akorlarda bile her seed başka bir çeşit verir.
@@ -717,6 +893,7 @@ export function generate(opts) {
         let how = pat?.chords ?? style.chords;
         const base = pat?.rhythm ?? style.rhythm ?? CH.half;
         let rhythm = pat ? base : varyRhythm(base);
+        if (!pat && cv > 0.2 && crand() < cv) rhythm = varyRhythm(rhythm, 1 + Math.floor(crand() * 3));   // yaratıcı: ikinci bir çeşitleme
         // Bölüm düzenlemesi (kalıp seçilmediyse): kıta seyrek, köprü uzun ya da arpejli, hazırlık sekizliklerle iter.
         let rhythmB = rhythm, push8 = false;
         if (!pat && section && how !== "arp") {
@@ -815,7 +992,7 @@ export function generate(opts) {
     /** Tarzın (ya da seçilen) kalıbı; 8 ölçüde bir ve sonda geçiş, yeni bölümün başında zil. */
     function drumPart() {
         const soft = Boolean(style.soft) && !pattern;
-        const base = DRUM_PATTERNS[pattern] || DRUMS[opts.style] || DRUMS.pop;
+        const base = DRUM_PATTERNS[pattern] || DRUMS[style.drums] || DRUMS[opts.style] || DRUMS.pop;
         // Yoğunluk + enerji: sakin bölümde hi-hat seyrekleşir, güçlü bölümde sıklaşır.
         const busy = clamp(density + energy - 2, 1, 3);
         let pattern1 = varyDrums(base, soft, busy);
@@ -904,8 +1081,8 @@ export function generate(opts) {
             if (hat) hat[1] = hat[1].filter(b => Number.isInteger(b));
             return p;
         }
-        if (kick && kick[1].length < 4 && r2 < 0.6) add(kick, pick(rand, [1.5, 2.75, 3.5, 0.75].filter(b => !kick[1].includes(b))));
-        if (snare && r3 < 0.5) p.push([snare[0], [pick(rand, [1.75, 2.75, 3.75])], Math.round(snare[2] * 0.45)]);   // hayalet vuruş
+        if (kick && kick[1].length < 4 && r2 < 0.6 + 0.25 * cv) add(kick, pick(rand, [1.5, 2.75, 3.5, 0.75].filter(b => !kick[1].includes(b))));
+        if (snare && r3 < 0.5 + 0.3 * cv) p.push([snare[0], [pick(rand, [1.75, 2.75, 3.75])], Math.round(snare[2] * 0.45)]);   // hayalet vuruş
         if (hat) {
             if ((r4 < 0.3 || busy === 3) && hat[1].length === 8) hat[1].push(...[0.25, 1.25, 2.25, 3.25, 0.75, 1.75, 2.75, 3.75].filter(() => busy === 3 || rand() < 0.6));
             else if (r4 < 0.6) { hat[1] = hat[1].filter(b => b !== 3.5); p.push([46, [3.5], hat[2] + 6]); }   // açık hi-hat
@@ -967,7 +1144,12 @@ export function generate(opts) {
      *   dinamik ve küçük zamanlama sapmaları.
      */
     function melodyPart() {
-        const feel = { ...feel0, rest: (feel0.rest || 0) * (density === 1 ? 2 : density === 3 ? 0.4 : 1) };
+        // Yaratıcılık: yüksekte daha çok senkop, nefes, kromatik geçiş ve az nota tekrarı; düşükte sade ve tanıdık.
+        const feel = {
+            ...feel0, rest: (feel0.rest || 0) * (density === 1 ? 2 : density === 3 ? 0.4 : 1) * (1 + 0.5 * Math.max(0, cv)),
+            push: Math.min(0.8, (feel0.push || 0) * (1 + 0.8 * cv) + Math.max(0, cv) * 0.1), repeat: (feel0.repeat || 0) * (1 - 0.7 * cv),
+            ...(cv > 0.3 ? { chromatic: Math.max(feel0.chromatic || 0, (cv - 0.3) * 0.2) } : {})
+        };
         // Yoğunluk: seyrekte az notalı, yoğunda çok notalı motif ritimleri seçilir.
         const byCount = [...style.melody].sort((a, b) => a.length - b.length);
         const half = Math.ceil(byCount.length / 2);
@@ -1013,12 +1195,12 @@ export function generate(opts) {
             for (let i = 1; i < rhythm.length; i++) {
                 const t = i / Math.max(1, rhythm.length - 1);
                 let dir = shape === "rise" ? (t < 0.8 ? 1 : -1) : shape === "fall" ? (t < 0.25 ? 1 : -1) : t < 0.55 ? 1 : -1;
-                if (rand() < 0.22) dir = -dir;                 // komşu nota / küçük kıvrım
+                if (rand() < 0.22 + 0.15 * cv) dir = -dir;                 // komşu nota / küçük kıvrım
                 let size;
                 if (lastLeap) { size = 1; dir = -Math.sign(lastLeap); lastLeap = 0; }   // sıçramadan sonra geri adım
                 else {
                     const r = rand();
-                    size = r < (feel.repeat || 0) ? 0 : r < 0.62 ? 1 : r < 0.84 ? 2 : r < 0.95 ? 3 : 4;
+                    size = r < (feel.repeat || 0) ? 0 : r < 0.62 - 0.2 * cv ? 1 : r < 0.84 - 0.12 * cv ? 2 : r < 0.95 - 0.05 * cv ? 3 : 4;
                     if (i === rhythm.length - 1) size = Math.min(size, 2);   // motif sıçramayla bitmesin (geri dönüşü olmaz)
                     if (size >= 3) lastLeap = dir * size;
                 }
@@ -1142,7 +1324,7 @@ export function generate(opts) {
             };
             const order = Object.keys(ops).sort(() => rand() - 0.5);
             let done = 0;
-            const want = rand() < 0.45 ? 2 : 1;
+            const want = rand() < 0.45 + 0.3 * cv ? 2 : 1;
             for (const k of order) if (done < want && ops[k]()) done++;
             return { rhythm, offs };
         };
@@ -1171,7 +1353,8 @@ export function generate(opts) {
             if (role === "A2") return vary(A, false);   // yükselen tekrar: ezgi aynı, ritim biraz farklı
             const base = role === "B" ? B : D;
             if (phrase === 0 || (role === "D" && phrase === 1)) return base;
-            if (phrase % 2) return vary(base);
+            // Yaratıcı: çeşitleme yerine yepyeni bir motif gelebilir; sade ayarda tersi (daha çok tekrar).
+            if (phrase % 2 ? !(cv > 0 && crand() < 0.4 * cv) : cv < 0 && crand() < -0.6 * cv) return vary(base);
             const k = `${role}${phrase}`;
             if (!fresh.has(k)) fresh.set(k, motif(pickRhythm(pool), role === "B" ? "fall" : "rise"));
             return fresh.get(k);
@@ -1290,11 +1473,15 @@ export function generate(opts) {
             return [pitches[i], s, end, v];
         });
         for (let i = 0; i < line.length - 1; i++) line[i][2] = Math.min(line[i][2], line[i + 1][1] - 0.004);
+        const pans = [];
         const fxs = opts.expression ? events.map((e, i) => (chromatic.has(i) ? null : expression(e))) : [];
         line.forEach((n, i) => {
             if (!(n[2] > n[1] && n[0] >= 0 && n[0] <= 127)) return;
             const note = [n[0], +n[1].toFixed(4), +n[2].toFixed(4), n[3]];
-            if (fxs[i]) note.push(fxs[i]);
+            // Stereo ezgi: lead çok yavaş (8 ölçüde bir tur) ortadan sağa, sola gezinir; tiz notalar biraz sağa, pes notalar sola yatar.
+            const pn = stereo ? Math.round(clamp(0.32 * Math.sin((n[1] - start) / beat / 32 * 2 * Math.PI) + clamp((n[0] - centerPitch) / 40, -0.2, 0.2), -0.7, 0.7) * 20) / 20 : 0;
+            pans[i] = pn;
+            if (fxs[i] || pn) note.push({ ...(fxs[i] || {}), ...(pn ? { pan: pn } : {}) });
             out.push(note);
         });
 
@@ -1314,13 +1501,15 @@ export function generate(opts) {
                 const third = scaleBelow(p, 2);
                 // Armoni sesleri melodiyle birlikte açılıp kapanır (fade), ama vibrato/kaydırma yalnızca üst seste.
                 const f = fxs[i] && (fxs[i].fadeIn || fxs[i].fadeOut) ? { ...(fxs[i].fadeIn ? { fadeIn: fxs[i].fadeIn } : {}), ...(fxs[i].fadeOut ? { fadeOut: fxs[i].fadeOut } : {}) } : null;
-                const withFx = n => (f ? [...n, { ...f }] : n);
-                out.push(withFx([third, +s.toFixed(4), +en.toFixed(4), clamp(v - 14, 1, 127)]));
+                // Stereo armoni: üçlü ses lead'in karşı yanına, alt akor sesi aynı yana hafifçe yerleşir (geniş ama dengeli).
+                const lead = pans[i] || 0.1;
+                const withFx = (n, pan) => { const fx = { ...(f || {}), ...(stereo && pan ? { pan: Math.round(clamp(pan, -0.8, 0.8) * 20) / 20 } : {}) }; return Object.keys(fx).length ? [...n, fx] : n; };
+                out.push(withFx([third, +s.toFixed(4), +en.toFixed(4), clamp(v - 14, 1, 127)], -lead * 1.3));
                 if (e.strong) {
                     const tones = chordTones(scale, root, e.c, false).map(x => ((x % 12) + 12) % 12);
                     let low = third - 3;
                     while (low > third - 15 && !tones.includes(((low % 12) + 12) % 12)) low--;
-                    if (low > third - 15) out.push(withFx([low, +s.toFixed(4), +en.toFixed(4), clamp(v - 20, 1, 127)]));
+                    if (low > third - 15) out.push(withFx([low, +s.toFixed(4), +en.toFixed(4), clamp(v - 20, 1, 127)], lead * 0.6));
                 }
             });
         }

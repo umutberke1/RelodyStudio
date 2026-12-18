@@ -614,13 +614,21 @@ const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
 
 /* ---------- MIDI Stüdyo çalışmaları ---------- */
 
-const PART_KEYS = ["drums", "bass", "chords", "melody"];
+const BASE_PARTS = ["drums", "bass", "chords", "melody"];
+/** Parça anahtarları: dört temel parça ve ek kanallar p5…p20 (toplamda en çok 16 kanal). */
+const isPartKey = k => BASE_PARTS.includes(k) || (/^p\d{1,2}$/.test(k) && Number(k.slice(1)) >= 5 && Number(k.slice(1)) <= 20);
+/** Gelen parça tablosunun anahtarları (sırası korunur); hiç geçerli parça yoksa dört temel parça. */
+function partKeysOf(parts) {
+    const keys = Object.keys(parts && typeof parts === "object" ? parts : {}).filter(isPartKey).slice(0, 16);
+    return keys.length ? keys : BASE_PARTS;
+}
+const roleOfPart = (key, p) => (BASE_PARTS.includes(key) ? key : BASE_PARTS.includes(p?.role) ? p.role : "melody");
 const word = (v, fallback) => (typeof v === "string" && /^[a-z]{1,16}$/.test(v) ? v : fallback);
 const int = (v, min, max, fallback) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(min, Math.round(Number(v)))) : fallback);
 
 /** Parçaya özel seed'ler ("Klibi yeniden üret" verir): yalnızca geçerli olanlar kalır. */
-function cleanSeeds(seeds) {
-    const out = Object.fromEntries(PART_KEYS.filter(k => Number.isFinite(Number(seeds?.[k]))).map(k => [k, int(seeds[k], 0, 2 ** 31 - 1, 1)]));
+function cleanSeeds(seeds, keys) {
+    const out = Object.fromEntries(keys.filter(k => Number.isFinite(Number(seeds?.[k]))).map(k => [k, int(seeds[k], 0, 2 ** 31 - 1, 1)]));
     return Object.keys(out).length ? { seeds: out } : {};
 }
 
@@ -628,25 +636,28 @@ const MODE_KEYS = ["major", "minor", "dorian", "mixolydian", "lydian", "phrygian
 const HARMONY_KEYS = ["auto", "triad", "seventh", "ninth"];
 /** Şarkı geneli çalış ayarları (swing -1 = tarzınki). */
 const cleanGroove = g => ({
-    swing: int(g?.swing, -1, 100, -1), humanize: int(g?.humanize, 0, 100, 50), density: int(g?.density, 1, 3, 2),
+    swing: int(g?.swing, -1, 100, -1), humanize: int(g?.humanize, 0, 100, 50), density: int(g?.density, 1, 3, 2), creativity: int(g?.creativity, 0, 100, 60),
     harmony: HARMONY_KEYS.includes(g?.harmony) ? g.harmony : "auto", fills: g?.fills !== false
 });
 
 /** Arayüzden gelen düzenlemeyi (bölümler, akorlar, parçalar) bilinen alanlara ve sınırlara indirger. */
 function cleanArrangement(a) {
+    const keys = partKeysOf(a?.parts);
     const sections = (Array.isArray(a?.sections) ? a.sections : []).slice(0, 64).map(s => ({
         id: /^[a-z0-9]{1,24}$/.test(s?.id) ? s.id : `s${crypto.randomBytes(6).toString("hex")}`,
         type: word(s?.type, "verse"), bars: int(s?.bars, 1, 32, 8), energy: int(s?.energy, 1, 3, 2),
         seed: int(s?.seed, 0, 2 ** 31 - 1, 1), chords: String(s?.chords ?? "").slice(0, 600),
-        parts: Object.fromEntries(PART_KEYS.map(k => [k, s?.parts?.[k] === true])),
-        ...cleanSeeds(s?.seeds)
+        parts: Object.fromEntries(keys.map(k => [k, s?.parts?.[k] === true])),
+        ...cleanSeeds(s?.seeds, keys)
     }));
     if (!sections.length) throw Object.assign(new Error("Arrangement has no sections"), { code: "BAD_ARRANGEMENT" });
     return {
         style: word(a.style, "pop"), key: int(a.key, 0, 11, 0), mode: MODE_KEYS.includes(a.mode) ? a.mode : "major",
-        texture: a.texture === "poly" ? "poly" : "mono", expression: a.expression === true, groove: cleanGroove(a.groove),
-        parts: Object.fromEntries(PART_KEYS.map(k => [k, {
+        texture: a.texture === "poly" ? "poly" : "mono", stereo: a.stereo === true, expression: a.expression === true, groove: cleanGroove(a.groove),
+        parts: Object.fromEntries(keys.map(k => [k, {
             instrument: word(a.parts?.[k]?.instrument, "piano"),
+            ...(BASE_PARTS.includes(k) ? {} : { role: roleOfPart(k, a.parts?.[k]) }),
+            ...(typeof a.parts?.[k]?.name === "string" && a.parts[k].name.trim() ? { name: a.parts[k].name.trim().slice(0, 40) } : {}),
             pattern: word(a.parts?.[k]?.pattern, "style"), octave: int(a.parts?.[k]?.octave, -2, 2, 0),
             ...(/^g\d{1,4}$/.test(a.parts?.[k]?.track) ? { track: a.parts[k].track } : {})
         }])),
@@ -657,20 +668,20 @@ function cleanArrangement(a) {
 /**
  * Sesi olmayan, sıfırdan yazılan proje. Dört parçanın boş izleriyle açılır; notalar, düzenleyici ve
  * dışa aktarma sesli projelerle aynı yoldan çalışır.
- * options: { name, bpm, arrangement, trackNames: { drums, bass, chords, melody }, groupName? }
- * groupName verilirse dört iz tek grupta açılır.
+ * options: { name, bpm, arrangement, trackNames: { [parça anahtarı]: iz adı }, groupName? }
+ * Düzenlemedeki her parça (en çok 16) için boş bir iz açılır. groupName verilirse bütün izler tek grupta açılır.
  */
 async function createComposition(options = {}) {
     const id = crypto.randomUUID();
     const name = cleanName(options.name);
     const arrangement = cleanArrangement(options.arrangement);
     const bpm = Math.min(240, Math.max(40, Math.round(Number(options.bpm) * 100) / 100 || 120));
-    const tracks = PART_KEYS.map((part, i) => {
+    const tracks = Object.keys(arrangement.parts).map((part, i) => {
         const key = `g${i + 1}`;
         arrangement.parts[part].track = key;
         return {
             key, name: String(options.trackNames?.[part] ?? part).slice(0, 60),
-            instrument: arrangement.parts[part].instrument, ...(part === "drums" ? { drum: true } : {}), notes: []
+            instrument: arrangement.parts[part].instrument, ...(roleOfPart(part, arrangement.parts[part]) === "drums" ? { drum: true } : {}), notes: []
         };
     });
     const groupName = String(options.groupName ?? "").slice(0, 40);
