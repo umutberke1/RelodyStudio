@@ -142,6 +142,11 @@ test("harmonize picks chords that fit the melody, bar by bar", async () => {
 test("every template expands to valid sections", async () => {
     const m = await load();
     assert.ok(Object.keys(m.TEMPLATES).length >= 20);
+    for (const [key, mood] of Object.entries(m.MOODS)) {
+        const arr = m.createArrangement({ template: key, style: mood.style, mode: mood.mode });
+        assert.equal(arr.style, mood.style, key);
+        assert.equal(arr.mode, mood.mode, key);
+    }
     const grouped = Object.values(m.TEMPLATE_GROUPS).flat();
     assert.deepEqual([...grouped].sort(), Object.keys(m.TEMPLATES).sort());
     for (const key of Object.keys(m.TEMPLATES)) {
@@ -231,4 +236,87 @@ test("stereo: ezgi, akor ve davul pan alır, bas ortada kalır, mono hiç pan i�
     assert.ok(Math.min(...lead) < 0 && Math.max(...lead) > 0, "ezgi iki yana da gider");
     const strip = notes => JSON.stringify(notes.map(n => n.slice(0, 4)));
     assert.equal(strip(gen.generate({ ...base, kind: "melody", stereo: true })), strip(gen.generate({ ...base, kind: "melody" })));
+});
+
+test("channels can be added to and removed from an existing arrangement", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ template: "song", style: "pop" });
+    const key = m.addChannel(arr, "pad", "Pad");
+    assert.equal(m.roleOf(arr, key), "chords");
+    assert.equal(m.displayParts(arr).at(-1), key, "new channel is listed at the bottom");
+    assert.ok(m.buildPart(arr, 1, key, 120).length);
+    assert.equal(m.removeChannel(arr, "drums"), true);
+    assert.ok(arr.sections.every(s => !("drums" in s.parts)));
+    assert.equal(m.addChannel(arr, "drums"), "drums", "freed base key is reused");
+    while (m.addChannel(arr, "keys")) { /* sınıra kadar */ }
+    assert.equal(m.partKeys(arr).length, m.MAX_PARTS);
+});
+
+test("diziler: her tarzın dizileri geçerli, kayıt korur, akorlar yazılır", async () => {
+    const gen = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    const m = await load();
+    const library = require("fs").readFileSync(path.join(__dirname, "..", "electron", "library.js"), "utf8");
+    for (const mode of gen.MODE_KEYS) assert.ok(library.includes(`"${mode}"`), `library: ${mode}`);
+    assert.deepEqual(Object.values(gen.MODE_GROUPS).flat().sort(), [...gen.MODE_KEYS].sort());
+    for (const style of gen.STYLE_KEYS) {
+        const modes = gen.STYLE_MODES[style];
+        assert.ok(modes?.includes(gen.STYLES[style].mode), style);
+        for (const mode of modes) {
+            assert.ok(gen.MODES[mode], `${style}: ${mode}`);
+            assert.ok(gen.diatonicChords(2, mode).length, mode);
+            const chart = gen.autoChart({ style, key: 2, mode, bars: 8, seed: 5, section: "verse" });
+            assert.ok(chart.every(x => gen.parseBar(x)?.length), `${style} ${mode}: ${chart.join("|")}`);
+        }
+    }
+    for (const mood of Object.values(m.MOODS)) assert.ok(gen.STYLE_MODES[mood.style].includes(mood.mode), mood.style);
+    assert.deepEqual(gen.modeGroups("turkish", "major").flatMap(([, list]) => list).slice(0, 1), ["major"]);
+});
+
+test("same-role channels do not play the same notes", async () => {
+    const { createArrangement, partKeys, buildPart } = await load();
+    const arr = createArrangement({ style: "pop", channels: ["pad", "strings", "choir", "pad", "bass", "bass", "drums", "drums"].map(kind => ({ kind })) });
+    const lines = partKeys(arr).map(k => JSON.stringify(arr.sections.flatMap((_, i) => buildPart(arr, i, k, 120)).map(n => [n[0] % 12, n[1].toFixed(1)])));
+    assert.equal(new Set(lines).size, lines.length);
+});
+
+test("tarza göre aranje: katmanlar bölümlerine açılır, hazırlık susar, son nakarat armonili, kapanış tutulur", async () => {
+    const m = await load();
+    const gen = await import("../src/js/midiGenerate.js");
+    for (const style of gen.STYLE_KEYS) {
+        const channels = m.styleChannels(style);
+        const arr = m.createArrangement({ template: "ballad", style, channels });
+        assert.equal(m.partKeys(arr).length, channels.length, style);
+        arr.sections.forEach((_, i) => {
+            for (const part of m.partKeys(arr)) assert.ok(m.buildPart(arr, i, part, 100).every(n => n[2] > n[1] && n[0] >= 0 && n[0] <= 127), `${style} ${part}`);
+        });
+    }
+    const arr = m.createArrangement({ template: "ballad", style: "pop", channels: m.styleChannels("pop") });
+    const pad = m.partKeys(arr).find(k => arr.parts[k].instrument === "pad");
+    assert.ok(arr.sections.every(s => s.parts[pad] === (s.type !== "verse")));
+    const at = type => arr.sections.findIndex(s => s.type === type);
+    const inside = (i, part) => { const r = m.sectionRange(arr.sections, i, 120); return m.buildPart(arr, i, part, 120).map(n => [n[0], n[1] - r.start, n[2] - r.start]); };
+    assert.ok(inside(at("pre"), "bass").every(n => n[2] <= 8 - 0.5 + 1e-3));
+    const hooks = arr.sections.map((s, i) => (s.type === "chorus" ? i : -1)).filter(i => i >= 0);
+    assert.ok(inside(hooks.at(-1), "melody").length > inside(hooks[0], "melody").length);
+    const out = arr.sections.length - 1, len = arr.sections[out].bars * 2;
+    const ending = inside(out, "chords").filter(n => n[1] >= len - 2 - 1e-3);
+    assert.ok(ending.length && ending.every(n => Math.abs(n[2] - (len - 0.02)) < 1e-3));
+});
+
+test("koma sesleri: Türk ve Arap tarzlarında ezgi ile bas komalı, akor düz çalar", async () => {
+    const gen = await import("../src/js/midiGenerate.js");
+    const base = { style: "arabic", mode: "bayati", key: 2, bars: 8, instrument: "ney", seed: 7 };
+    const notes = opts => gen.generate({ ...base, ...opts });
+    const second = n => n[0] % 12 === 4;   // D beyatinin ikinci sesi: Mi çeyrek pes
+    for (const expression of [false, true]) {
+        const melody = notes({ kind: "melody", expression });
+        assert.ok(melody.some(second));
+        assert.ok(melody.filter(second).every(n => n[4].tune === -50 && !n[4].tuneAt));
+    }
+    assert.ok(!notes({ kind: "chords", instrument: "piano" }).some(n => second(n) || n[4]?.tune));
+    const bass = notes({ kind: "chords", instrument: "bass", chords: ["Em"] });
+    assert.ok(bass.some(second) && bass.filter(second).every(n => n[4].tune === -50));
+    // Türk ve Arap dışı tarzda aynı dizi adı koma almaz.
+    assert.ok(!notes({ kind: "melody", style: "metal", mode: "hicaz" }).some(n => n[4]?.tune));
+    assert.ok(notes({ kind: "melody", style: "turkish", mode: "hicaz" }).some(n => n[4]?.tune));
 });

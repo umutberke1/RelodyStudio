@@ -175,7 +175,8 @@ test("MIDI generator stays in key, in range and inside the requested bars", asyn
             if (instrument === "strings") assert.ok(fx.some(f => f.vib), `${style}: strings without vibrato`);
         }
         const plain = gen.generate({ kind: "melody", style, instrument: "strings", key: 0, bars: 4, bpm: 100, seed: 9 });
-        assert.ok(plain.every(n => n.length === 4), `${style}: fx without expression`);
+        // İfade kapalıyken yalnız koma sesleri akort ayarı alır (Türk ve Arap tarzları).
+        assert.ok(plain.every(n => n.length === 4 || (gen.STYLES[style].family === "turkish" && Object.keys(n[4]).join() === "tune")), `${style}: fx without expression`);
     }
     // Aynı tohum aynı sonucu verir.
     const opts = { kind: "melody", style: "jazz", instrument: "piano", key: 0, bars: 8, bpm: 100, seed: 7 };

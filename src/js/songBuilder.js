@@ -23,7 +23,7 @@ const ENERGY_GAIN = [0.8, 1, 1.12];
 export const DRUM_KIT_FOR = Object.fromEntries(Object.entries(STYLES).filter(([, st]) => st.kit).map(([k, st]) => [k, st.kit]));
 
 /** Şarkı geneli çalış ayarları ve varsayılanları (eski kayıtlarda alan yoksa bunlar geçerli). */
-export const GROOVE_DEFAULTS = { swing: -1, humanize: 50, density: 2, harmony: "auto", fills: true, creativity: 60 };
+export const GROOVE_DEFAULTS = { swing: -1, humanize: 0, density: 2, harmony: "auto", fills: true, creativity: 60 };
 export const grooveOf = arr => ({ ...GROOVE_DEFAULTS, ...arr?.groove });
 export const OCTAVES = [-2, -1, 0, 1, 2];
 /** Parçanın ayarları: kalıp ("style" = tarzınki) ve oktav kayması. */
@@ -72,12 +72,32 @@ export const TEMPLATES = {
     gameloop: ["intro:4", "verse:16", "build:8", "chorus:16"],
     jingle: ["verse:4", "chorus:4", "outro:2"],
     loop: ["verse"],
-    blank: ["verse"]
+    blank: ["verse"],
+    sad: ["intro:8", "verse", "verse", "chorus", "verse", "bridge", "chorus", "outro:8"],
+    happy: ["intro", "verse", "pre", "chorus", "verse", "pre", "chorus", "chorus", "outro"],
+    cheerful: ["chorus", "verse", "chorus", "verse", "chorus", "solo", "chorus", "outro"],
+    rhythmic: ["intro", "verse", "chorus", "break:4", "verse", "chorus", "solo", "break:4", "chorus", "outro"],
+    romantic: ["intro", "verse", "pre", "chorus", "verse", "chorus", "bridge", "chorus", "outro:8"],
+    calm: ["intro:8", "verse", "interlude:8", "verse", "bridge", "verse", "outro:8"],
+    energetic: ["intro:8", "build", "drop", "verse", "build", "drop", "break:4", "drop", "outro"],
+    mysterious: ["intro:8", "verse", "interlude:8", "build", "drop", "break", "verse", "outro:8"]
+};
+/** Duygu yapıları: seçilince yapıyla birlikte tarz, dizi ve tempo da bu duyguya ayarlanır. */
+export const MOODS = {
+    sad: { style: "ballad", mode: "minor", bpm: 70 },
+    happy: { style: "pop", mode: "major", bpm: 112 },
+    cheerful: { style: "disco", mode: "major", bpm: 124 },
+    rhythmic: { style: "funk", mode: "dorian", bpm: 108 },
+    romantic: { style: "rnb", mode: "major", bpm: 76 },
+    calm: { style: "chillout", mode: "major", bpm: 84 },
+    energetic: { style: "edm", mode: "minor", bpm: 128 },
+    mysterious: { style: "cinematic", mode: "phrygian", bpm: 80 }
 };
 export const TEMPLATE_GROUPS = {
     song: ["song", "short", "ballad", "rock", "hookfirst", "epic", "folk", "aaba"],
     dance: ["hiphop", "trap", "club", "house", "techno", "dnb", "lofi"],
-    free: ["jam", "blues", "cinematic", "ambient", "gameloop", "jingle", "loop", "blank"]
+    free: ["jam", "blues", "cinematic", "ambient", "gameloop", "jingle", "loop", "blank"],
+    mood: Object.keys(MOODS)
 };
 /** Şablonu [{ type, bars }] listesine açar. */
 export const templateSections = key => (TEMPLATES[key] || TEMPLATES.song).map(item => {
@@ -223,6 +243,61 @@ export function buildParts(style, channels) {
     }));
 }
 
+/** Kanal sınırları: en çok 16 kanal, en çok 15'i davul dışı (MIDI'nin 16 kanalından biri davula ayrılır). */
+export const fitsChannels = roles => roles.length <= MAX_PARTS && roles.filter(r => r !== "drums").length <= MAX_PARTS - 1;
+
+/**
+ * Var olan düzenlemeye listenin altına bir kanal ekler; bölümlerde türünün varsayılanına göre açılır.
+ * Yeni parçanın anahtarını döndürür; sınır doluysa null.
+ */
+export function addChannel(arr, kind, name = "") {
+    const role = CHANNEL_KINDS[kind].role;
+    if (!fitsChannels([...partKeys(arr).map(k => roleOf(arr, k)), role])) return null;
+    const key = PARTS.includes(kind) && !arr.parts[kind] ? kind : EXTRA_KEYS.find(k => !arr.parts[k]);
+    const [config] = Object.values(buildParts(arr.style, [{ kind, name }]));
+    // buildParts tek kanalda temel anahtarı verir ve rol yazmaz: ek anahtarda rol gerekir.
+    arr.parts = { [key]: PARTS.includes(key) ? config : { ...config, role }, ...arr.parts };
+    for (const s of arr.sections) s.parts[key] = (SECTION_TYPES[s.type] || SECTION_TYPES.verse).parts[role];
+    return key;
+}
+
+/** Kanalı düzenlemeden çıkarır (son kanal kalır). */
+export function removeChannel(arr, key) {
+    if (!arr.parts[key] || partKeys(arr).length < 2) return false;
+    delete arr.parts[key];
+    for (const s of arr.sections) { delete s.parts[key]; if (s.seeds) delete s.seeds[key]; }
+    return true;
+}
+
+/* Tarza göre kadro: temel dörtlüye eklenen katmanlar ve çaldıkları bölümler (in). */
+const BIG = ["chorus", "drop", "solo"];
+const AIRY = ["intro", "pre", "chorus", "bridge", "drop", "break", "interlude", "outro"];
+const LIFT = ["pre", "build", "chorus", "drop"];
+const layer = (kind, sections, instrument = "") => ({ kind, in: sections, instrument });
+const FAMILY_LAYERS = {
+    popRock: [layer("pad", AIRY), layer("arp", LIFT), layer("drums", BIG)],
+    urban: [layer("pad", AIRY), layer("arp", LIFT), layer("drums", BIG)],
+    soul: [layer("stabs", BIG, "brass"), layer("pad", AIRY, "organ"), layer("drums", BIG)],
+    electronic: [layer("arp", LIFT), layer("pad", AIRY), layer("stabs", ["chorus", "drop"]), layer("drums", BIG)],
+    turkish: [layer("strings", AIRY), layer("arp", BIG, "kanun"), layer("drums", BIG)],
+    world: [layer("pad", AIRY, "strings"), layer("arp", LIFT, "nylon"), layer("drums", BIG)],
+    orchestral: [layer("strings", AIRY), layer("choir", BIG), layer("arp", LIFT, "harp")]
+};
+const STYLE_LAYERS = {
+    rock: [layer("strum", ["verse", ...BIG, "pre"], "overdrive"), layer("pad", ["chorus", "bridge", "outro"], "rockorgan"), layer("drums", BIG)],
+    punk: [layer("strum", BIG, "overdrive"), layer("drums", BIG)],
+    metal: [layer("strum", ["verse", ...BIG, "pre"], "distortion"), layer("choir", ["chorus", "bridge", "outro"])],
+    jazz: [layer("pad", ["chorus", "bridge", "outro"], "vibes")],
+    blues: [layer("stabs", BIG, "brass"), layer("pad", ["chorus", "solo", "outro"], "organ")],
+    ambient: [layer("strings", AIRY), layer("choir", ["chorus", "bridge", "build"]), layer("arp", ["build", "chorus"], "bell")]
+};
+/** "Tarza göre" kanal dizilimi: melodi, akor, tarzın katmanları, bas ve davul. */
+export const styleChannels = style => [
+    { kind: "melody" }, { kind: "chords" },
+    ...(STYLE_LAYERS[style] ?? FAMILY_LAYERS[STYLES[style]?.family] ?? FAMILY_LAYERS.popRock),
+    { kind: "bass" }, { kind: "drums" }
+].map(c => ({ name: "", instrument: "", ...c }));
+
 /**
  * Yeni düzenlemenin başlangıç hâli. sections: [{ type, bars }] verilirse şablonun yerine geçer;
  * channels: kanal listesi (yoksa dört temel parça).
@@ -235,6 +310,12 @@ export function createArrangement({ template = "song", style = "pop", key = 0, m
         sections: []
     };
     for (const { type, bars } of sections?.length ? sections : templateSections(template)) arr.sections.push(makeSection(arr, type, null, bars));
+    // Katman kanalları yalnız kendi bölümlerinde çalar; yapıda o bölümlerden hiçbiri yoksa hep açık kalır.
+    const keys = partKeys(arr).reverse();
+    (channels ?? []).filter(c => CHANNEL_KINDS[c?.kind]).slice(0, MAX_PARTS).forEach((c, i) => {
+        if (!c.in || !arr.sections.some(s => c.in.includes(s.type))) return;
+        for (const s of arr.sections) if (!c.in.includes(s.type)) s.parts[keys[i]] = false;
+    });
     // Giriş ve çıkış çoğu şarkıda nakaratın akorlarını çalar: şarkı baştan sona tek bir bütün gibi duyulur.
     const hook = arr.sections.find(s => s.type === "chorus" || s.type === "drop");
     if (hook) for (const s of arr.sections) {
@@ -247,6 +328,77 @@ export function createArrangement({ template = "song", style = "pop", key = 0, m
     return arr;
 }
 
+/** Kalıbın gerçekte çaldığı ritim: "style" seçiliyse tarzınki adıyla karşılaştırılabilsin. */
+function playedPattern(arr, part) {
+    const { pattern } = partOpts(arr, part), st = STYLES[arr.style] || STYLES.pop, role = roleOf(arr, part);
+    if (pattern !== "style") return pattern;
+    if (role === "bass") return st.bass ?? pattern;
+    const beats = role === "chords" && st.chords === "block" ? st.rhythm?.map(h => h[1]).join() : "";
+    return beats === "4" ? "whole" : beats === "2,2" ? "half" : pattern;
+}
+
+/** Aynı rol ve kalıbı paylaşan kanallar içinde bu kanalın sırası (0: asıl kanal). */
+function twinRank(arr, part) {
+    const role = roleOf(arr, part), pattern = playedPattern(arr, part);
+    return partsByRole(arr, role).filter(k => playedPattern(arr, k) === pattern && partIndex(k) < partIndex(part)).length;
+}
+
+/**
+ * İkiz kanallar aynı notaları üst üste çalmasın: her biri aynı akorların üstünde ayrı bir görev alır.
+ * Akor: üst ses çizgisi → sırayla giren arpej → kalın alt sesler. Bas: notanın ikinci yarısında oktavdan cevap.
+ * Davul: yalnız vurmalı eşlik (shaker, tef). Melodiler zaten kendi seed'iyle farklı.
+ */
+function diverge(notes, role, rank) {
+    if (!rank || role === "melody") return notes;
+    const move = (n, pitch, start = n[1], end = n[2]) => [pitch > 127 ? pitch - 12 : pitch < 0 ? pitch + 12 : pitch, +start.toFixed(4), +end.toFixed(4), ...n.slice(3)];
+    if (role === "drums") {
+        const shaker = rank % 2 ? 70 : 54;
+        return notes.filter(n => [42, 46, 51, 54, 70].includes(n[0])).map(n => move(n, shaker));
+    }
+    if (role === "bass") return notes.map(n => move(n, n[0] + 12, (n[1] + n[2]) / 2));
+    // Birlikte başlayan notalar bir akordur (gitar vuruşundaki küçük gecikmeler dahil).
+    const chords = [];
+    for (const n of notes) {
+        const last = chords[chords.length - 1];
+        if (last && n[1] - last[0][1] < 0.1) last.push(n);
+        else chords.push([n]);
+    }
+    const kind = (rank - 1) % 3;
+    return chords.flatMap(chord => {
+        const c = [...chord].sort((a, b) => a[0] - b[0]);
+        if (kind === 0) return [move(c[c.length - 1], c[c.length - 1][0] + 12)];
+        if (kind === 2) return c.slice(0, 2).map(n => move(n, n[0] - 12));
+        const start = c[0][1], step = (Math.max(...c.map(n => n[2])) - start) / c.length;
+        return c.map((n, i) => move(n, n[0], start + i * step, start + (i + 1) * step));
+    });
+}
+
+const isHook = s => s?.type === "chorus" || s?.type === "drop";
+
+/**
+ * Bölümler arası aranje hamleleri (notalar 0. saniyeye göre):
+ * - giriş katman katman açılır: bas ikinci yarıda girer,
+ * - nakarat ya da drop öncesi hazırlığın son vuruşunda bas ve akor susar,
+ * - son bölüm çıkışsa son ölçü uzun tutulan bir kapanış akorudur.
+ */
+function arrangeMoves(notes, arr, index, role, bpm) {
+    const sec = arr.sections[index];
+    const bar = barSeconds(bpm), beat = bar / 4, len = sec.bars * bar;
+    if (sec.type === "intro" && sec.bars >= 4 && role === "bass") return notes.filter(n => n[1] >= len / 2 - 0.05);
+    if (["pre", "build"].includes(sec.type) && isHook(arr.sections[index + 1]) && (role === "bass" || role === "chords")) {
+        const stop = len - beat;
+        return notes.filter(n => n[1] < stop - 0.02).map(n => (n[2] > stop ? [n[0], n[1], +stop.toFixed(4), ...n.slice(3)] : n));
+    }
+    if (sec.type !== "outro" || index !== arr.sections.length - 1 || !index) return notes;
+    const last = len - bar;
+    const before = notes.filter(n => n[1] < last - 0.02).map(n => (n[2] > last ? [n[0], n[1], +last.toFixed(4), ...n.slice(3)] : n));
+    const tail = notes.filter(n => n[1] >= last - 0.02);
+    if (role === "drums") return tail.length ? [...before, [36, last, last + 0.2, 100], [49, last, last + 0.2, 96]] : before;
+    const first = tail.filter(n => n[1] < (role === "chords" ? last + bar / 2 : tail[0][1] + 0.02));
+    const held = new Map(first.map(n => [n[0], [n[0], n[1], +(len - 0.02).toFixed(4), ...n.slice(3)]]));
+    return [...before, ...held.values()];
+}
+
 /** Bir bölümün tek parçasını üretir (parça bu bölümde kapalıysa boş). */
 export function buildPart(arr, index, part, bpm) {
     const sec = arr.sections[index];
@@ -257,17 +409,19 @@ export function buildPart(arr, index, part, bpm) {
     const kind = role === "drums" ? "drums" : role === "melody" ? "melody" : "chords";
     const instrument = arr.parts[part].instrument;
     const g = grooveOf(arr), { pattern, octave } = partOpts(arr, part);
+    // Son nakarat büyür: ezgi armonili çalar.
+    const finale = isHook(sec) && !arr.sections.slice(index + 1).some(s => s.type === sec.type) && arr.sections.slice(0, index).some(s => s.type === sec.type);
     // 0. saniyede üretilip sonra kaydırılır: üreticinin eşik hesapları başlangıca göre değişmesin, eş bölümler aynı çıksın.
     const notes = generate({
         kind, instrument, style: arr.style, key: arr.key, mode: arr.mode, bars: sec.bars, bpm, start: 0,
         seed: sec.seeds?.[part] ?? (sec.seed + partIndex(part) * 101) % 2 ** 31,
         chords: chart.length ? chart : splitChart(autoChords(arr, sec.bars, sec.seed, sec.type)),
-        texture: arr.texture, stereo: arr.stereo === true, expression: arr.expression, role, pattern, section: sec.type,
+        texture: finale ? "poly" : arr.texture, stereo: arr.stereo === true, expression: arr.expression, role, pattern, section: sec.type,
         swing: g.swing, humanize: g.humanize, density: g.density, fills: g.fills, energy: sec.energy, creativity: g.creativity
     });
     const gain = ENERGY_GAIN[sec.energy - 1] ?? 1;
     const shift = role === "drums" ? 0 : octave * 12;
-    return notes.filter(n => n[1] + start < end - 0.001 && n[0] + shift >= 0 && n[0] + shift <= 127).map(n => {
+    return arrangeMoves(diverge(notes, role, twinRank(arr, part)), arr, index, role, bpm).filter(n => n[1] + start < end - 0.001 && n[0] + shift >= 0 && n[0] + shift <= 127).map(n => {
         const out = [n[0] + shift, +(n[1] + start).toFixed(4), +Math.min(n[2] + start, end).toFixed(4), Math.min(127, Math.max(1, Math.round(n[3] * gain)))];
         if (n[4]) out.push(n[4]);
         return out;

@@ -4,7 +4,7 @@
 import { t, formatDuration, formatClock, formatDate } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast, openMenu } from "./ui.js";
 import { DRUM_KIT_KEYS, INSTRUMENTS, INSTRUMENT_FAMILIES, createPreview } from "./midiPreview.js";
-import { STYLES, STYLE_KEYS, STYLE_FAMILIES, KEY_NAMES, MODES, MODE_KEYS, PATTERN_KEYS, HARMONY_KEYS, barToHalves, halvesToBars, validCell, tidyCell } from "./midiGenerate.js";
+import { STYLES, STYLE_KEYS, STYLE_FAMILIES, KEY_NAMES, MODES, modeGroups, isMinorMode, PATTERN_KEYS, HARMONY_KEYS, barCells, barToCells, cellsToBar, parseChord, formatChord } from "./midiGenerate.js";
 import { exportAudio, AUDIO_FORMATS, MAX_STEMS } from "./studioAudio.js";
 import * as song from "./songBuilder.js";
 import { attachChordMenu, insertChord } from "./chordPicker.js";
@@ -37,7 +37,8 @@ let drag = null;            // sürüklenen bölüm kimliği
 let notesTimer = 0;
 let resize = null;
 const picked = new Map();   // çalışma kimliği → { section, part }
-const chordEdits = new Map();   // "bölüm:ölçü" → [1. vuruş, 3. vuruş]: yazılmış ama henüz işlenmemiş akorlar
+const chordEdits = new Map();   // "bölüm:ölçü" → hücre yazıları: yazılmış ama henüz işlenmemiş akorlar
+const chordSizes = new Map();   // "bölüm:ölçü" → elle seçilen hücre (akor) sayısı
 let painting = false;       // denetçi yeniden çizilirken düşen odak olayları sayılmaz
 
 export function init(h) { host = h; }
@@ -62,8 +63,9 @@ const group = (label, body) => `<optgroup label="${escapeHtml(label)}">${body}</
 /** Tarzlar aileye göre gruplanır (Pop & Rock, Urban, …). */
 const styleOptions = current => STYLE_FAMILIES.map(f => group(t(`studio.family.${f}`),
     STYLE_KEYS.filter(k => STYLES[k].family === f).map(k => option(k, t(`midi.gen.style.${k}`), current)).join(""))).join("");
-const keyOptions = (key, mode) => MODE_KEYS.map(m => group(t(`midi.gen.${m}`), KEY_NAMES.map((n, k) =>
-    option(`${k}:${m}`, `${n} ${t(`midi.gen.${m}`)}`, `${key}:${mode}`)).join(""))).join("");
+const keyOptions = key => KEY_NAMES.map((n, k) => option(k, n, key)).join("");
+const modeOptions = (style, mode) => modeGroups(style, mode).map(([g, list]) =>
+    group(t(`midi.gen.modeGroup.${g}`), list.map(m => option(m, t(`midi.gen.${m}`), mode)).join(""))).join("");
 /** Bas parçasında bas ailesi ve birkaç alçak çalgı; diğerlerinde bas dışındaki bütün aileler. */
 const BASS_EXTRA = ["cello", "trombone", "piano", "organ", "synthbrass"];
 function instOptions(part, current) {
@@ -130,15 +132,63 @@ function defaultName() {
 /* ---------------- Yeni çalışma: yapı ve kanal düzenleyicileri ---------------- */
 
 /** Giriş formunun düzenlenen hâli: bölüm planı ve kanal listesi (üstten alta). */
-const plan = { template: "song", preset: "quartet", sections: [], channels: [], edited: false };
-const freshChannels = key => song.CHANNEL_PRESETS[key].map(kind => ({ kind, name: "", instrument: "" }));
-function resetPlan(template = "song", preset = "quartet") {
-    Object.assign(plan, { template, preset, edited: false, sections: song.templateSections(template), channels: freshChannels(preset) });
+const plan = { template: "song", preset: "auto", style: "pop", sections: [], channels: [], edited: false, chanEdited: false };
+/** "auto" dizilimi seçili tarza göre kurulur. */
+const freshChannels = key => (key === "auto" ? song.styleChannels(plan.style) : song.CHANNEL_PRESETS[key].map(kind => ({ kind, name: "", instrument: "" })));
+function resetPlan(template = "song", preset = "auto") {
+    Object.assign(plan, { template, preset, style: "pop", edited: false, chanEdited: false, sections: song.templateSections(template), channels: freshChannels(preset) });
 }
+
+/*
+ * Kullanıcının kaydettiği hazır yapılar ve kanal dizilimleri aynı kodla yönetilir. Bu bilgisayarda (localStorage)
+ * saklanır; kayıtlı öğenin kart anahtarı "my:<kimlik>" olur. sel/edited/items: plan'daki alan adları.
+ */
+const NEW_ITEM = "new";   // henüz kaydedilmemiş, sıfırdan kurulan öğe
+const LIBS = {
+    structure: {
+        store: "studio.structures", group: "mine", radio: "studio-template", text: "studio.mine",
+        sel: "template", edited: "edited", items: "sections",
+        builtinName: key => t(`studio.template.${key}`),
+        builtin: key => song.templateSections(key),
+        blank: () => [{ type: "verse", bars: song.SECTION_TYPES.verse.bars }],
+        pack: ({ type, bars }) => ({ type, bars }),
+        valid: list => list.length <= song.MAX_PLAN && list.every(s => Object.hasOwn(song.SECTION_TYPES, s?.type) && song.SECTION_BARS.includes(s.bars)),
+        render: () => renderPlan(),
+        body: list => t("studio.plan.summary", { sections: list.length, bars: song.totalBars(list) }),
+        art: list => strip(list)
+    },
+    channels: {
+        store: "studio.lineups", group: "mychan", radio: "studio-chan-preset", text: "studio.mychan",
+        sel: "preset", edited: "chanEdited", items: "channels",
+        builtinName: key => t(`studio.chpreset.${key}`),
+        builtin: key => freshChannels(key),
+        blank: () => [{ kind: "melody", name: "", instrument: "" }],
+        pack: ({ kind, name, instrument }) => ({ kind, name: name.trim(), instrument }),
+        valid: list => list.every(c => Object.hasOwn(song.CHANNEL_KINDS, c?.kind) && typeof c.name === "string" && typeof c.instrument === "string") && canHold(list),
+        render: () => renderChannels(),
+        body: list => `${t("studio.chan.countN", { n: list.length })}: ${list.map(c => c.name || kindLabel(c.kind)).join(", ")}`,
+        art: list => `<span class="ws-strip" aria-hidden="true">${list.map(c => `<i data-role="${song.CHANNEL_KINDS[c.kind].role}" data-grow="1"></i>`).join("")}</span>`
+    }
+};
+function savedItems(lib) {
+    const { store, items, valid } = LIBS[lib];
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem(store)); } catch { /* bozuk kayıt */ }
+    return (Array.isArray(list) ? list : []).filter(x => typeof x?.id === "string" && typeof x.name === "string"
+        && Array.isArray(x[items]) && x[items].length > 0 && valid(x[items]));
+}
+const storeItems = (lib, list) => localStorage.setItem(LIBS[lib].store, JSON.stringify(list));
+const savedItem = (lib, key) => (key.startsWith("my:") ? savedItems(lib).find(x => `my:${x.id}` === key) : null);
+/** Seçili öğenin özet kartındaki adı; elle değiştirildiyse belirtilir. */
+function chosenName(lib) {
+    const { sel, edited, text, builtinName } = LIBS[lib], key = plan[sel];
+    if (key === NEW_ITEM) return t(`${text}.new`);
+    return (savedItem(lib, key)?.name ?? builtinName(key)) + (plan[edited] ? ` (${t("studio.plan.edited")})` : "");
+}
+
 const kindLabel = k => t(`studio.kind.${k}`);
 const kindOptions = current => song.KIND_GROUPS.map(g => group(t(`studio.kindgroup.${g}`),
     Object.keys(song.CHANNEL_KINDS).filter(k => song.CHANNEL_KINDS[k].group === g).map(k => option(k, kindLabel(k), current)).join(""))).join("");
-const isPitched = c => song.CHANNEL_KINDS[c.kind].role !== "drums";
 /** Kanal adları: boş bırakılan türün adını alır, aynı ad yinelenirse numaralanır. */
 function resolvedChannels() {
     const seen = new Map();
@@ -191,13 +241,13 @@ function paintPlanSummary() {
 /** Formdaki iki özet kartı: seçili yapı ve kanal dizilimi. Ayrıntılar pencerelerde düzenlenir. */
 function paintSummaries() {
     const box = formEl.querySelector('[data-studio="structure-summary"]');
-    const name = t(`studio.template.${plan.template}`) + (plan.edited ? ` (${t("studio.plan.edited")})` : "");
+    const name = chosenName("structure");
     // Bölüm adları şeridin üstünde, kendi genişliğinde (yer yoksa gizlenir).
     const labels = `<span class="sh-plan-names" aria-hidden="true">${plan.sections.map(s => `<i data-type="${s.type}" data-grow="${s.bars}">${escapeHtml(typeName(s.type))}</i>`).join("")}</span>`;
     box.innerHTML = `<span class="sh-sum-line"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(t("studio.plan.summary", { sections: plan.sections.length, bars: song.totalBars(plan.sections) }))}</span></span>${labels}${strip(plan.sections)}`;
     for (const i of box.querySelectorAll("[data-grow]")) i.style.flexGrow = i.dataset.grow;
     const chans = formEl.querySelector('[data-studio="chan-summary"]');
-    chans.innerHTML = `<span class="sh-sum-line"><strong>${escapeHtml(t("studio.chan.used"))}</strong><span>${escapeHtml(t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS }))}</span></span>
+    chans.innerHTML = `<span class="sh-sum-line"><strong>${escapeHtml(chosenName("channels"))}</strong><span>${escapeHtml(t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS }))}</span></span>
         <span class="studio-chips">${resolvedChannels().map(c => `<span class="studio-chip" data-role="${song.CHANNEL_KINDS[c.kind].role}">${escapeHtml(c.name)}</span>`).join("")}</span>`;
 }
 function renderChannels(focus) {
@@ -207,16 +257,9 @@ function renderChannels(focus) {
     formEl.querySelector('[data-studio="chan-count"]').textContent = t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS });
     formEl.querySelector("[data-chan-add]").disabled = full;
     paintSummaries();
-    formEl.querySelector('[name="studio-chan-preset"]').value = plan.preset;
     if (focus) (list.querySelector(focus) || list.querySelector("select"))?.focus();
 }
-/** Elle değiştirilen dizilim "Özel dizilim" olur. */
-function customChannels() {
-    plan.preset = "custom";
-    formEl.querySelector('[name="studio-chan-preset"]').value = "custom";
-}
-/** Kanal sınırları: en çok 16 kanal, en çok 15'i davul dışı (MIDI'nin 16 kanalından biri davula ayrılır). */
-const canHold = list => list.length <= song.MAX_PARTS && list.filter(isPitched).length <= song.MAX_PARTS - 1;
+const canHold = list => song.fitsChannels(list.map(c => song.CHANNEL_KINDS[c.kind].role));
 
 function bindBuilder(scope) {
     const form = scope;   // özet kartları ve iki pencere aynı kökte; olaylar kökten dinlenir
@@ -227,10 +270,21 @@ function bindBuilder(scope) {
         const open = e.target.closest("[data-studio-dialog]");
         if (open) { form.querySelector(`#studio-${open.dataset.studioDialog}-dialog`).showModal(); return; }
         if (e.target.closest("[data-studio-close]")) { e.target.closest("dialog").close(); return; }
+        if (e.target.closest("[data-mine-new]")) { newItem(e.target.closest("[data-mine-new]").dataset.mineNew); return; }
+        if (e.target.closest("[data-mine-save]")) { saveItem(e.target.closest(".studio-save").dataset.lib); return; }
+        const mine = e.target.closest("[data-mine-act]");
+        if (mine) {
+            e.preventDefault();   // düğme kart etiketinin içinde: kart ayrıca seçilmesin
+            const { lib, id, mineAct } = mine.dataset;
+            if (mineAct === "remove") removeItem(lib, id);
+            else { applyItem(lib, `my:${id}`); libDialog(lib).showModal(); }
+            return;
+        }
         const tab = e.target.closest("[data-studio-group]");
         if (tab) {
-            for (const b of form.querySelectorAll("[data-studio-group]")) b.setAttribute("aria-pressed", String(b === tab));
-            for (const c of form.querySelectorAll(".studio-template")) c.hidden = c.dataset.group !== tab.dataset.studioGroup;
+            const box = tab.closest(".sh-step-body");
+            for (const b of box.querySelectorAll("[data-studio-group]")) b.setAttribute("aria-pressed", String(b === tab));
+            for (const c of box.querySelectorAll(".studio-template")) c.hidden = c.dataset.group !== tab.dataset.studioGroup;
             return;
         }
         const planAct = e.target.closest("[data-plan-act]");
@@ -257,7 +311,7 @@ function bindBuilder(scope) {
             else if (act === "up" && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
             else if (act === "down" && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
             else return;
-            customChannels();
+            plan.chanEdited = true;
             const to = act === "up" ? i - 1 : act === "down" ? i + 1 : Math.min(i, list.length - 1);
             renderChannels(`[data-i="${to}"][data-chan-act="${act}"]:not(:disabled)`);
             return;
@@ -267,45 +321,137 @@ function bindBuilder(scope) {
             const next = [...plan.channels, { kind, name: "", instrument: "" }];
             if (!canHold(next)) { toast(t("studio.chan.max", { max: song.MAX_PARTS }), { error: true }); return; }
             plan.channels = next;
-            customChannels();
+            plan.chanEdited = true;
             renderChannels(`[data-i="${next.length - 1}"][name="chan-name"]`);
         }
     });
     form.addEventListener("input", e => {
-        if (e.target.name === "chan-name") plan.channels[Number(e.target.dataset.i)].name = e.target.value;
+        if (e.target.name === "studio-mine-name") { e.target.removeAttribute("aria-invalid"); e.target.closest(".studio-save").querySelector("[role=alert]").textContent = ""; }
+        else if (e.target.name === "chan-name") { plan.channels[Number(e.target.dataset.i)].name = e.target.value; plan.chanEdited = true; paintSummaries(); }
+    });
+    form.addEventListener("keydown", e => {
+        if (e.target.name === "studio-mine-name" && e.key === "Enter") { e.preventDefault(); saveItem(e.target.closest(".studio-save").dataset.lib); }
     });
     form.addEventListener("change", e => {
         const { name, value } = e.target, i = Number(e.target.dataset.i);
-        if (name === "studio-template") applyTemplate(value);
-        else if (name === "plan-type") { plan.edited = true; paintSummaries(); plan.sections[i].type = value; e.target.closest("li").dataset.type = value; }
+        if (name === "studio-template") applyItem("structure", value);
+        else if (name === "plan-type") { plan.edited = true; plan.sections[i].type = value; paintSummaries(); e.target.closest("li").dataset.type = value; }
         else if (name === "plan-bars") { plan.edited = true; plan.sections[i].bars = Number(value); paintPlanSummary(); }
-        else if (name === "studio-chan-preset") { if (value !== "custom") applyChannelPreset(value); else plan.preset = "custom"; }
-        else if (name === "chan-inst") plan.channels[i].instrument = value;
+        else if (name === "studio-chan-preset") applyItem("channels", value);
+        else if (name === "chan-inst") { plan.channels[i].instrument = value; plan.chanEdited = true; paintSummaries(); }
         else if (name === "chan-kind") {
-            const next = plan.channels.map((c, n) => (n === i ? { ...c, kind: value, instrument: "" } : c));
+            const next = plan.channels.map((c, n) => (n === i ? { ...c, kind: value, instrument: "", in: undefined } : c));
             if (!canHold(next)) { toast(t("studio.chan.max", { max: song.MAX_PARTS }), { error: true }); renderChannels(`[data-i="${i}"][name="chan-kind"]`); return; }
             plan.channels = next;
-            customChannels();
+            plan.chanEdited = true;
             renderChannels(`[data-i="${i}"][name="chan-kind"]`);
         } else return;
     });
 }
-function applyTemplate(key) {
-    plan.template = key;
-    plan.edited = false;
-    plan.sections = song.templateSections(key);
-    const radio = formEl.querySelector(`input[name="studio-template"][value="${key}"]`);
-    radio.checked = true;
-    const card = radio.closest(".studio-template");
-    const tab = formEl.querySelector(`[data-studio-group="${card.dataset.group}"]`);
-    if (card.hidden) tab.click();
-    renderPlan();
+const libDialog = lib => formEl.querySelector(`#studio-${lib}-dialog`);
+const libTab = group => formEl.querySelector(`[data-studio-group="${group}"]`);
+
+/** Hazır ya da kayıtlı bir kartı seçer. */
+function applyItem(lib, key) {
+    const { sel, edited, items, radio, builtin, render } = LIBS[lib];
+    const saved = savedItem(lib, key);
+    Object.assign(plan, { [sel]: key, [edited]: false, [items]: saved ? saved[items].map(x => ({ ...x })) : builtin(key) });
+    const input = formEl.querySelector(`input[name="${radio}"][value="${key}"]`);
+    input.checked = true;
+    const card = input.closest(".studio-template");
+    if (card.hidden) libTab(card.dataset.group).click();
+    render();
+    paintSaveBar(lib);
 }
-function applyChannelPreset(key) {
-    plan.preset = key;
-    plan.channels = freshChannels(key);
-    renderChannels();
+
+/** Penceredeki kaydetme satırı: kayıtlı bir öğe seçiliyse onu günceller, değilse yenisini kaydeder. */
+function paintSaveBar(lib) {
+    const { sel, text } = LIBS[lib], mine = savedItem(lib, plan[sel]), box = libDialog(lib).querySelector(".studio-save");
+    const input = box.querySelector("input");
+    input.value = mine?.name ?? "";
+    input.removeAttribute("aria-invalid");
+    box.querySelector("[role=alert]").textContent = "";
+    box.querySelector("button span").textContent = t(mine ? "studio.mine.update" : `${text}.save`);
 }
+
+/** Sıfırdan bir öğeyle düzenleme penceresini açar. */
+function newItem(lib) {
+    const { sel, edited, items, radio, group, blank, render } = LIBS[lib];
+    Object.assign(plan, { [sel]: NEW_ITEM, [edited]: true, [items]: blank() });
+    for (const r of formEl.querySelectorAll(`input[name="${radio}"]`)) r.checked = false;
+    libTab(group).click();
+    render();
+    paintSaveBar(lib);
+    libDialog(lib).showModal();
+}
+
+function saveItem(lib) {
+    const { sel, items, text, pack } = LIBS[lib], box = libDialog(lib).querySelector(".studio-save"), input = box.querySelector("input");
+    const name = input.value.trim(), list = savedItems(lib), old = savedItem(lib, plan[sel]);
+    const taken = list.some(x => x.id !== old?.id && x.name.localeCompare(name, "tr", { sensitivity: "accent" }) === 0);
+    if (!name || taken) {
+        box.querySelector("[role=alert]").textContent = t(name ? `${text}.taken` : "studio.mine.needName", { name });   // bildirim pencerenin arkasında kalırdı
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        return;
+    }
+    const item = { id: old?.id ?? crypto.randomUUID(), name, [items]: plan[items].map(pack) };
+    storeItems(lib, old ? list.map(x => (x.id === old.id ? item : x)) : [...list, item]);
+    renderCards(lib);
+    applyItem(lib, `my:${item.id}`);
+    libDialog(lib).close();
+    toast(t(`${text}.saved`, { name }), { kind: "success" });
+}
+
+function removeItem(lib, id) {
+    const { sel, edited, text } = LIBS[lib], list = savedItems(lib), at = list.findIndex(x => x.id === id);
+    if (at < 0) return;
+    const [item] = list.splice(at, 1);
+    storeItems(lib, list);
+    // Silinen öğe seçiliyse içeriği formda kalır; yalnız kaydı gider.
+    if (plan[sel] === `my:${id}`) Object.assign(plan, { [sel]: NEW_ITEM, [edited]: true });
+    const repaint = () => { if (formEl?.isConnected) { renderCards(lib); paintSummaries(); paintSaveBar(lib); } };
+    repaint();
+    formEl.querySelector(`.studio-template[data-mine-new="${lib}"]`)?.focus();
+    toast(t(`${text}.removed`, { name: item.name }), {
+        kind: "undo", action: { label: t("toast.undo"), run: () => {
+            const now = savedItems(lib);
+            now.splice(at, 0, item);
+            storeItems(lib, now);
+            repaint();
+        } }
+    });
+}
+
+/** Kayıtlı öğelerin kartları ve sonda "yeni" kartı. */
+const savedCards = (lib, hidden) => {
+    const { sel, items, group, radio, text, body, art } = LIBS[lib];
+    const btn = (x, act, key, icon) => `<button type="button" class="btn btn-ghost btn-icon btn-small" data-mine-act="${act}" data-lib="${lib}" data-id="${escapeHtml(x.id)}" title="${escapeHtml(t(key))}" aria-label="${escapeHtml(`${x.name}: ${t(key)}`)}">${icon}</button>`;
+    const saved = savedItems(lib);
+    return saved.map(x => `
+        <label class="choice studio-template is-mine" data-group="${group}"${hidden ? " hidden" : ""}>
+            <input type="radio" name="${radio}" value="my:${escapeHtml(x.id)}"${plan[sel] === `my:${x.id}` ? " checked" : ""}>
+            <span class="choice-title">${escapeHtml(x.name)}</span>
+            <span class="choice-body">${escapeHtml(body(x[items]))}</span>
+            <span class="studio-mine-btns">${btn(x, "edit", "studio.mine.edit", ICONS.rename)}${btn(x, "remove", `${text}.remove`, ICONS.trash)}</span>
+            ${art(x[items])}
+        </label>`).join("") + `
+        <button type="button" class="studio-template studio-template-new" data-group="${group}" data-mine-new="${lib}"${hidden ? " hidden" : ""}>${ICONS.plus}<span>${escapeHtml(t(`${text}.new`))}</span>${saved.length ? "" : `<small>${escapeHtml(t(`${text}.empty`))}</small>`}</button>`;
+};
+function renderCards(lib) {
+    const { group } = LIBS[lib], tab = libTab(group), box = tab.closest(".sh-step-body").querySelector(".studio-templates");
+    for (const c of box.querySelectorAll(`[data-group="${group}"]`)) c.remove();
+    box.insertAdjacentHTML("beforeend", savedCards(lib, tab.getAttribute("aria-pressed") !== "true"));
+    for (const i of box.querySelectorAll("[data-grow]")) i.style.flexGrow = i.dataset.grow;
+}
+/** Düzenleme penceresinin altındaki "hazır olarak kaydet" satırı. */
+const saveBar = lib => `
+                <div class="studio-save" data-lib="${lib}">
+                    <label class="select-field"><span class="field-label">${escapeHtml(t(`${LIBS[lib].text}.name`))}</span>
+                        <input type="text" name="studio-mine-name" maxlength="40" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(t(`${LIBS[lib].text}.placeholder`))}" aria-describedby="studio-${lib}-save-error"></label>
+                    <button type="button" class="btn" data-mine-save>${ICONS.check}<span>${escapeHtml(t(`${LIBS[lib].text}.save`))}</span></button>
+                    <p class="studio-save-error" id="studio-${lib}-save-error" role="alert"></p>
+                </div>`;
 
 /** Giriş formunda numaralı bir adım: başlık, isteğe bağlı sağdaki düğme ve gövde. */
 const step = (n, title, body, tool = "") => `
@@ -341,55 +487,22 @@ export function homeMarkup() {
             <span class="choice-title">${escapeHtml(t(`studio.template.${k}`))}</span>
             <span class="choice-body">${escapeHtml(t(`studio.template.${k}.body`))}</span>
             ${strip(song.templateSections(k))}
-        </label>`)).join("");
-    const groupTabs = groups.map((g, i) => `<button type="button" data-studio-group="${g}" aria-pressed="${i === 0}">${escapeHtml(t(`studio.templateGroup.${g}`))}</button>`).join("");
-    const presetOptions = [...Object.keys(song.CHANNEL_PRESETS).map(k => option(k, `${t(`studio.chpreset.${k}`)} (${song.CHANNEL_PRESETS[k].length})`, plan.preset)), option("custom", t("studio.chan.custom"), plan.preset)].join("");
+        </label>`)).join("") + savedCards("structure", true);
+    const groupTabs = [...groups, "mine"].map((g, i) => `<button type="button" data-studio-group="${g}" aria-pressed="${i === 0}">${escapeHtml(t(`studio.templateGroup.${g}`))}</button>`).join("");
+    const lineups = ["auto", ...Object.keys(song.CHANNEL_PRESETS)].map(k => `
+        <label class="choice studio-template" data-group="ready">
+            <input type="radio" name="studio-chan-preset" value="${k}"${k === plan.preset ? " checked" : ""}>
+            <span class="choice-title">${escapeHtml(t(`studio.chpreset.${k}`))}</span>
+            <span class="choice-body">${escapeHtml(LIBS.channels.body(freshChannels(k)))}</span>
+            ${LIBS.channels.art(freshChannels(k))}
+        </label>`).join("") + savedCards("channels", true);
+    const lineupTabs = ["ready", "mychan"].map((g, i) => `<button type="button" data-studio-group="${g}" aria-pressed="${i === 0}">${escapeHtml(t(`studio.templateGroup.${g}`))}</button>`).join("");
+    const newBtn = lib => `<button type="button" class="btn btn-small btn-ghost sh-step-tool" data-mine-new="${lib}">${ICONS.plus}<span>${escapeHtml(t(`${LIBS[lib].text}.new`))}</span></button>`;
     const typeOptions = Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), "intro")).join("");
     const addKinds = kindOptions("melody");
     const editBtn = (dialog, key) => `<button type="button" class="btn btn-small btn-ghost sh-step-tool" data-studio-dialog="${dialog}">${ICONS.rename}<span>${escapeHtml(t(key))}</span></button>`;
-    return `
-        <div class="main-inner studio-home" id="studio-home">
-            <header class="sh-hero">
-                <div class="sh-hero-text">
-                    <h1>${escapeHtml(t("studio.title"))}</h1>
-                    <p>${escapeHtml(t("studio.intro"))}</p>
-                </div>
-            </header>
-            <div class="sh-layout">
-            <form id="studio-new" class="sh-new" novalidate aria-labelledby="sh-new-title">
-                <header class="sh-new-head">
-                    <h2 id="sh-new-title">${escapeHtml(t("studio.new"))}</h2>
-                    <p>${escapeHtml(t("studio.newHint"))}</p>
-                </header>
-                ${step(1, t("studio.step.sound"), `
-                    <div class="studio-fields">
-                        ${select("studio-new-style", styleOptions("pop"), t("midi.gen.style"))}
-                        ${select("studio-new-key", keyOptions(0, "major"), t("midi.gen.key"))}
-                        <label class="select-field"><span class="field-label">${escapeHtml(t("studio.tempo"))}</span>
-                            <input type="number" name="studio-new-bpm" min="40" max="240" value="${STYLES.pop.bpm}"></label>
-                        ${select("studio-new-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), "stereo")).join(""), t("studio.stereo"))}
-                    </div>
-                    <p class="sh-note studio-style-info" data-studio="style-info">${escapeHtml(styleInfo("pop"))}</p>`)}
-                ${step(2, t("studio.template"), `
-                    <div class="ws-seg studio-group-tabs" role="group" aria-label="${escapeHtml(t("studio.template"))}" data-cols="${groups.length}">${groupTabs}</div>
-                    <div class="studio-templates" role="radiogroup" aria-label="${escapeHtml(t("studio.template"))}">${templates}</div>
-                    <div class="sh-summary" data-studio="structure-summary"></div>`, editBtn("structure", "studio.structure.edit"))}
-                ${step(3, t("studio.chan"), `
-                    <label class="select-field sh-preset"><span class="field-label">${escapeHtml(t("studio.chan.preset"))}</span><select name="studio-chan-preset">${presetOptions}</select></label>
-                    <div class="sh-summary" data-studio="chan-summary"></div>`, editBtn("channels", "studio.chan.edit"))}
-                ${step(4, t("studio.creativity"), `
-                    <label class="ws-field studio-creativity"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.creativity"))}</span><output data-studio="new-creativity">${creativityText(song.GROOVE_DEFAULTS.creativity)}</output></span>
-                        <input type="range" name="studio-new-creativity" min="0" max="100" step="5" value="${song.GROOVE_DEFAULTS.creativity}"></label>
-                    <p class="sh-note">${escapeHtml(t("studio.creativityHint"))}</p>`)}
-                <footer class="sh-create">
-                    <label class="select-field studio-name"><span class="field-label">${escapeHtml(t("studio.name"))}</span>
-                        <input type="text" name="studio-name" maxlength="100" autocomplete="off" spellcheck="false" value="${escapeHtml(defaultName())}"></label>
-                    <div class="sh-create-actions">
-                        <button class="btn btn-large" type="button" data-studio-surprise title="${escapeHtml(t("studio.surpriseHint"))}">${DICE_ICON}<span>${escapeHtml(t("studio.surprise"))}</span></button>
-                        <button class="btn btn-primary btn-large" type="submit">${ICONS.plus}<span>${escapeHtml(t("studio.create"))}</span></button>
-                    </div>
-                </footer>
-            </form>
+    // Çalışma varsa liste formdan önce gelir: dar pencerede uzun formun altında kalmasın (geniş pencerede sağ sütunda).
+    const recent = `
             <aside class="sh-recent" aria-labelledby="studio-recent">
                 <header class="sh-recent-head">
                     <h2 id="studio-recent">${escapeHtml(t("studio.recent"))}</h2>
@@ -405,7 +518,55 @@ export function homeMarkup() {
                 </div>
                 <ul class="studio-list">${list.map(workCard).join("")}</ul>` : `
                 <div class="sh-empty">${ICONS.midi}<p>${escapeHtml(t("studio.empty"))}</p></div>`}
-            </aside>
+            </aside>`;
+    return `
+        <div class="main-inner studio-home" id="studio-home">
+            <header class="sh-hero">
+                <div class="sh-hero-text">
+                    <h1>${escapeHtml(t("studio.title"))}</h1>
+                    <p>${escapeHtml(t("studio.intro"))}</p>
+                </div>
+            </header>
+            <div class="sh-layout">
+            ${list.length ? recent : ""}
+            <form id="studio-new" class="sh-new" novalidate aria-labelledby="sh-new-title">
+                <header class="sh-new-head">
+                    <h2 id="sh-new-title">${escapeHtml(t("studio.new"))}</h2>
+                    <p>${escapeHtml(t("studio.newHint"))}</p>
+                </header>
+                ${step(1, t("studio.step.sound"), `
+                    <div class="studio-fields">
+                        ${select("studio-new-style", styleOptions("pop"), t("midi.gen.style"))}
+                        ${select("studio-new-key", keyOptions(0), t("midi.gen.key"))}
+                        ${select("studio-new-mode", modeOptions("pop", "major"), t("midi.gen.mode"))}
+                        <label class="select-field"><span class="field-label">${escapeHtml(t("studio.tempo"))}</span>
+                            <input type="number" name="studio-new-bpm" min="40" max="240" value="${STYLES.pop.bpm}"></label>
+                        ${select("studio-new-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), "stereo")).join(""), t("studio.stereo"))}
+                    </div>
+                    <p class="sh-note studio-style-info" data-studio="style-info">${escapeHtml(styleInfo("pop"))}</p>`)}
+                ${step(2, t("studio.template"), `
+                    <div class="ws-seg studio-group-tabs" role="group" aria-label="${escapeHtml(t("studio.template"))}" data-cols="${groups.length + 1}">${groupTabs}</div>
+                    <div class="studio-templates" role="radiogroup" aria-label="${escapeHtml(t("studio.template"))}">${templates}</div>
+                    <div class="sh-summary" data-studio="structure-summary"></div>`,
+                    newBtn("structure") + editBtn("structure", "studio.structure.edit"))}
+                ${step(3, t("studio.chan"), `
+                    <div class="ws-seg sh-lineup-tabs" role="group" aria-label="${escapeHtml(t("studio.chan.preset"))}" data-cols="2">${lineupTabs}</div>
+                    <div class="studio-templates" role="radiogroup" aria-label="${escapeHtml(t("studio.chan.preset"))}">${lineups}</div>
+                    <div class="sh-summary" data-studio="chan-summary"></div>`, newBtn("channels") + editBtn("channels", "studio.chan.edit"))}
+                ${step(4, t("studio.creativity"), `
+                    <label class="ws-field studio-creativity"><span class="ws-field-head"><span class="visually-hidden">${escapeHtml(t("studio.creativity"))}</span><output data-studio="new-creativity">${creativityText(song.GROOVE_DEFAULTS.creativity)}</output></span>
+                        <input type="range" name="studio-new-creativity" min="0" max="100" step="5" value="${song.GROOVE_DEFAULTS.creativity}"></label>
+                    <p class="sh-note">${escapeHtml(t("studio.creativityHint"))}</p>`)}
+                <footer class="sh-create">
+                    <label class="select-field studio-name"><span class="field-label">${escapeHtml(t("studio.name"))}</span>
+                        <input type="text" name="studio-name" maxlength="100" autocomplete="off" spellcheck="false" value="${escapeHtml(defaultName())}"></label>
+                    <div class="sh-create-actions">
+                        <button class="btn btn-large" type="button" data-studio-surprise title="${escapeHtml(t("studio.surpriseHint"))}">${DICE_ICON}<span>${escapeHtml(t("studio.surprise"))}</span></button>
+                        <button class="btn btn-primary btn-large" type="submit">${ICONS.plus}<span>${escapeHtml(t("studio.create"))}</span></button>
+                    </div>
+                </footer>
+            </form>
+            ${list.length ? "" : recent}
             </div>
             <dialog id="studio-structure-dialog" class="dialog dialog-wide dialog-chart" aria-labelledby="studio-structure-title">
                 <h2 id="studio-structure-title" class="dialog-title">${escapeHtml(t("studio.structure.edit"))}</h2>
@@ -421,7 +582,7 @@ export function homeMarkup() {
                             <button type="button" class="btn" data-plan-add>${ICONS.plus}<span>${escapeHtml(t("studio.plan.add"))}</span></button>
                         </div>
                     </div>
-                </div>
+                </div>${saveBar("structure")}
                 <div class="dialog-actions"><button type="button" class="btn btn-primary" data-studio-close>${escapeHtml(t("studio.setup.done"))}</button></div>
             </dialog>
             <dialog id="studio-channels-dialog" class="dialog dialog-wide dialog-chart" aria-labelledby="studio-channels-title">
@@ -433,7 +594,7 @@ export function homeMarkup() {
                         <label class="select-field"><span class="field-label">${escapeHtml(t("studio.chan.addKind"))}</span><select name="studio-chan-add-kind">${addKinds}</select></label>
                         <button type="button" class="btn" data-chan-add>${ICONS.plus}<span>${escapeHtml(t("studio.chan.add"))}</span></button>
                     </div>
-                </div>
+                </div>${saveBar("channels")}
                 <div class="dialog-actions"><button type="button" class="btn btn-primary" data-studio-close>${escapeHtml(t("studio.setup.done"))}</button></div>
             </dialog>
         </div>`;
@@ -597,13 +758,29 @@ export function bindHome(root) {
     for (const i of root.querySelectorAll("[data-grow]")) i.style.flexGrow = i.dataset.grow;
     const form = root.querySelector("#studio-new");
     bindBuilder(root);
-    form.addEventListener("input", e => { if (e.target.name === "studio-name") e.target.removeAttribute("aria-invalid"); });
+    form.addEventListener("input", e => { if (["studio-name", "studio-new-bpm"].includes(e.target.name)) e.target.removeAttribute("aria-invalid"); });
     const applyStyle = style => {
         form.elements["studio-new-bpm"].value = String(STYLES[style].bpm);
-        form.elements["studio-new-key"].value = `${form.elements["studio-new-key"].value.split(":")[0]}:${STYLES[style].mode}`;
+        form.elements["studio-new-bpm"].removeAttribute("aria-invalid");
+        form.elements["studio-new-mode"].innerHTML = modeOptions(style, STYLES[style].mode);
         form.querySelector('[data-studio="style-info"]').textContent = styleInfo(style);
+        // "Tarza göre" dizilimi ve kartı seçilen tarzı izler; elle değiştirilmiş kanallara dokunulmaz.
+        plan.style = style;
+        if (plan.preset === "auto" && !plan.chanEdited) plan.channels = freshChannels("auto");
+        const card = form.querySelector('input[name="studio-chan-preset"][value="auto"]').closest(".studio-template");
+        card.querySelector(".choice-body").textContent = LIBS.channels.body(freshChannels("auto"));
+        card.querySelector(".ws-strip").outerHTML = LIBS.channels.art(freshChannels("auto"));
+        renderChannels();
     };
-    form.addEventListener("change", e => { if (e.target.name === "studio-new-style") applyStyle(e.target.value); });
+    form.addEventListener("change", e => {
+        if (e.target.name === "studio-new-style") applyStyle(e.target.value);
+        const mood = e.target.name === "studio-template" && song.MOODS[e.target.value];
+        if (!mood) return;
+        form.elements["studio-new-style"].value = mood.style;
+        applyStyle(mood.style);
+        form.elements["studio-new-bpm"].value = String(mood.bpm);
+        form.elements["studio-new-mode"].value = mood.mode;
+    });
     form.addEventListener("input", e => {
         if (e.target.name === "studio-new-creativity") form.querySelector('[data-studio="new-creativity"]').textContent = creativityText(e.target.value);
     });
@@ -613,10 +790,10 @@ export function bindHome(root) {
         const style = any(STYLE_KEYS);
         form.elements["studio-new-style"].value = style;
         applyStyle(style);
-        form.elements["studio-new-key"].value = `${Math.floor(Math.random() * 12)}:${STYLES[style].mode}`;
+        form.elements["studio-new-key"].value = String(Math.floor(Math.random() * 12));
         form.elements["studio-new-bpm"].value = String(Math.min(240, Math.max(40, STYLES[style].bpm + any([-6, -3, 0, 0, 3, 6]))));
-        applyTemplate(any(Object.keys(song.TEMPLATES).filter(k => !["blank", "loop", "jingle"].includes(k))));
-        applyChannelPreset(any(["quartet", "quartet", "band", "rock", "lofi", "electronic"]));
+        applyItem("structure", any(Object.keys(song.TEMPLATES).filter(k => !["blank", "loop", "jingle"].includes(k))));
+        applyItem("channels", "auto");
         form.elements["studio-new-creativity"].value = String(50 + 5 * Math.floor(Math.random() * 11));   // sürpriz: orta ve üstü
         create(form).catch(report);
     });
@@ -637,9 +814,14 @@ async function create(form) {
         return;
     }
     const bpm = Number(form.elements["studio-new-bpm"].value);
-    if (!(bpm >= 40 && bpm <= 240)) { toast(t("midi.tempo.range"), { error: true }); return; }
+    if (!(bpm >= 40 && bpm <= 240)) {
+        toast(t("midi.tempo.range"), { error: true });
+        form.elements["studio-new-bpm"].setAttribute("aria-invalid", "true");
+        form.elements["studio-new-bpm"].focus();
+        return;
+    }
     const template = plan.template;
-    const [key, mode] = form.elements["studio-new-key"].value.split(":");
+    const key = form.elements["studio-new-key"].value, mode = form.elements["studio-new-mode"].value;
     const arrangement = song.createArrangement({ template, style: form.elements["studio-new-style"].value, key: Number(key), mode, sections: plan.sections.map(x => ({ ...x })), channels: resolvedChannels(), creativity: Number(form.elements["studio-new-creativity"].value), stereo: form.elements["studio-new-stereo"].value !== "mono" });
     busy = true;
     try {
@@ -775,13 +957,14 @@ export function mount(el, project) {
                     <div class="ws-readout ws-scrub" data-studio-scrub="bars" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.position"))}</span><output data-studio="bars">1.1.1.000</output></div>
                     <div class="ws-readout ws-scrub" data-studio-scrub="time" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.time"))}</span><output data-studio="time">${formatClock(0)}</output></div>
                     <label class="ws-readout"><span class="ws-cap">BPM</span><input type="number" name="studio-bpm" min="40" max="240" step="0.01" value="${bpmOf(project)}"></label>
-                    <label class="ws-readout ws-readout-key"><span class="ws-cap">${escapeHtml(t("midi.gen.key"))}</span><select name="studio-key">${keyOptions(project.arrangement.key, project.arrangement.mode)}</select></label>
+                    <label class="ws-readout ws-readout-key"><span class="ws-cap">${escapeHtml(t("midi.gen.key"))}</span><select name="studio-key">${keyOptions(project.arrangement.key)}</select></label>
+                    <label class="ws-readout ws-readout-key"><span class="ws-cap">${escapeHtml(t("midi.gen.mode"))}</span><select name="studio-mode">${modeOptions(project.arrangement.style, project.arrangement.mode)}</select></label>
                 </div>
             </div>
             <div class="ws-end">
                 <button type="button" class="btn btn-ghost btn-icon" data-action="undo">${ICONS.undo}</button>
                 <button type="button" class="btn btn-ghost btn-icon" data-action="redo">${ICONS.redo}</button>
-                <button type="button" class="btn btn-primary" data-studio-action="export" data-studio="export" aria-haspopup="menu">${ICONS.download}<span>${escapeHtml(t("studio.export"))}</span></button>
+                <button type="button" class="btn" data-studio-action="export" data-studio="export" aria-haspopup="menu">${ICONS.download}<span>${escapeHtml(t("studio.export"))}</span></button>
             </div>
             <input type="range" class="seek-slider ws-seek" name="studio-seek" data-studio="seek" min="0" max="1" step="0.01" value="0" aria-label="${escapeHtml(t("studio.seek"))}">
         </header>
@@ -807,11 +990,21 @@ export function mount(el, project) {
                 <div class="ws-scroll" data-studio="timeline"></div>
             </section>
             <aside class="ws-inspector" data-studio="inspector" aria-label="${escapeHtml(t("studio.inspector"))}"></aside>
-        </div>`;
+        </div>
+        <dialog class="dialog dialog-wide dialog-chart ws-chord-dialog" data-studio="chord-dialog" aria-labelledby="studio-chord-title">
+            <h2 id="studio-chord-title" class="dialog-title"></h2>
+            <p class="ws-note">${escapeHtml(t("studio.chords.tip"))}</p>
+            <div class="ws-chord-tools">
+                <label class="select-field"><span class="field-label">${escapeHtml(t("studio.chords.sizeAll"))}</span><select name="studio-chord-size-all">${option("", "—", "")}${[1, 2, 3, 4].map(n => option(n, t("studio.chords.sizeN", { n }), "")).join("")}</select></label>
+                <button type="button" class="btn" data-studio-action="chords-auto" data-focus="dlg-chords-auto">${WAND_ICON}<span>${escapeHtml(t("studio.chords.auto"))}</span></button>
+            </div>
+            <div class="ws-chord-grid" data-studio="chord-bars"></div>
+            <div class="dialog-actions"><button type="button" class="btn btn-primary" data-studio-action="chords-close">${escapeHtml(t("studio.chords.done"))}</button></div>
+        </dialog>`;
     el.addEventListener("dblclick", e => { if (e.target.id === "project-title") host.rename(); });
     el.addEventListener("keydown", onKey);
     el.addEventListener("focusin", onFocusIn);
-    attachChordMenu({ root: el, host: document.body, selector: 'input[name="studio-bar"]', keyMode: () => current().arrangement, onPick: pickChord });
+    attachChordMenu({ root: el, host: el.querySelector('[data-studio="chord-dialog"]'), hint: "studio.chords.menuHint", selector: 'input[name="studio-bar"]', keyMode: () => current().arrangement, onPick: pickChord });
     el.addEventListener("focusout", onFocusOut);
     el.addEventListener("input", onInput);
     el.addEventListener("pointerdown", onScrub);
@@ -966,10 +1159,12 @@ function render(project = current()) {
     const typing = active?.name === "studio-bar" ? { value: active.value, from: active.selectionStart, to: active.selectionEnd } : null;
     painting = true;
     renderSummary(project);
-    ws.querySelector('[name="studio-key"]').value = `${project.arrangement.key}:${project.arrangement.mode}`;
+    ws.querySelector('[name="studio-key"]').value = String(project.arrangement.key);
+    ws.querySelector('[name="studio-mode"]').innerHTML = modeOptions(project.arrangement.style, project.arrangement.mode);
     ws.querySelector('[data-studio-action="add"]').disabled = project.arrangement.sections.length >= MAX_SECTIONS;
     renderTimeline();
     renderInspector();
+    renderChordDialog();
     const next = focus ? ws.querySelector(`[data-focus="${focus}"]`) : null;
     next?.focus({ preventScroll: true });
     if (next && typing) {
@@ -1032,11 +1227,14 @@ function renderTimeline() {
             <span class="ws-label">${escapeHtml(t("studio.sections"))}</span>${heads}
             <span class="ws-label">${escapeHtml(t("studio.ruler"))}</span>${rulers}
             ${rows}
+            <div class="ws-track-add"><button type="button" class="btn btn-ghost btn-small" data-studio-action="channel-add" data-focus="channel-add" aria-haspopup="menu">${ICONS.plus}<span>${escapeHtml(t("studio.chan.add"))}</span></button></div>
             <span class="ws-label">${escapeHtml(t("studio.chords"))}</span>${chords}
             <i class="ws-playhead" aria-hidden="true"></i>
         </div>`;
     // CSP satır içi style özniteliğine izin vermez; ölçüler CSSOM ile verilir.
     box.querySelector(".ws-grid").style.gridTemplateColumns = `var(--ws-head) ${arr.sections.map(s => `minmax(${Math.max(72, s.bars * 11)}px, ${s.bars}fr)`).join(" ")}`;
+    // Az kanalda satırlar yükselir: panelin altı boş kalmaz, klip önizlemeleri okunur.
+    box.querySelector(".ws-grid").style.setProperty("--clip-h", `${Math.min(96, Math.max(64, Math.floor(344 / song.displayParts(arr).length)))}px`);
     for (const r of box.querySelectorAll(".ws-ruler")) r.style.setProperty("--bars", r.dataset.bars);
     box.scrollLeft = scroll;
     if (focus) box.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
@@ -1052,7 +1250,7 @@ function fitInspector() {
     const arrange = ws?.querySelector(".ws-arrange"), grid = arrange?.querySelector(".ws-grid");
     if (!grid) return;
     const scroll = arrange.querySelector(".ws-scroll");
-    const natural = arrange.querySelector(".ws-arrange-head").offsetHeight + grid.offsetHeight + scroll.offsetHeight - scroll.clientHeight + 2;
+    const natural = arrange.querySelector(".ws-arrange-head").offsetHeight + grid.offsetHeight + scroll.offsetHeight - scroll.clientHeight;
     ws.style.setProperty("--ws-arr-h", `${natural}px`);
 }
 
@@ -1103,21 +1301,28 @@ const chartText = bars => {
 
 /* ---------------- Akor yazımı (Band-in-a-Box gibi) ---------------- */
 
-/** Boş ilk yarının sürdüreceği akor: önceki ölçülerde en son yazılan, yoksa tonik. */
+/** Boş ilk hücrenin sürdüreceği akor: önceki ölçülerde en son yazılan, yoksa tonik. */
 function heldChord(arr, bars, index) {
     for (let i = index - 1; i >= 0; i--) {
         const chords = bars[i].replace(/%/g, "").trim().split(/\s+/).filter(Boolean);
         if (chords.length) return chords.at(-1);
     }
-    return KEY_NAMES[arr.key] + (arr.mode === "minor" ? "m" : "");
+    return KEY_NAMES[arr.key] + (isMinorMode(arr.mode) ? "m" : "");
 }
+
+/** Hücre boş ya da tek bir tanınan akor olabilir. */
+const validCell = text => !text.trim() || Boolean(parseChord(text.trim()));
+const tidyCell = text => formatChord(text.trim()) ?? text.trim();
+const cellsOf = (section, bar) => [...ws.querySelectorAll(`input[name="studio-bar"][data-bar="${bar}"]`)];
+/** Ölçünün gösterilen hücre sayısı: yazının gerektirdiği ya da elle seçilen (büyük olan). */
+const sizeOf = (section, bar, text) => Math.max(barCells(text), chordSizes.get(`${section.id}:${bar}`) ?? 2);
 
 /** Hücreden çıkarken (ya da Enter'da) yazımı düzeltir ve ölçüyü sıraya alır. */
 function commitCell(input) {
     input.value = tidyCell(input.value);
     if (input.value === input.dataset.saved && !chordEdits.size) return;
-    const cells = [...input.parentElement.querySelectorAll("input")];
     const { section } = selection(current().arrangement);
+    const cells = cellsOf(section, input.dataset.bar);
     const key = `${section.id}:${input.dataset.bar}`;
     if (cells.every(c => c.value === c.dataset.saved)) { chordEdits.delete(key); return; }
     chordEdits.set(key, cells.map(c => c.value));
@@ -1146,7 +1351,7 @@ async function flushChords() {
                     const s = a.sections[i], bars = chordBars(s);
                     for (const [k, cells] of ready.filter(([k]) => k.startsWith(`${s.id}:`)).sort((x, y) => x[0].split(":")[1] - y[0].split(":")[1])) {
                         const bar = Number(k.split(":")[1]);
-                        if (bar < bars.length) bars[bar] = halvesToBars([cells], heldChord(a, bars, bar))[0];
+                        if (bar < bars.length) bars[bar] = cellsToBar(cells, heldChord(a, bars, bar));
                     }
                     s.chords = chartText(bars);
                 }
@@ -1156,11 +1361,11 @@ async function flushChords() {
     } finally { flushing = false; }
 }
 
-/** Akor menüsünden seçilen akoru hücreye yazar; Shift ikinci akor olarak ekler. */
-function pickChord(cell, chord, append) {
+/** Akor menüsünden seçilen akoru hücreye yazar ve sonraki hücreye geçer. */
+function pickChord(cell, chord) {
     const cells = [...ws.querySelectorAll('input[name="studio-bar"]')];
-    const next = append ? null : cells[cells.indexOf(cell) + 1];
-    insertChord(cell, chord, append);
+    const next = cells[cells.indexOf(cell) + 1];
+    insertChord(cell, chord, false);
     if (next) next.focus();   // hücreden çıkış yazımı işler
     else commitCell(cell);
 }
@@ -1172,7 +1377,15 @@ function onFocusOut(e) { if (!painting && e.target.name === "studio-bar" && e.ta
 function onCellKey(e) {
     const cells = [...ws.querySelectorAll('input[name="studio-bar"]')], i = cells.indexOf(e.target);
     const { selectionStart: from, selectionEnd: to, value } = e.target;
-    const step = e.key === "Enter" ? 1 : e.key === "ArrowUp" ? -4 : e.key === "ArrowDown" ? 4
+    const row = e.key === "ArrowUp" ? -4 : e.key === "ArrowDown" ? 4 : 0;
+    if (row) {   // aynı hücre sırası, dört ölçülük satırın üstü/altı
+        e.preventDefault();
+        const bar = Number(e.target.dataset.bar), at = cells.filter(c => c.dataset.bar === e.target.dataset.bar).indexOf(e.target);
+        const list = cells.filter(c => Number(c.dataset.bar) === bar + row);
+        list[Math.min(at, list.length - 1)]?.focus();
+        return;
+    }
+    const step = e.key === "Enter" ? 1
         : e.key === "ArrowLeft" && from === 0 ? -1 : e.key === "ArrowRight" && to === value.length ? 1 : 0;
     if (!step) return;
     e.preventDefault();
@@ -1180,13 +1393,54 @@ function onCellKey(e) {
     else if (e.key === "Enter") commitCell(e.target);
 }
 
+/** Seçili bölümün akor penceresi: her ölçü 1-4 akorluk; denetçi yalnız özeti gösterir. */
+function renderChordDialog() {
+    const box = ws.querySelector('[data-studio="chord-bars"]');
+    const arr = current().arrangement;
+    const { index, section: sec } = selection(arr);
+    const first = arr.sections.slice(0, index).reduce((n, s) => n + s.bars, 1);
+    ws.querySelector("#studio-chord-title").textContent = `${sectionName(arr.sections, index)} · ${t("studio.chords")}`;
+    const scroll = box.scrollTop;
+    box.innerHTML = chordBars(sec).map((c, i) => {
+        const typed = chordEdits.get(`${sec.id}:${i}`);
+        const size = typed?.length ?? sizeOf(sec, i, c);
+        const saved = barToCells(c, size);
+        return `
+        <div class="ws-chord-bar">
+            <header><span>${first + i}</span>
+                <select name="studio-chord-size" data-bar="${i}" data-focus="size-${i}" aria-label="${escapeHtml(t("studio.chords.sizeBar", { n: first + i }))}">${[1, 2, 3, 4].map(n => option(n, t("studio.chords.sizeN", { n }), size)).join("")}</select></header>
+            <div class="ws-chord-cells">${saved.map((value, h) => {
+                const text = typed?.[h] ?? value;
+                return `<input type="text" name="studio-bar" data-bar="${i}" data-focus="bar-${i}-${h}" data-saved="${escapeHtml(value)}" value="${escapeHtml(text)}" maxlength="12" spellcheck="false" autocomplete="off"
+                    aria-label="${escapeHtml(t("studio.chords.cell", { bar: first + i, n: h + 1 }))}" aria-invalid="${!validCell(text)}">`;
+            }).join("")}</div>
+        </div>`;
+    }).join("");
+    box.scrollTop = scroll;
+}
+
+/** Bir ölçünün (bar) ya da bölümün bütün ölçülerinin akor sayısını değiştirir; azaltmak fazla akorları siler. */
+async function resizeBars(size, only) {
+    const { section } = selection(current().arrangement);
+    const id = section.id, list = only === undefined ? [...Array(section.bars).keys()] : [only];
+    for (const bar of list) { chordSizes.set(`${id}:${bar}`, size); chordEdits.delete(`${id}:${bar}`); }
+    const shrink = bars => list.filter(i => barCells(bars[i]) > size);
+    if (!shrink(chordBars(section)).length) { render(); return; }
+    const index = current().arrangement.sections.findIndex(s => s.id === id);
+    await change(a => {
+        const s = a.sections[index], bars = chordBars(s);
+        for (const i of shrink(bars)) bars[i] = cellsToBar(barToCells(bars[i], size), heldChord(a, bars, i));
+        s.chords = chartText(bars);
+    }, generateInto([index], HARMONIC));
+}
+
 function renderInspector() {
     const arr = current().arrangement;
     const { index, section: sec, part } = selection(arr);
     const box = ws.querySelector('[data-studio="inspector"]');
     const scroll = box.scrollTop;
-    const act = (action, label, { icon = "", disabled = false, cls = "", title = "" } = {}) =>
-        `<button type="button" class="btn btn-small ${cls}" data-studio-action="${action}" data-focus="act-${action}"${title ? ` title="${escapeHtml(t(title))}"` : ""}${disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(t(label))}</span></button>`;
+    const act = (action, label, { icon = "", disabled = false, cls = "", title = "", vars } = {}) =>
+        `<button type="button" class="btn btn-small ${cls}" data-studio-action="${action}" data-focus="act-${action}"${title ? ` title="${escapeHtml(t(title))}"` : ""}${disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(t(label, vars))}</span></button>`;
     const tabs = ["section", "part", "song"].map(k => `<button type="button" role="tab" class="ws-tab" data-studio-tab="${k}" data-focus="tab-${k}" aria-selected="${tab === k}">${escapeHtml(t(`studio.tab.${k}`))}</button>`).join("");
     /** Denetçide başlıklı bir grup; başlığın sağında isteğe bağlı bir düğme. */
     const groupBox = (title, body, tool = "") => `
@@ -1197,8 +1451,7 @@ function renderInspector() {
     /** Seçili öğenin kimlik başlığı: renk, ad ve kısa bilgi. */
     const context = (attrs, name, info) => `
         <header class="ws-ctx" ${attrs}>
-            <span class="ws-ctx-mark" aria-hidden="true"></span>
-            <div class="ws-ctx-text"><h3>${escapeHtml(name)}</h3><span>${escapeHtml(info)}</span></div>
+            <h3>${escapeHtml(name)}</h3><span>${escapeHtml(info)}</span>
         </header>`;
 
     const sectionPane = () => {
@@ -1216,17 +1469,11 @@ function renderInspector() {
                     `<button type="button" data-studio-energy="${n}" data-focus="energy-${n}" aria-pressed="${sec.energy === n}">${energyMeter(n, true)}<span>${escapeHtml(t(`studio.energy.${n}`))}</span></button>`).join("")}</div>
             </div>`)}
         ${groupBox(t("studio.chords"), `
-            <div class="ws-chord-grid">${chordBars(sec).map((c, i) => {
-                const saved = barToHalves(c.replace(/%/g, "")), typed = chordEdits.get(`${sec.id}:${i}`) ?? saved;
-                return `
-                <div class="ws-chord-bar"><span>${first + i}</span>${[0, 1].map(h => `
-                    <input type="text" name="studio-bar" data-bar="${i}" data-focus="bar-${i}-${h}" data-saved="${escapeHtml(saved[h])}" value="${escapeHtml(typed[h])}" maxlength="24" spellcheck="false" autocomplete="off"
-                        aria-label="${escapeHtml(t(`midi.gen.chart.beat${h * 2 + 1}`, { n: i + 1 }))}" aria-invalid="${!validCell(typed[h])}">`).join("")}
-                </div>`;
-            }).join("")}</div>
-            <p class="ws-note">${escapeHtml(t("studio.chords.tip"))}</p>`, act("chords-auto", "studio.chords.auto", { icon: WAND_ICON, cls: "btn-ghost" }))}
+            <div class="ws-chord-preview">${chordBars(sec).map((c, i) =>
+                `<span><small>${first + i}</small>${escapeHtml(c.replace(/%/g, "").trim() || "%")}</span>`).join("")}</div>
+            <div class="ws-actions">${act("chords-edit", "studio.chords.edit", { cls: "is-wide" })}</div>`)}
         ${part && sec.parts[part] ? groupBox(t("studio.clipTitle", { part: partName(arr, part) }), `
-            <div class="ws-actions">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost is-danger" })}</div>`) : ""}
+            <div class="ws-actions">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo, cls: "is-wide" })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost is-danger is-wide" })}</div>`) : ""}
         ${groupBox(t("studio.insp.generate"), `
             <div class="ws-actions">
                 ${act("listen", "studio.listen", { icon: ICONS.play, cls: "is-wide" })}
@@ -1255,7 +1502,8 @@ function renderInspector() {
         ${groupBox(t("studio.step.sound"), `
             <div class="ws-fields">
                 ${select("studio-style", styleOptions(arr.style), t("midi.gen.style"))}
-                ${select("studio-key", keyOptions(arr.key, arr.mode), t("midi.gen.key"))}
+                ${select("studio-key", keyOptions(arr.key), t("midi.gen.key"))}
+                ${select("studio-mode", modeOptions(arr.style, arr.mode), t("midi.gen.mode"))}
             </div>
             <p class="ws-note">${escapeHtml(styleInfo(arr.style))}</p>`)}
         ${groupBox(t("studio.groove"), `
@@ -1272,10 +1520,10 @@ function renderInspector() {
             ${select("studio-texture", ["mono", "poly"].map(k => option(k, t(`midi.gen.texture.${k}`), arr.texture)).join(""), t("midi.gen.texture"))}
             <label class="check"><input type="checkbox" name="studio-expression" data-focus="expression"${arr.expression ? " checked" : ""}><span>${escapeHtml(t("midi.gen.expr"))}</span></label>`)}
         ${groupBox(t("studio.stereo"), `
-            ${select("studio-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), arr.stereo ? "stereo" : "mono")).join(""), t("studio.stereo"))}
+            <select name="studio-stereo" data-focus="studio-stereo" aria-label="${escapeHtml(t("studio.stereo"))}">${["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), arr.stereo ? "stereo" : "mono")).join("")}</select>
             <p class="ws-note">${escapeHtml(t("studio.stereoHint"))}</p>`)}
         ${groupBox("", `
-            <div class="ws-actions">${act("generate-all", "studio.generateAll", { icon: ICONS.redo, cls: "btn-primary is-wide" })}</div>
+            <div class="ws-actions">${act("generate-all", "studio.generateAll", { icon: ICONS.redo, cls: "is-wide" })}</div>
             <p class="ws-note">${escapeHtml(t("studio.songHint"))}</p>`)}`;
     const partPane = () => {
         const P = partNow(arr), role = song.roleOf(arr, P), opts = song.partOpts(arr, P), name = partName(arr, P);
@@ -1286,8 +1534,11 @@ function renderInspector() {
             : seg("part", order.map(k => [k, partName(arr, k)]), P, "studio.part");
         const clips = arr.sections.filter(s => s.parts[P]).length;
         return `
-        ${groupBox("", picker)}
-        ${context(`data-part="${P}" data-role="${role}"`, name, `${t(`midi.gen.part.${role}`)} · ${t("studio.insp.clips", { n: clips, total: arr.sections.length })}`)}
+        ${groupBox("", `${picker}<p class="ws-note">${escapeHtml(t("studio.insp.clips", { n: clips, total: arr.sections.length }))}</p>
+            <div class="ws-actions">
+                ${act("channel-add", "studio.chan.add", { icon: ICONS.plus })}
+                ${act("channel-remove", "studio.chan.delete", { icon: ICONS.trash, cls: "btn-ghost is-danger", disabled: order.length < 2 })}
+            </div>`)}
         ${groupBox(t(role === "drums" ? "midi.instrument.drums" : "midi.instrument"), `
             <div class="ws-inline">
                 <select name="studio-part-inst" data-part="${P}" data-focus="part-inst" aria-label="${escapeHtml(t("midi.instrument.for", { track: name }))}">${instOptions(role, arr.parts[P].instrument)}</select>
@@ -1301,6 +1552,7 @@ function renderInspector() {
             <div class="ws-actions">
                 ${act("part-regenerate", "studio.partRegenerate", { icon: ICONS.redo, cls: "is-wide" })}
                 ${act("part-variation", "studio.partVariation", { icon: DICE_ICON, cls: "is-wide" })}
+                ${act("part-variation-here", "studio.partVariationHere", { icon: DICE_ICON, cls: "is-wide", disabled: !sec.parts[P], vars: { section: sectionName(arr.sections, index) } })}
             </div>
             <p class="ws-note">${escapeHtml(t(role === "melody" ? "studio.partHint.melody" : "studio.partHint"))}</p>`)}`;
     };
@@ -1369,17 +1621,125 @@ async function change(mutate, notes) {
         }
         const saved = await saveArrangement(id, next);
         if (after.size) await midi.writeNotes(id, after);
+        // Yalnız nota ya da uzunluk değişince düzenleyici yeniden kurulur: yoksa çalma boşuna kesilir.
+        const rebuild = after.size || next.sections.length !== prev.sections.length || song.totalBars(next.sections) !== song.totalBars(prev.sections);
         const restore = async (arr, map) => {
             await saveArrangement(id, arr);
             if (map.size) await midi.writeNotes(id, map);
+            await applyInstruments(id);
             render();
-            redrawEditor(id);
+            if (rebuild) redrawEditor(id);
         };
         history.record({ projectId: id, label: t("studio.history"), undo: () => restore(prev, before), redo: () => restore(saved, after) });
         render();
-        if (after.size || next.sections.length !== prev.sections.length || song.totalBars(next.sections) !== song.totalBars(prev.sections)) redrawEditor(id);
+        if (rebuild) redrawEditor(id);
         return true;
     } finally { busy = false; }
+}
+
+/* ---------------- Kanal ekleme ve silme ---------------- */
+
+/** Silinen ya da geri alınan izi eski anahtarıyla yerine koyar. */
+async function putTrack(id, tr) {
+    const out = await api.midi.addTrack(id, { name: tr.name, instrument: tr.instrument, drum: tr.drum === true, notes: tr.notes, empty: true },
+        { key: tr.key, ...(tr.group ? { group: { id: tr.group } } : {}) });
+    if (out.error) throw new Error(out.message);
+    host.onProjectUpdated(out.project);
+    return out.key;
+}
+const dropTrack = async (id, key) => host.onProjectUpdated(await api.midi.update(id, { removeTracks: [key] }));
+
+/** Kanal listesi değişince iz, düzenleme ve düzenleyici birlikte yenilenir. */
+async function showChannels(id) {
+    await applyInstruments(id);
+    render();
+    redrawEditor(id);
+}
+
+/** Kanal değişikliğini tek geri alınabilir adım olarak uygular. build(prev, data) → { apply, revert } | null. */
+async function channelStep(build) {
+    if (busy || !projectId) return false;
+    busy = true;
+    const id = projectId;
+    try {
+        const prev = host.getProject(id).arrangement;
+        const step = build(prev, await midi.readNotes(id));
+        if (!step) return false;
+        await step.apply();
+        history.record({
+            projectId: id, label: t("studio.history"),
+            undo: async () => { await step.revert(); await showChannels(id); },
+            redo: async () => { await step.apply(); await showChannels(id); }
+        });
+        await showChannels(id);
+        return true;
+    } finally { busy = false; }
+}
+
+function addPart(kind) {
+    const id = projectId;
+    return channelStep((prev, data) => {
+        const next = structuredClone(prev);
+        const names = new Set(song.partKeys(prev).map(k => partName(prev, k)));
+        let name = kindLabel(kind);
+        for (let n = 2; names.has(name); n++) name = `${kindLabel(kind)} ${n}`;
+        const key = song.addChannel(next, kind, name);
+        if (!key) { toast(t("studio.chan.max", { max: song.MAX_PARTS }), { error: true }); return null; }
+        const tr = {
+            name, instrument: next.parts[key].instrument, drum: song.roleOf(next, key) === "drums", notes: [],
+            group: data.tracks.find(x => Object.values(prev.parts).some(p => p.track === x.key))?.group
+        };
+        // Şarkıda nota varsa yeni kanal da çalar hâlde gelir.
+        if (data.tracks.some(x => x.notes.length)) {
+            next.sections.forEach((_, i) => { tr.notes = song.replaceRange(tr.notes, song.sectionRange(next.sections, i, data.bpm), song.buildPart(next, i, key, data.bpm)); });
+        }
+        return {
+            apply: async () => {
+                tr.key = next.parts[key].track = await putTrack(id, tr);
+                await saveArrangement(id, next);
+                partTab = key;
+                tab = "part";
+            },
+            revert: async () => { await saveArrangement(id, prev); await dropTrack(id, tr.key); }
+        };
+    });
+}
+
+function removePart(part) {
+    const id = projectId;
+    const name = partName(current().arrangement, part);
+    return channelStep((prev, data) => {
+        const next = structuredClone(prev);
+        if (!song.removeChannel(next, part)) return null;
+        const track = prev.parts[part].track;
+        const tr = data.tracks.find(x => x.key === track);
+        return {
+            apply: async () => {
+                // Anahtar yeniden kullanılır: eski sustur/solo/ses düzeyi yeni kanala geçmesin (yalnız kalan solo her şeyi sustururdu).
+                const mix = mixState();
+                localStorage.setItem(mixKey(), JSON.stringify({ mute: mix.mute.filter(k => k !== track), solo: mix.solo.filter(k => k !== track) }));
+                localStorage.removeItem(`midi.vol.${id}.${track}`);
+                await saveArrangement(id, next);
+                if (tr) await dropTrack(id, track);
+            },
+            revert: async () => {
+                if (tr) await putTrack(id, tr);
+                await saveArrangement(id, prev);
+            }
+        };
+    }).then(ok => { if (ok) toast(t("studio.chan.removed", { name }), { kind: "undo", action: { label: t("toast.undo"), run: () => history.undo()?.catch(report) } }); });
+}
+
+/** Tür listesinden kanal ekleme menüsü. */
+function openChannelMenu(btn) {
+    const r = btn.getBoundingClientRect();
+    openMenu({
+        x: r.left, y: r.bottom + 4, restoreFocus: btn, title: t("studio.chan.addKind"),
+        items: song.KIND_GROUPS.map(g => ({
+            label: t(`studio.kindgroup.${g}`),
+            submenu: Object.keys(song.CHANNEL_KINDS).filter(k => song.CHANNEL_KINDS[k].group === g).map(k => ({ label: kindLabel(k), run: () => addPart(k).catch(report) }))
+        }))
+    });
 }
 
 /** Seçili bölümlerin seçili parçalarını yeniden üretir. */
@@ -1432,12 +1792,18 @@ function runAction(action, anchor) {
         case "loop": case "metronome": return press(action);
         case "more": return openMore(anchor);
         case "export": return openExportMenu(anchor);
+        case "channel-add": return openChannelMenu(anchor);
+        case "channel-remove": return removePart(partNow(arr));
         case "generate-all":
             return change(() => {}, generateInto(arr.sections.map((_, n) => n), "all")).then(() => toast(t("studio.generated"), { kind: "info" }));
         case "regenerate": return change(() => {}, generateInto([i], "all"));
         case "variation": return varied(change(a => { const s = a.sections[at(a)]; s.seed = randomSeed(); delete s.seeds; }, generateInto([i], "all")));
         // Aynı seed aynı notaları verir: klip her basışta kendine ait yeni bir seed'le üretilir.
-        case "clip-regenerate": return varied(change(a => { const s = a.sections[at(a)]; s.seeds = { ...s.seeds, [part]: randomSeed() }; }, generateInto([i], [part])));
+        case "clip-regenerate":
+        case "part-variation-here": {
+            const P = action === "clip-regenerate" ? part : partNow(arr);
+            return varied(change(a => { const s = a.sections[at(a)]; s.seeds = { ...s.seeds, [P]: randomSeed() }; }, generateInto([i], [P])));
+        }
         case "clip-remove": return setClip(i, part, false);
         case "listen": {
             const { start, end } = song.sectionRange(arr.sections, i, bpmOf(project));
@@ -1457,6 +1823,10 @@ function runAction(action, anchor) {
                 }
             }, generateInto(arr.sections.map((_, n) => n), [P])));
         }
+        case "chords-edit":
+            return ws.querySelector('[data-studio="chord-dialog"]').showModal();
+        case "chords-close":
+            return ws.querySelector('[data-studio="chord-dialog"]').close();
         case "chords-auto":
             return change(a => { const s = a.sections[at(a)]; s.chords = song.autoChords(a, s.bars, Math.floor(Math.random() * 2 ** 31), s.type); }, generateInto([i], HARMONIC));
         case "left": return i > 0 ? moveSection(i, i - 1) : null;
@@ -1616,6 +1986,21 @@ export function handleClick(e) {
 }
 
 function onContext(e) {
+    const chan = e.target.closest("[data-studio-part-open]");
+    if (chan) {
+        e.preventDefault();
+        const part = chan.dataset.studioPartOpen, arr = current().arrangement;
+        const r = chan.getBoundingClientRect();
+        openMenu({
+            x: e.clientX || r.left, y: e.clientY || r.bottom, restoreFocus: chan, title: partName(arr, part),
+            items: [
+                { label: t("studio.partSettings", { part: partName(arr, part) }), run: () => { partTab = part; tab = "part"; render(); } },
+                "-",
+                { label: t("studio.chan.delete"), icon: ICONS.trash, danger: true, disabled: song.partKeys(arr).length < 2, run: () => removePart(part).catch(report) }
+            ]
+        });
+        return;
+    }
     const clip = e.target.closest("[data-studio-clip]");
     const head = e.target.closest("[data-studio-section]");
     if (!clip && !head) return;
@@ -1722,9 +2107,10 @@ export async function handleChange(e) {
     const { name, value } = e.target;
     const arr = current().arrangement;
     const { index } = selection(arr);
-    if (name === "studio-style" || name === "studio-key") {
+    if (name === "studio-style" || name === "studio-key" || name === "studio-mode") {
         const style = name === "studio-style" ? value : arr.style;
-        const [key, mode] = name === "studio-key" ? value.split(":") : [arr.key, STYLES[style].mode];
+        const key = name === "studio-key" ? value : arr.key;
+        const mode = name === "studio-mode" ? value : name === "studio-key" ? arr.mode : STYLES[style].mode;
         const all = arr.sections.map((_, i) => i);
         // Ton ve tarz bütün şarkıyı değiştirir: nota varsa hepsi yeni akorlarla yeniden üretilir (geri alınabilir).
         await change(a => setTone(a, style, Number(key), mode), (data, a) =>
@@ -1747,16 +2133,19 @@ export async function handleChange(e) {
         await change(a => { a.parts[P][field] = field === "octave" ? Number(value) : value; }, generateInto(arr.sections.map((_, i) => i), [P]));
     } else if (name === "studio-part-pick") { partTab = value; render();
     } else if (name === "studio-part-inst") {
-        await change(a => { a.parts[e.target.dataset.part].instrument = value; });
-        await applyInstruments(projectId);
-        audition(e.target.dataset.part);
+        const { part } = e.target.dataset;
+        // Şarkı çalıyorsa yeni ses zaten duyulur; örnek yalnız sessizken çalınır.
+        if (await setPartInstrument(part, value) && !midi.isPlaying()) audition(part);
     } else if (name === "studio-texture") await change(a => { a.texture = value; });
     else if (name === "studio-stereo") await change(a => { a.stereo = value === "stereo"; }, (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), "all")(data, a) : {}));
     else if (name === "studio-expression") await change(a => { a.expression = e.target.checked; });
-    else if (name === "studio-inst") {
-        await change(a => { a.parts[e.target.dataset.part].instrument = value; });
-        await applyInstruments(projectId);
-    } else if (name === "studio-type") await change(a => { a.sections[index].type = value; });
+    else if (name === "studio-inst") await setPartInstrument(e.target.dataset.part, value);
+    else if (name === "studio-chord-size") await resizeBars(Number(value), Number(e.target.dataset.bar));
+    else if (name === "studio-chord-size-all") {
+        e.target.value = "";
+        if (value) await resizeBars(Number(value));
+    }
+    else if (name === "studio-type") await change(a => { a.sections[index].type = value; });
     else if (name === "studio-bars") {
         const bars = Number(value);
         const id = arr.sections[index].id;
@@ -1794,7 +2183,22 @@ function setGroove(patch, parts) {
         (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), parts)(data, a) : {}));
 }
 
-/** Düzenlemede seçilen enstrümanları izlere de yazar. */
+/** Parçanın enstrümanını değiştirir. Art arda seçimler sıraya girer: kayıt sürerken yapılan seçim kaybolmaz. */
+let instQueue = Promise.resolve();
+function setPartInstrument(part, value) {
+    const id = projectId;
+    const job = instQueue.then(async () => {
+        if (projectId !== id) return false;
+        const ok = await change(a => { a.parts[part].instrument = value; });
+        if (ok) await applyInstruments(id);
+        else render();   // başka bir işlem sürüyordu: liste kayıtlı değere dönsün
+        return ok && projectId === id;
+    });
+    instQueue = job.catch(() => {});
+    return job;
+}
+
+/** Düzenlemede seçilen enstrümanları izlere de yazar; çalma kesilmez. */
 async function applyInstruments(id) {
     const arr = host.getProject(id).arrangement;
     const data = await midi.readNotes(id);
@@ -1804,6 +2208,7 @@ async function applyInstruments(id) {
         if (tr && tr.instrument !== arr.parts[part].instrument) patch[tr.key] = { instrument: arr.parts[part].instrument };
     }
     if (!Object.keys(patch).length) return;
+    const live = midi.setInstruments(id, new Map(Object.entries(patch).map(([key, p]) => [key, p.instrument])));
     host.onProjectUpdated(await api.midi.update(id, { tracks: patch }));
-    redrawEditor(id);
+    if (!live) redrawEditor(id);
 }

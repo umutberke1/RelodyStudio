@@ -197,6 +197,19 @@ test("tracks created together are grouped", async () => {
     await library.remove(made.id);
 });
 
+test("notes can be read while instruments are being saved", async () => {
+    const made = await library.createComposition({ name: "Eşzamanlı", arrangement: { sections: [{}] } });
+    const [{ key }] = (await library.readMidi(made.id)).tracks;
+    let saving = true;
+    const reader = (async () => { while (saving) await library.readMidi(made.id); })();
+    try {
+        for (let i = 0; i < 40; i++) await library.updateMidi(made.id, { tracks: { [key]: { instrument: i % 2 ? "piano" : "strings" } } });
+    } finally { saving = false; }
+    await reader;
+    assert.equal((await library.readMidi(made.id)).tracks[0].instrument, "piano");
+    await library.remove(made.id);
+});
+
 test("deleted MIDI notes are detected, restored from backup or forgotten", async () => {
     const [p] = await library.list();
     await library.setMidi(p.id, {

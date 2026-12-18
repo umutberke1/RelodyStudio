@@ -155,6 +155,20 @@ export const INSTRUMENT_KEYS = ["auto", ...Object.keys(INSTRUMENTS)];
 export const INSTRUMENT_FAMILIES = ["keys", "mallets", "guitar", "strings", "brass", "winds", "synth", "pad", "bass", "world"];
 export const instrumentFamily = k => INSTRUMENTS[k]?.family ?? null;
 
+/**
+ * Yöresel vurmalı kiti: pes vuruş (düm), tiz vuruş (tek), ka, şaklatma ve zil sesleri GM perdelerine dağıtılır.
+ * Bas davul, trampet, el çırpma, hi-hat, tef ve konga perdeleri eşlenir; tom, ride ve crash standart yoldan çalar.
+ * Bildirim yukarı taşındığı (hoisting) için DRUM_KITS'ten önce de çağrılabilir.
+ */
+function ethnic({ low, high, soft, slap, jingle }, rest) {
+    const map = {};
+    for (const [voice, pitches] of [[low, [35, 36, 64]], [high, [38, 40, 63]], [soft, [37, 62]], [slap, [39]], [jingle, [42, 44, 54, 70]]]) {
+        for (const p of pitches) map[p] = voice;
+    }
+    map[46] = { ...jingle, decay: jingle.decay * 3 };
+    return { map, ride: { cut: 7000, decay: 0.7, level: 0.25 }, crash: { cut: 5000, decay: 1.2, level: 0.35 }, ...rest };
+}
+
 // Davul kitleri (General MIDI perdeleri). kick/tom: perdesi düşen sinüs (f0 Hz, sweep başlangıç çarpanı,
 // sweepT sn, click tokmak tıkı); snare: süzülmüş gürültü + üçgen gövde; hi-hat ve ziller süzülmüş gürültü.
 // decay sn, cut Hz (süzgeç), filter highpass|bandpass, attack sn (fırça gibi yumuşak giriş).
@@ -221,7 +235,36 @@ export const DRUM_KITS = {
         tom: { scale: 1.2, decay: 0.3 },
         hat: { cut: 7500, decay: 0.05, level: 0.25 }, open: { cut: 7000, decay: 0.3, level: 0.25 },
         ride: { cut: 6500, decay: 1.5, level: 0.35 }, crash: { cut: 4500, decay: 1.6, level: 0.3 }, reverb: 0.2
-    }
+    },
+    // Türk ve Arap vurmalıları: "map" GM perdesini o çalgının sesine bağlar, böylece her davul kalıbı bu kitlerle de çalar.
+    darbuka: ethnic({
+        low: { kind: "kick", f0: 92, sweep: 1.7, sweepT: 0.025, decay: 0.38, click: 0.15, level: 1 },              // düm
+        high: { kind: "snare", cut: 3500, decay: 0.09, body: 1050, bodyEnd: 980, bodyLevel: 0.75, noise: 0.55 },   // tek
+        soft: { kind: "snare", cut: 3000, decay: 0.06, body: 780, bodyEnd: 740, bodyLevel: 0.5, noise: 0.35, level: 0.6 },   // ka
+        slap: { kind: "clap", cut: 2200, decay: 0.1, level: 0.7 },
+        jingle: { kind: "noise", cut: 7500, decay: 0.05, level: 0.22 }
+    }, { tom: { scale: 1.5, decay: 0.22 }, reverb: 0.12 }),
+    riq: ethnic({
+        low: { kind: "kick", f0: 120, sweep: 1.5, sweepT: 0.02, decay: 0.25, level: 0.85 },
+        high: { kind: "snare", cut: 6000, decay: 0.16, body: 620, bodyEnd: 590, bodyLevel: 0.45, noise: 0.8 },
+        soft: { kind: "clap", cut: 7000, decay: 0.08, level: 0.45 },
+        slap: { kind: "clap", cut: 8500, decay: 0.28, level: 0.6 },                                                // zil sallama
+        jingle: { kind: "clap", cut: 9000, decay: 0.09, level: 0.35 }
+    }, { tom: { scale: 1.4, decay: 0.25 }, reverb: 0.14 }),
+    davul: ethnic({
+        low: { kind: "kick", f0: 68, sweep: 1.9, sweepT: 0.05, decay: 0.8, click: 0.6, level: 1.1 },               // tokmak
+        high: { kind: "snare", cut: 1800, decay: 0.08, body: 330, bodyEnd: 290, bodyLevel: 0.45, noise: 1.1 },     // çubuk
+        soft: { kind: "wood", f0: 1700, decay: 0.05, level: 0.45 },                                                // kasnak
+        slap: { kind: "snare", cut: 2500, decay: 0.12, body: 280, bodyEnd: 250, bodyLevel: 0.6, noise: 0.9 },
+        jingle: { kind: "wood", f0: 2300, decay: 0.04, level: 0.2 }
+    }, { tom: { scale: 0.75, decay: 0.55 }, reverb: 0.18 }),
+    bendir: ethnic({
+        low: { kind: "kick", f0: 78, sweep: 1.35, sweepT: 0.03, decay: 0.75, level: 0.95 },
+        high: { kind: "snare", cut: 1600, decay: 0.3, body: 310, bodyEnd: 295, bodyLevel: 0.55, noise: 0.4, filter: "bandpass" },
+        soft: { kind: "snare", cut: 2200, decay: 0.14, body: 420, bodyEnd: 400, bodyLevel: 0.35, noise: 0.3, filter: "bandpass", level: 0.6 },
+        slap: { kind: "clap", cut: 1500, decay: 0.16, level: 0.6 },
+        jingle: { kind: "noise", cut: 3000, decay: 0.09, level: 0.16, filter: "bandpass" }
+    }, { tom: { scale: 0.7, decay: 0.7 }, reverb: 0.22 })
 };
 
 export const DRUM_KIT_KEYS = Object.keys(DRUM_KITS);
@@ -231,6 +274,7 @@ const KICKS = new Set([35, 36]), SNARES = new Set([37, 38, 40]), TOMS = { 41: 80
 const SKINS = { 60: [420, 0.12], 61: [310, 0.14], 62: [360, 0.05], 63: [330, 0.18], 64: [220, 0.22], 65: [520, 0.15], 66: [380, 0.2] };
 const WOODS = { 75: 2500, 76: 1900, 77: 1400 };
 function drumVoice(p, kit) {
+    if (kit.map?.[p]) return kit.map[p];
     if (KICKS.has(p)) return { kind: "kick", ...kit.kick };
     if (p === 39) return { kind: "clap", cut: 1300, decay: 0.18, level: 0.75, ...kit.clap };
     if (SNARES.has(p)) return { kind: "snare", ...kit.snare, ...(p === 37 ? { decay: 0.06, noise: 0.4 } : null) };
@@ -317,6 +361,7 @@ export function createPreview({ onEnded, context = null } = {}) {
     /** Parametreyi yalnız kısım boyunca "value" yapar; kısım notanın sonuna uzanıyorsa kuyrukta da kalır. */
     function automate(param, { from, to, open }, base, value, t0) {
         const at = x => Math.max(x, t0);
+        if (!Number.isFinite(value + from + to)) return;
         if (!open && to <= t0) return void param.setValueAtTime(base, t0);
         param.setValueAtTime(from <= t0 ? value : base, t0);
         if (from > t0) { param.setValueAtTime(base, from); param.linearRampToValueAtTime(value, from + 0.015); }
@@ -332,7 +377,7 @@ export function createPreview({ onEnded, context = null } = {}) {
             p.connect(out);
             out = p;
         }
-        if (fadeIn || fadeOut) {
+        if ((fadeIn || fadeOut) && n[2] > n[1]) {
             const g = ctx.createGain(), len = n[2] - n[1], k = 1 / Math.max(1, fadeIn + fadeOut);
             const inEnd = start + fadeIn * k * len, end = start + len, outStart = end - fadeOut * k * len;
             // Eğri parça parça doğrusal; t0 eğrinin ortasındaysa oradaki düzeyden devam edilir.
@@ -544,6 +589,8 @@ export function createPreview({ onEnded, context = null } = {}) {
     }
 
     function voice(tr, n, t0, t1, start = t0) {
+        // Bütün sesler buradan geçer: bozuk nota Web Audio'ya ulaşıp hata vermesin, konsolda iz bıraksın.
+        if (![n[0], n[1], n[2], n[3], t0, t1].every(Number.isFinite)) return void console.warn("Geçersiz nota atlandı", tr.key, n, { t0, t1, offset: run?.offset });
         if (tr.drum) return voiceDrum(tr, n, t0);
         const inst = tr.inst;
         if (!inst) return voiceBasic(tr, n, t0, t1, start);
@@ -670,6 +717,7 @@ export function createPreview({ onEnded, context = null } = {}) {
     function play({ tracks, offset, originals = [], originalLevel = 0.55, midiLevel = 1, duration, loop = null, metronome = null, offline = false, master = true }) {
         stop();
         ensure();
+        if (!Number.isFinite(offset)) { console.warn("Geçersiz oynatma konumu, baştan çalınıyor", offset); offset = 0; }
         if (!offline && ctx.state === "suspended") ctx.resume();
         const bus = ctx.createGain();
         bus.gain.value = 0.9;
@@ -693,7 +741,7 @@ export function createPreview({ onEnded, context = null } = {}) {
         const startAt = offline ? 0 : ctx.currentTime + 0.06;
         const runTracks = tracks.map(t => ({ ...channel(t, midiBus, reverb), i: firstIndex(t.notes, offset) }));
         run = {
-            bus, comp, midiBus, origBus, clickBus: bus, startAt, offset, segments: [{ startAt, offset }], tracks: runTracks,
+            bus, comp, midiBus, reverb, origBus, clickBus: bus, startAt, offset, segments: [{ startAt, offset }], tracks: runTracks,
             originals: originals.map(o => ({ ...o })), origins: [], duration, loop, metronome, beat: firstBeatIndex(metronome, offset), timer: 0
         };
         startOriginals(startAt, offset);
@@ -768,6 +816,18 @@ export function createPreview({ onEnded, context = null } = {}) {
             if (!tr) return;
             tr.enabled = on;
             tr.gain.gain.setTargetAtTime(on ? tr.volume : 0, ctx.currentTime, 0.01);
+        },
+        /** Çalarken enstrümanı değiştirir: eski ses kısılır, süren ve sıradaki notalar yenisiyle aynı yerden devam eder. */
+        setTrackInstrument(key, instrument) {
+            const i = run ? run.tracks.findIndex(t => t.key === key) : -1;
+            if (i < 0) return;
+            const old = run.tracks[i], now = ctx.currentTime;
+            // Döngünün sıradaki turu önceden kurulduysa bu turun sonu eski sesle biter, yenisi tur başında girer.
+            const at = Math.max(now, run.startAt);
+            run.tracks[i] = { ...channel({ ...old, instrument }, run.midiBus, run.reverb), i: firstIndex(old.notes, run.offset + at - run.startAt) };
+            old.gain.gain.setTargetAtTime(0, at, 0.015);
+            setTimeout(() => old.gain.disconnect(), (at - now) * 1000 + 150);
+            schedule();
         },
         setTrackVolume(key, volume) {
             const tr = run?.tracks.find(t => t.key === key);
