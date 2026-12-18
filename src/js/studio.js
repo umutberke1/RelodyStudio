@@ -17,6 +17,11 @@ const MAX_SECTIONS = 64;
 const MORE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01"/></svg>';
 const BACK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>';
 const START_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10M12.5 3.5 6.5 8l6 4.5z"/></svg>';
+const DICE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.2"/><path d="M5.5 5.5h.01M10.5 5.5h.01M8 8h.01M5.5 10.5h.01M10.5 10.5h.01" stroke-width="2.2"/></svg>';
+const KEYS_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8.5" rx="1.5"/><path d="M4 6.8h.01M6.7 6.8h.01M9.3 6.8h.01M12 6.8h.01M5 9.8h6" stroke-width="1.6"/></svg>';
+const LEFT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3.5M7 4.5 3.5 8 7 11.5"/></svg>';
+const RIGHT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9.5M9 4.5l3.5 3.5L9 11.5"/></svg>';
+const WAND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5l8-8M9 4l1.5 1.5"/><path d="M12 1.8v2.4M10.8 3h2.4M13.6 6.8v1.8M12.7 7.7h1.8M6.6 1.6v1.8M5.7 2.5h1.8"/></svg>';
 
 let host = null;            // { getProject, onProjectUpdated, compositions, open, rename, reveal, remove }
 let ws = null;              // çalışma alanı kökü (#studio-mount)
@@ -83,7 +88,15 @@ const iconBtn = (action, key, icon, extra = "") => {
     const label = escapeHtml(t(key));
     return `<button type="button" class="btn btn-ghost btn-icon" data-studio-action="${action}" title="${label}" aria-label="${label}"${extra}>${icon}</button>`;
 };
+/** "Tuş: iş · Tuş: iş" biçimindeki kısayol metnini tuş/açıklama listesine çevirir. */
+const keyList = text => `<dl class="ws-keylist">${text.split(" · ").map(item => {
+    const at = item.indexOf(": ");
+    return at < 0 ? `<dd class="ws-keylist-wide">${escapeHtml(item)}</dd>`
+        : `<dt>${item.slice(0, at).split(/\s*\+\s*/).map(k => `<kbd>${escapeHtml(k)}</kbd>`).join("+")}</dt><dd>${escapeHtml(item.slice(at + 2))}</dd>`;
+}).join("")}</dl>`;
 /** Şarkı yapısını renkli şerit olarak gösterir (giriş ekranı). Genişlikler CSSOM ile verilir (CSP). */
+/** Üç çizgili enerji göstergesi; düğme içinde yalnız süs olarak kullanılır. */
+const energyMeter = (level, decorative = false) => `<span class="ws-energy" data-level="${level}" ${decorative ? 'aria-hidden="true"' : `role="img" aria-label="${escapeHtml(`${t("studio.energy")}: ${t(`studio.energy.${level}`)}`)}"`}><i></i><i></i><i></i></span>`;
 const strip = sections => `<span class="ws-strip" aria-hidden="true">${sections.map(s => `<i data-type="${s.type}" data-grow="${s.bars}"></i>`).join("")}</span>`;
 
 /* ---------------- Giriş ekranı ---------------- */
@@ -179,11 +192,12 @@ function paintPlanSummary() {
 function paintSummaries() {
     const box = formEl.querySelector('[data-studio="structure-summary"]');
     const name = t(`studio.template.${plan.template}`) + (plan.edited ? ` (${t("studio.plan.edited")})` : "");
-    box.innerHTML = `<strong>${escapeHtml(name)}</strong> <span class="field-hint">${escapeHtml(t("studio.plan.summary", { sections: plan.sections.length, bars: song.totalBars(plan.sections) }))}</span>${strip(plan.sections)}`;
+    // Bölüm adları şeridin üstünde, kendi genişliğinde (yer yoksa gizlenir).
+    const labels = `<span class="sh-plan-names" aria-hidden="true">${plan.sections.map(s => `<i data-type="${s.type}" data-grow="${s.bars}">${escapeHtml(typeName(s.type))}</i>`).join("")}</span>`;
+    box.innerHTML = `<span class="sh-sum-line"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(t("studio.plan.summary", { sections: plan.sections.length, bars: song.totalBars(plan.sections) }))}</span></span>${labels}${strip(plan.sections)}`;
     for (const i of box.querySelectorAll("[data-grow]")) i.style.flexGrow = i.dataset.grow;
     const chans = formEl.querySelector('[data-studio="chan-summary"]');
-    const preset = plan.preset === "custom" ? t("studio.chan.custom") : t(`studio.chpreset.${plan.preset}`);
-    chans.innerHTML = `<strong>${escapeHtml(preset)}</strong> <span class="field-hint">${escapeHtml(t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS }))}</span>
+    chans.innerHTML = `<span class="sh-sum-line"><strong>${escapeHtml(t("studio.chan.used"))}</strong><span>${escapeHtml(t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS }))}</span></span>
         <span class="studio-chips">${resolvedChannels().map(c => `<span class="studio-chip" data-role="${song.CHANNEL_KINDS[c.kind].role}">${escapeHtml(c.name)}</span>`).join("")}</span>`;
 }
 function renderChannels(focus) {
@@ -293,6 +307,30 @@ function applyChannelPreset(key) {
     renderChannels();
 }
 
+/** Giriş formunda numaralı bir adım: başlık, isteğe bağlı sağdaki düğme ve gövde. */
+const step = (n, title, body, tool = "") => `
+    <section class="sh-step" aria-labelledby="sh-step-${n}">
+        <header class="sh-step-head">
+            <span class="sh-step-no" aria-hidden="true">${n}</span>
+            <h3 id="sh-step-${n}">${escapeHtml(title)}</h3>
+            ${tool}
+        </header>
+        <div class="sh-step-body">${body}</div>
+    </section>`;
+
+/** Çalışma kartı: ad ve tarih, yapı şeridi, tarz · ton · tempo. */
+const workCard = p => `
+    <li><button type="button" class="studio-item" draggable="true" data-studio-open="${p.id}" aria-haspopup="menu">
+        <span class="studio-item-top">
+            <span class="studio-item-name">${escapeHtml(p.name)}</span>
+            <span class="studio-item-date">${escapeHtml(formatDate(p.updatedAt))}</span>
+        </span>
+        ${strip(p.arrangement.sections)}
+        <span class="studio-item-meta">${escapeHtml([
+            t(`midi.gen.style.${p.arrangement.style}`), `${KEY_NAMES[p.arrangement.key]} ${t(`midi.gen.${p.arrangement.mode}`)}`, `${bpmOf(p)} BPM`
+        ].join(" · "))}</span>
+    </button></li>`;
+
 export function homeMarkup() {
     const list = ordered(host.compositions());
     resetPlan();
@@ -308,48 +346,70 @@ export function homeMarkup() {
     const presetOptions = [...Object.keys(song.CHANNEL_PRESETS).map(k => option(k, `${t(`studio.chpreset.${k}`)} (${song.CHANNEL_PRESETS[k].length})`, plan.preset)), option("custom", t("studio.chan.custom"), plan.preset)].join("");
     const typeOptions = Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), "intro")).join("");
     const addKinds = kindOptions("melody");
+    const editBtn = (dialog, key) => `<button type="button" class="btn btn-small btn-ghost sh-step-tool" data-studio-dialog="${dialog}">${ICONS.rename}<span>${escapeHtml(t(key))}</span></button>`;
     return `
         <div class="main-inner studio-home" id="studio-home">
-            <header class="studio-hero">
-                <h1>${escapeHtml(t("studio.title"))}</h1>
-                <p>${escapeHtml(t("studio.intro"))}</p>
-            </header>
-            <form id="studio-new" class="panel studio-new" novalidate>
-                <h2 class="panel-title">${escapeHtml(t("studio.new"))}</h2>
-                <div class="studio-setup">
-                    <div class="studio-setup-card">
-                        <div class="studio-setup-text"><span class="field-label">${escapeHtml(t("studio.template"))}</span><div data-studio="structure-summary"></div></div>
-                        <button type="button" class="btn" data-studio-dialog="structure">${escapeHtml(t("studio.setup.edit"))}</button>
-                    </div>
-                    <div class="studio-setup-card">
-                        <div class="studio-setup-text"><span class="field-label">${escapeHtml(t("studio.chan"))}</span><div data-studio="chan-summary"></div></div>
-                        <button type="button" class="btn" data-studio-dialog="channels">${escapeHtml(t("studio.setup.edit"))}</button>
-                    </div>
+            <header class="sh-hero">
+                <div class="sh-hero-text">
+                    <h1>${escapeHtml(t("studio.title"))}</h1>
+                    <p>${escapeHtml(t("studio.intro"))}</p>
                 </div>
-                <div class="studio-fields">
+            </header>
+            <div class="sh-layout">
+            <form id="studio-new" class="sh-new" novalidate aria-labelledby="sh-new-title">
+                <header class="sh-new-head">
+                    <h2 id="sh-new-title">${escapeHtml(t("studio.new"))}</h2>
+                    <p>${escapeHtml(t("studio.newHint"))}</p>
+                </header>
+                ${step(1, t("studio.step.sound"), `
+                    <div class="studio-fields">
+                        ${select("studio-new-style", styleOptions("pop"), t("midi.gen.style"))}
+                        ${select("studio-new-key", keyOptions(0, "major"), t("midi.gen.key"))}
+                        <label class="select-field"><span class="field-label">${escapeHtml(t("studio.tempo"))}</span>
+                            <input type="number" name="studio-new-bpm" min="40" max="240" value="${STYLES.pop.bpm}"></label>
+                        ${select("studio-new-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), "stereo")).join(""), t("studio.stereo"))}
+                    </div>
+                    <p class="sh-note studio-style-info" data-studio="style-info">${escapeHtml(styleInfo("pop"))}</p>`)}
+                ${step(2, t("studio.template"), `
+                    <div class="ws-seg studio-group-tabs" role="group" aria-label="${escapeHtml(t("studio.template"))}" data-cols="${groups.length}">${groupTabs}</div>
+                    <div class="studio-templates" role="radiogroup" aria-label="${escapeHtml(t("studio.template"))}">${templates}</div>
+                    <div class="sh-summary" data-studio="structure-summary"></div>`, editBtn("structure", "studio.structure.edit"))}
+                ${step(3, t("studio.chan"), `
+                    <label class="select-field sh-preset"><span class="field-label">${escapeHtml(t("studio.chan.preset"))}</span><select name="studio-chan-preset">${presetOptions}</select></label>
+                    <div class="sh-summary" data-studio="chan-summary"></div>`, editBtn("channels", "studio.chan.edit"))}
+                ${step(4, t("studio.creativity"), `
+                    <label class="ws-field studio-creativity"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.creativity"))}</span><output data-studio="new-creativity">${creativityText(song.GROOVE_DEFAULTS.creativity)}</output></span>
+                        <input type="range" name="studio-new-creativity" min="0" max="100" step="5" value="${song.GROOVE_DEFAULTS.creativity}"></label>
+                    <p class="sh-note">${escapeHtml(t("studio.creativityHint"))}</p>`)}
+                <footer class="sh-create">
                     <label class="select-field studio-name"><span class="field-label">${escapeHtml(t("studio.name"))}</span>
                         <input type="text" name="studio-name" maxlength="100" autocomplete="off" spellcheck="false" value="${escapeHtml(defaultName())}"></label>
-                    ${select("studio-new-style", styleOptions("pop"), t("midi.gen.style"))}
-                    ${select("studio-new-key", keyOptions(0, "major"), t("midi.gen.key"))}
-                    <label class="select-field"><span class="field-label">${escapeHtml(t("studio.tempo"))}</span>
-                        <input type="number" name="studio-new-bpm" min="40" max="240" value="${STYLES.pop.bpm}"></label>
-                    ${select("studio-new-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), "stereo")).join(""), t("studio.stereo"))}
-                </div>
-                <label class="ws-field studio-creativity"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.creativity"))}</span><output data-studio="new-creativity">${creativityText(song.GROOVE_DEFAULTS.creativity)}</output></span>
-                    <input type="range" name="studio-new-creativity" min="0" max="100" step="5" value="${song.GROOVE_DEFAULTS.creativity}"></label>
-                <p class="field-hint">${escapeHtml(t("studio.creativityHint"))}</p>
-                <p class="field-hint studio-style-info" data-studio="style-info">${escapeHtml(styleInfo("pop"))}</p>
-                <div class="studio-new-actions">
-                    <button class="btn btn-primary btn-large" type="submit">${ICONS.plus}<span>${escapeHtml(t("studio.create"))}</span></button>
-                    <button class="btn btn-large" type="button" data-studio-surprise>${ICONS.redo}<span>${escapeHtml(t("studio.surprise"))}</span></button>
-                    <span class="field-hint">${escapeHtml(t("studio.surpriseHint"))}</span>
-                </div>
+                    <div class="sh-create-actions">
+                        <button class="btn btn-large" type="button" data-studio-surprise title="${escapeHtml(t("studio.surpriseHint"))}">${DICE_ICON}<span>${escapeHtml(t("studio.surprise"))}</span></button>
+                        <button class="btn btn-primary btn-large" type="submit">${ICONS.plus}<span>${escapeHtml(t("studio.create"))}</span></button>
+                    </div>
+                </footer>
             </form>
+            <aside class="sh-recent" aria-labelledby="studio-recent">
+                <header class="sh-recent-head">
+                    <h2 id="studio-recent">${escapeHtml(t("studio.recent"))}</h2>
+                    <span class="sh-count">${list.length}</span>
+                </header>
+                ${list.length ? `
+                <p class="sh-note">${escapeHtml(t("studio.recentHint"))}</p>
+                <div class="studio-select-bar" hidden>
+                    <span class="studio-select-count" role="status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-small btn-ghost" data-studio-select-all>${escapeHtml(t("studio.selectAll"))}</button>
+                    <button type="button" class="btn btn-small btn-danger" data-studio-select-delete>${ICONS.trash}<span>${escapeHtml(t("studio.deleteSelected"))}</span></button>
+                    <button type="button" class="btn btn-small" data-studio-select-cancel>${escapeHtml(t("studio.selectCancel"))}</button>
+                </div>
+                <ul class="studio-list">${list.map(workCard).join("")}</ul>` : `
+                <div class="sh-empty">${ICONS.midi}<p>${escapeHtml(t("studio.empty"))}</p></div>`}
+            </aside>
+            </div>
             <dialog id="studio-structure-dialog" class="dialog dialog-wide dialog-chart" aria-labelledby="studio-structure-title">
-                <h2 id="studio-structure-title" class="dialog-title">${escapeHtml(t("studio.template"))}</h2>
+                <h2 id="studio-structure-title" class="dialog-title">${escapeHtml(t("studio.structure.edit"))}</h2>
                 <div class="studio-dlg-body">
-                    <div class="ws-seg studio-group-tabs" role="group" aria-label="${escapeHtml(t("studio.template"))}" data-cols="${groups.length}">${groupTabs}</div>
-                    <div class="studio-templates">${templates}</div>
                     <div class="studio-plan">
                         <div class="studio-plan-head">
                             <span class="field-label">${escapeHtml(t("studio.plan"))}</span>
@@ -368,9 +428,6 @@ export function homeMarkup() {
                 <h2 id="studio-channels-title" class="dialog-title">${escapeHtml(t("studio.chan"))} <span class="studio-chan-count" data-studio="chan-count"></span></h2>
                 <div class="studio-dlg-body">
                     <p class="field-hint">${escapeHtml(t("studio.chan.hint"))}</p>
-                    <div class="studio-chan-tools">
-                        <label class="select-field"><span class="field-label">${escapeHtml(t("studio.chan.preset"))}</span><select name="studio-chan-preset">${presetOptions}</select></label>
-                    </div>
                     <ol class="studio-chan-list" aria-label="${escapeHtml(t("studio.chan"))}"></ol>
                     <div class="studio-add">
                         <label class="select-field"><span class="field-label">${escapeHtml(t("studio.chan.addKind"))}</span><select name="studio-chan-add-kind">${addKinds}</select></label>
@@ -379,27 +436,6 @@ export function homeMarkup() {
                 </div>
                 <div class="dialog-actions"><button type="button" class="btn btn-primary" data-studio-close>${escapeHtml(t("studio.setup.done"))}</button></div>
             </dialog>
-            ${list.length ? `
-            <section class="panel" aria-labelledby="studio-recent">
-                <h2 id="studio-recent" class="panel-title">${escapeHtml(t("studio.recent"))}</h2>
-                <p class="field-hint">${escapeHtml(t("studio.recentHint"))}</p>
-                <div class="studio-select-bar" hidden>
-                    <span class="studio-select-count" role="status" aria-live="polite"></span>
-                    <button type="button" class="btn btn-ghost" data-studio-select-all>${escapeHtml(t("studio.selectAll"))}</button>
-                    <button type="button" class="btn btn-danger" data-studio-select-delete>${ICONS.trash}<span>${escapeHtml(t("studio.deleteSelected"))}</span></button>
-                    <button type="button" class="btn" data-studio-select-cancel>${escapeHtml(t("studio.selectCancel"))}</button>
-                </div>
-                <ul class="studio-list">${list.map(p => `
-                    <li><button type="button" class="studio-item" draggable="true" data-studio-open="${p.id}" aria-haspopup="menu">
-                        <span class="studio-item-name">${escapeHtml(p.name)}</span>
-                        ${strip(p.arrangement.sections)}
-                        <span class="studio-item-meta">${escapeHtml([
-                            t(`midi.gen.style.${p.arrangement.style}`), `${KEY_NAMES[p.arrangement.key]} ${t(`midi.gen.${p.arrangement.mode}`)}`,
-                            `${bpmOf(p)} BPM`, formatDate(p.updatedAt)
-                        ].join(" · "))}</span>
-                    </button></li>`).join("")}
-                </ul>
-            </section>` : ""}
         </div>`;
 }
 
@@ -720,24 +756,29 @@ export function mount(el, project) {
     const scrubHint = escapeHtml(t("studio.scrubHint"));
     el.innerHTML = `
         <header class="ws-bar">
-            <div class="ws-bar-group ws-id">
+            <div class="ws-id">
                 <button type="button" class="btn btn-ghost btn-icon" data-action="studio-home" title="${back}" aria-label="${back}">${BACK_ICON}</button>
-                <div class="ws-title"><h1 class="project-title" id="project-title" title="${escapeHtml(project.name)}">${escapeHtml(project.name)}</h1></div>
+                <div class="ws-title">
+                    <h1 class="project-title" id="project-title" title="${escapeHtml(project.name)}">${escapeHtml(project.name)}</h1>
+                    <span class="ws-meta" data-studio="meta"></span>
+                </div>
                 ${iconBtn("more", "studio.more", MORE_ICON, ' aria-haspopup="menu"')}
             </div>
-            <div class="ws-bar-group ws-transport" role="group" aria-label="${escapeHtml(t("studio.transport"))}">
-                ${iconBtn("start", "studio.toStart", START_ICON)}
-                <button type="button" class="play-btn" data-studio-action="play" data-studio="play"></button>
-                ${iconBtn("loop", "midi.loop", ICONS.loop, ' aria-pressed="false"')}
-                ${iconBtn("metronome", "midi.metronome", ICONS.metronome, ' aria-pressed="false"')}
+            <div class="ws-deck">
+                <div class="ws-transport" role="group" aria-label="${escapeHtml(t("studio.transport"))}">
+                    ${iconBtn("start", "studio.toStart", START_ICON)}
+                    <button type="button" class="play-btn" data-studio-action="play" data-studio="play"></button>
+                    ${iconBtn("loop", "midi.loop", ICONS.loop, ' aria-pressed="false"')}
+                    ${iconBtn("metronome", "midi.metronome", ICONS.metronome, ' aria-pressed="false"')}
+                </div>
+                <div class="ws-lcd">
+                    <div class="ws-readout ws-scrub" data-studio-scrub="bars" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.position"))}</span><output data-studio="bars">1.1.1.000</output></div>
+                    <div class="ws-readout ws-scrub" data-studio-scrub="time" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.time"))}</span><output data-studio="time">${formatClock(0)}</output></div>
+                    <label class="ws-readout"><span class="ws-cap">BPM</span><input type="number" name="studio-bpm" min="40" max="240" step="0.01" value="${bpmOf(project)}"></label>
+                    <label class="ws-readout ws-readout-key"><span class="ws-cap">${escapeHtml(t("midi.gen.key"))}</span><select name="studio-key">${keyOptions(project.arrangement.key, project.arrangement.mode)}</select></label>
+                </div>
             </div>
-            <div class="ws-bar-group ws-lcd">
-                <div class="ws-readout ws-scrub" data-studio-scrub="bars" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.position"))}</span><output data-studio="bars">1.1.1.000</output></div>
-                <div class="ws-readout ws-scrub" data-studio-scrub="time" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.time"))}</span><output data-studio="time">${formatClock(0)}</output></div>
-                <label class="ws-readout"><span class="ws-cap">BPM</span><input type="number" name="studio-bpm" min="40" max="240" step="0.01" value="${bpmOf(project)}"></label>
-                <label class="ws-readout"><span class="ws-cap">${escapeHtml(t("midi.gen.key"))}</span><select name="studio-key">${keyOptions(project.arrangement.key, project.arrangement.mode)}</select></label>
-            </div>
-            <div class="ws-bar-group ws-end">
+            <div class="ws-end">
                 <button type="button" class="btn btn-ghost btn-icon" data-action="undo">${ICONS.undo}</button>
                 <button type="button" class="btn btn-ghost btn-icon" data-action="redo">${ICONS.redo}</button>
                 <button type="button" class="btn btn-primary" data-studio-action="export" data-studio="export" aria-haspopup="menu">${ICONS.download}<span>${escapeHtml(t("studio.export"))}</span></button>
@@ -745,19 +786,29 @@ export function mount(el, project) {
             <input type="range" class="seek-slider ws-seek" name="studio-seek" data-studio="seek" min="0" max="1" step="0.01" value="0" aria-label="${escapeHtml(t("studio.seek"))}">
         </header>
         <div class="ws-body">
-            <section class="ws-arrange" aria-label="${escapeHtml(t("studio.arrangement"))}">
+            <section class="ws-arrange" aria-labelledby="ws-arrange-title">
                 <div class="ws-arrange-head">
-                    <h2>${escapeHtml(t("studio.arrangement"))}</h2>
-                    <span class="ws-summary" data-studio="summary"></span>
-                    <span class="ws-spacer"></span>
-                    <select name="studio-add-type" aria-label="${escapeHtml(t("studio.sectionType"))}">${Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), "chorus")).join("")}</select>
-                    <button type="button" class="btn btn-small" data-studio-action="add">${ICONS.plus}<span>${escapeHtml(t("studio.add"))}</span></button>
+                    <div class="ws-heading">
+                        <h2 id="ws-arrange-title">${escapeHtml(t("studio.arrangement"))}</h2>
+                        <span class="ws-summary" data-studio="summary"></span>
+                    </div>
+                    <div class="ws-add" role="group" aria-label="${escapeHtml(t("studio.add"))}">
+                        <select name="studio-add-type" aria-label="${escapeHtml(t("studio.sectionType"))}">${Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), "chorus")).join("")}</select>
+                        <button type="button" class="btn btn-small" data-studio-action="add">${ICONS.plus}<span>${escapeHtml(t("studio.add"))}</span></button>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-icon btn-small ws-keys-btn" popovertarget="ws-keys" title="${escapeHtml(t("studio.shortcuts"))}" aria-label="${escapeHtml(t("studio.shortcuts"))}">${KEYS_ICON}</button>
+                    <div id="ws-keys" class="ws-pop" popover>
+                        <h3>${escapeHtml(t("studio.shortcuts"))}</h3>
+                        ${keyList(t("studio.keys"))}
+                        <h3>${escapeHtml(t("studio.chords"))}</h3>
+                        ${keyList(t("studio.chords.keys"))}
+                    </div>
                 </div>
                 <div class="ws-scroll" data-studio="timeline"></div>
-                <p class="ws-keys">${escapeHtml(t("studio.keys"))}</p>
             </section>
             <aside class="ws-inspector" data-studio="inspector" aria-label="${escapeHtml(t("studio.inspector"))}"></aside>
         </div>`;
+    el.addEventListener("dblclick", e => { if (e.target.id === "project-title") host.rename(); });
     el.addEventListener("keydown", onKey);
     el.addEventListener("focusin", onFocusIn);
     attachChordMenu({ root: el, host: document.body, selector: 'input[name="studio-bar"]', keyMode: () => current().arrangement, onPick: pickChord });
@@ -769,8 +820,15 @@ export function mount(el, project) {
     el.addEventListener("dragover", onDrag);
     el.addEventListener("drop", onDrag);
     el.addEventListener("dragend", () => { drag = null; });
-    resize = new ResizeObserver(() => drawClips());
+    // Denetçi üst çubuğun altında yapışık durur; çubuk satır kaydırınca yüksekliği değişebilir.
+    const bar = el.querySelector(".ws-bar");
+    resize = new ResizeObserver(() => {
+        el.style.setProperty("--ws-bar-h", `${bar.offsetHeight}px`);
+        fitInspector();
+        drawClips();
+    });
     resize.observe(el.querySelector('[data-studio="timeline"]'));
+    resize.observe(bar);
     render(project);
     loadNotes();
     frame = requestAnimationFrame(tick);
@@ -897,6 +955,8 @@ function renderSummary(project) {
     const bars = song.totalBars(sections);
     ws.querySelector('[data-studio="summary"]').textContent =
         t("studio.summary", { sections: sections.length, bars, time: formatDuration(bars * song.barSeconds(bpmOf(project))) });
+    const { style, key, mode } = project.arrangement;
+    ws.querySelector('[data-studio="meta"]').textContent = `${t(`midi.gen.style.${style}`)} · ${KEY_NAMES[key]} ${t(`midi.gen.${mode}`)} · ${bpmOf(project)} BPM`;
 }
 
 function render(project = current()) {
@@ -932,7 +992,7 @@ function renderTimeline() {
         bar += s.bars;
         return `<button type="button" class="ws-section" draggable="true" data-type="${s.type}" data-studio-section="${s.id}" data-focus="head-${s.id}" aria-pressed="${i === index}">
             <span class="ws-section-name">${escapeHtml(sectionName(arr.sections, i))}</span>
-            <span class="ws-section-meta"><span>${first}–${bar - 1}</span><span aria-label="${escapeHtml(t("studio.energy"))}">${"▮".repeat(s.energy)}${"▯".repeat(3 - s.energy)}</span></span>
+            <span class="ws-section-meta"><span>${first}–${bar - 1}</span>${energyMeter(s.energy)}</span>
         </button>`;
     }).join("");
     bar = 1;
@@ -947,9 +1007,11 @@ function renderTimeline() {
         const options = instOptions(song.roleOf(arr, part), instrument);
         const toggle = (kind, letter, key) => `<button type="button" class="ws-toggle is-${kind}" data-studio-mix="${kind}" data-track="${track}" data-focus="${kind}-${part}"
             aria-pressed="${mix[kind].includes(track)}" title="${escapeHtml(t(key, { stem: name }))}" aria-label="${escapeHtml(t(key, { stem: name }))}">${letter}</button>`;
+        const role = song.roleOf(arr, part);
         return `
-            <div class="ws-track${audible(mix, track) ? "" : " is-silent"}" data-stem="${track}" data-part="${part}" data-role="${song.roleOf(arr, part)}">
-                <button type="button" class="ws-track-name" data-studio-part-open="${part}" data-focus="name-${part}" title="${escapeHtml(t("studio.partSettings", { part: name }))}">${escapeHtml(name)}</button>
+            <div class="ws-track${audible(mix, track) ? "" : " is-silent"}${part === activePart ? " is-current" : ""}" data-stem="${track}" data-part="${part}" data-role="${role}">
+                <button type="button" class="ws-track-name" data-studio-part-open="${part}" data-focus="name-${part}" title="${escapeHtml(t("studio.partSettings", { part: name }))}">
+                    <span>${escapeHtml(name)}</span>${name !== t(`midi.gen.part.${role}`) ? `<small>${escapeHtml(t(`midi.gen.part.${role}`))}</small>` : ""}</button>
                 ${toggle("mute", "M", "mixer.muteStem")}${toggle("solo", "S", "mixer.soloStem")}
                 <select name="studio-inst" data-part="${part}" data-focus="inst-${part}" aria-label="${escapeHtml(t("midi.instrument.for", { track: name }))}">${options}</select>
                 <input type="range" name="studio-volume" min="0" max="150" step="1" value="${volumeOf(track)}" data-track="${track}" data-focus="vol-${part}"
@@ -978,7 +1040,20 @@ function renderTimeline() {
     for (const r of box.querySelectorAll(".ws-ruler")) r.style.setProperty("--bars", r.dataset.bars);
     box.scrollLeft = scroll;
     if (focus) box.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
+    fitInspector();
     drawClips();
+}
+
+/**
+ * Denetçi en çok düzenleme panelinin kendi yüksekliği kadar uzar (en az 520 px), fazlası kendi içinde kayar:
+ * iki panel aynı boyda kalır ve nota düzenleyicisi aşağı itilmez. Panel uzatılmış olabileceği için ızgaradan ölçülür.
+ */
+function fitInspector() {
+    const arrange = ws?.querySelector(".ws-arrange"), grid = arrange?.querySelector(".ws-grid");
+    if (!grid) return;
+    const scroll = arrange.querySelector(".ws-scroll");
+    const natural = arrange.querySelector(".ws-arrange-head").offsetHeight + grid.offsetHeight + scroll.offsetHeight - scroll.clientHeight + 2;
+    ws.style.setProperty("--ws-arr-h", `${natural}px`);
 }
 
 /** Kliplere notaların küçük görünümünü çizer (DAW'lardaki klip önizlemesi). */
@@ -1110,111 +1185,128 @@ function renderInspector() {
     const { index, section: sec, part } = selection(arr);
     const box = ws.querySelector('[data-studio="inspector"]');
     const scroll = box.scrollTop;
-    const act = (action, label, { icon = "", disabled = false, cls = "" } = {}) =>
-        `<button type="button" class="btn btn-small ${cls}" data-studio-action="${action}" data-focus="act-${action}"${disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(t(label))}</span></button>`;
+    const act = (action, label, { icon = "", disabled = false, cls = "", title = "" } = {}) =>
+        `<button type="button" class="btn btn-small ${cls}" data-studio-action="${action}" data-focus="act-${action}"${title ? ` title="${escapeHtml(t(title))}"` : ""}${disabled ? " disabled" : ""}>${icon}<span>${escapeHtml(t(label))}</span></button>`;
     const tabs = ["section", "part", "song"].map(k => `<button type="button" role="tab" class="ws-tab" data-studio-tab="${k}" data-focus="tab-${k}" aria-selected="${tab === k}">${escapeHtml(t(`studio.tab.${k}`))}</button>`).join("");
+    /** Denetçide başlıklı bir grup; başlığın sağında isteğe bağlı bir düğme. */
+    const groupBox = (title, body, tool = "") => `
+        <section class="ws-group">
+            ${title ? `<header class="ws-group-head"><h4>${escapeHtml(title)}</h4>${tool}</header>` : ""}
+            ${body}
+        </section>`;
+    /** Seçili öğenin kimlik başlığı: renk, ad ve kısa bilgi. */
+    const context = (attrs, name, info) => `
+        <header class="ws-ctx" ${attrs}>
+            <span class="ws-ctx-mark" aria-hidden="true"></span>
+            <div class="ws-ctx-text"><h3>${escapeHtml(name)}</h3><span>${escapeHtml(info)}</span></div>
+        </header>`;
 
-    const sectionPane = () => `
-        <h3 class="ws-sec-title" data-type="${sec.type}">${escapeHtml(sectionName(arr.sections, index))}</h3>
-        <div class="ws-fields">
-            ${select("studio-type", Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), sec.type)).join(""), t("studio.sectionType"))}
-            ${select("studio-bars", song.SECTION_BARS.map(n => option(n, t("midi.gen.barsN", { n }), sec.bars)).join(""), t("midi.gen.bars"))}
-        </div>
-        <div class="ws-field">
-            <span class="field-label">${escapeHtml(t("studio.energy"))}</span>
-            <div class="ws-seg" role="group" aria-label="${escapeHtml(t("studio.energy"))}">${[1, 2, 3].map(n =>
-                `<button type="button" data-studio-energy="${n}" data-focus="energy-${n}" aria-pressed="${sec.energy === n}">${escapeHtml(t(`studio.energy.${n}`))}</button>`).join("")}</div>
-        </div>
-        <div class="ws-field">
-            <div class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.chords"))}</span>${act("chords-auto", "studio.chords.auto", { cls: "btn-ghost" })}</div>
+    const sectionPane = () => {
+        const first = arr.sections.slice(0, index).reduce((n, s) => n + s.bars, 1);
+        return `
+        ${context(`data-type="${sec.type}"`, sectionName(arr.sections, index), t("studio.insp.range", { from: first, to: first + sec.bars - 1, n: sec.bars }))}
+        ${groupBox("", `
+            <div class="ws-fields">
+                ${select("studio-type", Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), sec.type)).join(""), t("studio.sectionType"))}
+                ${select("studio-bars", song.SECTION_BARS.map(n => option(n, t("midi.gen.barsN", { n }), sec.bars)).join(""), t("midi.gen.bars"))}
+            </div>
+            <div class="ws-field">
+                <span class="field-label">${escapeHtml(t("studio.energy"))}</span>
+                <div class="ws-seg" role="group" aria-label="${escapeHtml(t("studio.energy"))}">${[1, 2, 3].map(n =>
+                    `<button type="button" data-studio-energy="${n}" data-focus="energy-${n}" aria-pressed="${sec.energy === n}">${energyMeter(n, true)}<span>${escapeHtml(t(`studio.energy.${n}`))}</span></button>`).join("")}</div>
+            </div>`)}
+        ${groupBox(t("studio.chords"), `
             <div class="ws-chord-grid">${chordBars(sec).map((c, i) => {
                 const saved = barToHalves(c.replace(/%/g, "")), typed = chordEdits.get(`${sec.id}:${i}`) ?? saved;
                 return `
-                <div class="ws-chord-bar"><span>${i + 1}</span>${[0, 1].map(h => `
+                <div class="ws-chord-bar"><span>${first + i}</span>${[0, 1].map(h => `
                     <input type="text" name="studio-bar" data-bar="${i}" data-focus="bar-${i}-${h}" data-saved="${escapeHtml(saved[h])}" value="${escapeHtml(typed[h])}" maxlength="24" spellcheck="false" autocomplete="off"
                         aria-label="${escapeHtml(t(`midi.gen.chart.beat${h * 2 + 1}`, { n: i + 1 }))}" aria-invalid="${!validCell(typed[h])}">`).join("")}
                 </div>`;
             }).join("")}</div>
-            <p class="field-hint">${escapeHtml(t("studio.chords.keys"))}</p>
-        </div>
-        ${part && sec.parts[part] ? `
-        <div class="ws-field ws-clip-box">
-            <span class="field-label">${escapeHtml(t("studio.clipTitle", { part: partName(arr, part) }))}</span>
-            <div class="ws-buttons">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost" })}</div>
-        </div>` : ""}
-        <div class="ws-buttons">
-            ${act("listen", "studio.listen", { icon: ICONS.play })}
-            ${act("regenerate", "studio.regenerate", { icon: ICONS.redo })}
-            ${act("variation", "studio.variation")}
-        </div>
-        <div class="ws-buttons">
-            ${act("left", "studio.moveLeft", { disabled: index === 0, cls: "btn-ghost" })}
-            ${act("right", "studio.moveRight", { disabled: index === arr.sections.length - 1, cls: "btn-ghost" })}
-            ${act("duplicate", "midi.duplicate", { icon: ICONS.copy, disabled: arr.sections.length >= MAX_SECTIONS, cls: "btn-ghost" })}
-            ${act("remove", "studio.remove", { icon: ICONS.trash, disabled: arr.sections.length < 2, cls: "btn-ghost is-danger" })}
-        </div>
-        <p class="field-hint">${escapeHtml(t("studio.regenerateHint"))}</p>`;
+            <p class="ws-note">${escapeHtml(t("studio.chords.tip"))}</p>`, act("chords-auto", "studio.chords.auto", { icon: WAND_ICON, cls: "btn-ghost" }))}
+        ${part && sec.parts[part] ? groupBox(t("studio.clipTitle", { part: partName(arr, part) }), `
+            <div class="ws-actions">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost is-danger" })}</div>`) : ""}
+        ${groupBox(t("studio.insp.generate"), `
+            <div class="ws-actions">
+                ${act("listen", "studio.listen", { icon: ICONS.play, cls: "is-wide" })}
+                ${act("regenerate", "studio.regenerate", { icon: ICONS.redo, cls: "is-wide" })}
+                ${act("variation", "studio.variation", { icon: DICE_ICON, cls: "is-wide" })}
+            </div>
+            <p class="ws-note">${escapeHtml(t("studio.regenerateHint"))}</p>`)}
+        ${groupBox(t("studio.insp.arrange"), `
+            <div class="ws-actions">
+                ${act("left", "studio.moveLeft", { icon: LEFT_ICON, disabled: index === 0, cls: "btn-ghost" })}
+                ${act("right", "studio.moveRight", { icon: RIGHT_ICON, disabled: index === arr.sections.length - 1, cls: "btn-ghost" })}
+                ${act("duplicate", "midi.duplicate", { icon: ICONS.copy, disabled: arr.sections.length >= MAX_SECTIONS, cls: "btn-ghost" })}
+                ${act("remove", "studio.remove", { icon: ICONS.trash, disabled: arr.sections.length < 2, cls: "btn-ghost is-danger" })}
+            </div>`)}`;
+    };
     const seg = (name, values, current, label) => `
         <div class="ws-field"><span class="field-label">${escapeHtml(t(label))}</span>
             <div class="ws-seg" role="group" aria-label="${escapeHtml(t(label))}" data-cols="${values.length}">${values.map(([v, text]) =>
                 `<button type="button" data-studio-set="${name}" data-value="${v}" data-focus="${name}-${v}" aria-pressed="${String(v) === String(current)}">${escapeHtml(text)}</button>`).join("")}</div>
         </div>`;
+    const range = (name, label, value, text) => `
+        <label class="ws-field"><span class="ws-field-head"><span class="field-label">${escapeHtml(t(label))}</span><output data-studio="${name.replace("studio-", "")}">${text}</output></span>
+            <input type="range" name="${name}" min="0" max="100" step="5" value="${value}" data-focus="${name.replace("studio-", "")}"></label>`;
     const g = song.grooveOf(arr);
     const songPane = () => `
-        <div class="ws-fields">
-            ${select("studio-style", styleOptions(arr.style), t("midi.gen.style"))}
-            ${select("studio-key", keyOptions(arr.key, arr.mode), t("midi.gen.key"))}
-        </div>
-        <p class="field-hint">${escapeHtml(styleInfo(arr.style))}</p>
-        <h4 class="ws-sub">${escapeHtml(t("studio.groove"))}</h4>
-        <div class="ws-fields">
-            ${select("studio-swing", [-1, 0, 15, 30, 50, 66, 85, 100].map(v => option(v, v < 0 ? t("studio.swing.auto") : `%${v}`, g.swing)).join(""), t("studio.swing"))}
-            ${select("studio-harmony", HARMONY_KEYS.map(k => option(k, t(`studio.harmony.${k}`), g.harmony)).join(""), t("studio.harmony"))}
-        </div>
-        <label class="ws-field"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.humanize"))}</span><output data-studio="humanize">%${g.humanize}</output></span>
-            <input type="range" name="studio-humanize" min="0" max="100" step="5" value="${g.humanize}" data-focus="humanize"></label>
-        <label class="ws-field"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.creativity"))}</span><output data-studio="creativity">${creativityText(g.creativity)}</output></span>
-            <input type="range" name="studio-creativity" min="0" max="100" step="5" value="${g.creativity}" data-focus="creativity"></label>
-        <p class="field-hint">${escapeHtml(t("studio.creativityHint"))}</p>
-        ${seg("density", [1, 2, 3].map(n => [n, t(`studio.density.${n}`)]), g.density, "studio.density")}
-        <label class="check"><input type="checkbox" name="studio-fills" data-focus="fills"${g.fills ? " checked" : ""}><span>${escapeHtml(t("studio.fills"))}</span></label>
-        <h4 class="ws-sub">${escapeHtml(t("studio.melodyFeel"))}</h4>
-        ${select("studio-texture", ["mono", "poly"].map(k => option(k, t(`midi.gen.texture.${k}`), arr.texture)).join(""), t("midi.gen.texture"))}
-        ${select("studio-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), arr.stereo ? "stereo" : "mono")).join(""), t("studio.stereo"))}
-        <p class="field-hint">${escapeHtml(t("studio.stereoHint"))}</p>
-        <label class="check"><input type="checkbox" name="studio-expression" data-focus="expression"${arr.expression ? " checked" : ""}><span>${escapeHtml(t("midi.gen.expr"))}</span></label>
-        <div class="ws-buttons">${act("generate-all", "studio.generateAll", { icon: ICONS.redo })}</div>
-        <p class="field-hint">${escapeHtml(t("studio.songHint"))}</p>`;
+        ${groupBox(t("studio.step.sound"), `
+            <div class="ws-fields">
+                ${select("studio-style", styleOptions(arr.style), t("midi.gen.style"))}
+                ${select("studio-key", keyOptions(arr.key, arr.mode), t("midi.gen.key"))}
+            </div>
+            <p class="ws-note">${escapeHtml(styleInfo(arr.style))}</p>`)}
+        ${groupBox(t("studio.groove"), `
+            <div class="ws-fields">
+                ${select("studio-swing", [-1, 0, 15, 30, 50, 66, 85, 100].map(v => option(v, v < 0 ? t("studio.swing.auto") : `%${v}`, g.swing)).join(""), t("studio.swing"))}
+                ${select("studio-harmony", HARMONY_KEYS.map(k => option(k, t(`studio.harmony.${k}`), g.harmony)).join(""), t("studio.harmony"))}
+            </div>
+            ${range("studio-humanize", "studio.humanize", g.humanize, `%${g.humanize}`)}
+            ${range("studio-creativity", "studio.creativity", g.creativity, creativityText(g.creativity))}
+            <p class="ws-note">${escapeHtml(t("studio.creativityHint"))}</p>
+            ${seg("density", [1, 2, 3].map(n => [n, t(`studio.density.${n}`)]), g.density, "studio.density")}
+            <label class="check"><input type="checkbox" name="studio-fills" data-focus="fills"${g.fills ? " checked" : ""}><span>${escapeHtml(t("studio.fills"))}</span></label>`)}
+        ${groupBox(t("studio.melodyFeel"), `
+            ${select("studio-texture", ["mono", "poly"].map(k => option(k, t(`midi.gen.texture.${k}`), arr.texture)).join(""), t("midi.gen.texture"))}
+            <label class="check"><input type="checkbox" name="studio-expression" data-focus="expression"${arr.expression ? " checked" : ""}><span>${escapeHtml(t("midi.gen.expr"))}</span></label>`)}
+        ${groupBox(t("studio.stereo"), `
+            ${select("studio-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), arr.stereo ? "stereo" : "mono")).join(""), t("studio.stereo"))}
+            <p class="ws-note">${escapeHtml(t("studio.stereoHint"))}</p>`)}
+        ${groupBox("", `
+            <div class="ws-actions">${act("generate-all", "studio.generateAll", { icon: ICONS.redo, cls: "btn-primary is-wide" })}</div>
+            <p class="ws-note">${escapeHtml(t("studio.songHint"))}</p>`)}`;
     const partPane = () => {
         const P = partNow(arr), role = song.roleOf(arr, P), opts = song.partOpts(arr, P), name = partName(arr, P);
         const patterns = PATTERN_KEYS[role];
         const order = song.displayParts(arr);
-        const picker = order.length > 5
+        const picker = order.length > 4
             ? select("studio-part-pick", order.map(k => option(k, partName(arr, k), P)).join(""), t("studio.part"))
             : seg("part", order.map(k => [k, partName(arr, k)]), P, "studio.part");
+        const clips = arr.sections.filter(s => s.parts[P]).length;
         return `
-        ${picker}
-        <h3 class="ws-sec-title" data-part="${P}" data-role="${role}">${escapeHtml(t("studio.partSettings", { part: name }))}</h3>
-        <div class="ws-field">
-            <span class="field-label">${escapeHtml(t(role === "drums" ? "midi.instrument.drums" : "midi.instrument"))}</span>
+        ${groupBox("", picker)}
+        ${context(`data-part="${P}" data-role="${role}"`, name, `${t(`midi.gen.part.${role}`)} · ${t("studio.insp.clips", { n: clips, total: arr.sections.length })}`)}
+        ${groupBox(t(role === "drums" ? "midi.instrument.drums" : "midi.instrument"), `
             <div class="ws-inline">
-                <select name="studio-part-inst" data-part="${P}" data-focus="part-inst">${instOptions(role, arr.parts[P].instrument)}</select>
+                <select name="studio-part-inst" data-part="${P}" data-focus="part-inst" aria-label="${escapeHtml(t("midi.instrument.for", { track: name }))}">${instOptions(role, arr.parts[P].instrument)}</select>
                 ${act("audition", "studio.audition", { icon: ICONS.play })}
             </div>
-        </div>
-        <div class="ws-fields">
-            ${patterns ? select("studio-pattern", patterns.map(k => option(k, t(`studio.pattern.${role}.${k}`), opts.pattern)).join(""), t("studio.pattern")) : ""}
-            ${role !== "drums" ? select("studio-octave", song.OCTAVES.map(n => option(n, n ? t("studio.octaveN", { n: n > 0 ? `+${n}` : String(n) }) : t("studio.octave0"), opts.octave)).join(""), t("studio.octave")) : ""}
-        </div>
-        <div class="ws-buttons">
-            ${act("part-regenerate", "studio.partRegenerate", { icon: ICONS.redo })}
-            ${act("part-variation", "studio.partVariation")}
-        </div>
-        <p class="field-hint">${escapeHtml(t(role === "melody" ? "studio.partHint.melody" : "studio.partHint"))}</p>`;
+            ${patterns || role !== "drums" ? `<div class="ws-fields">
+                ${patterns ? select("studio-pattern", patterns.map(k => option(k, t(`studio.pattern.${role}.${k}`), opts.pattern)).join(""), t("studio.pattern")) : ""}
+                ${role !== "drums" ? select("studio-octave", song.OCTAVES.map(n => option(n, n ? t("studio.octaveN", { n: n > 0 ? `+${n}` : String(n) }) : t("studio.octave0"), opts.octave)).join(""), t("studio.octave")) : ""}
+            </div>` : ""}`)}
+        ${groupBox(t("studio.insp.generate"), `
+            <div class="ws-actions">
+                ${act("part-regenerate", "studio.partRegenerate", { icon: ICONS.redo, cls: "is-wide" })}
+                ${act("part-variation", "studio.partVariation", { icon: DICE_ICON, cls: "is-wide" })}
+            </div>
+            <p class="ws-note">${escapeHtml(t(role === "melody" ? "studio.partHint.melody" : "studio.partHint"))}</p>`)}`;
     };
 
     const pane = tab === "song" ? songPane() : tab === "part" ? partPane() : sectionPane();
-    box.innerHTML = `<div class="ws-tabs" role="tablist">${tabs}</div><div class="ws-pane" role="tabpanel" data-tab="${tab}">${pane}</div>`;
+    box.innerHTML = `<div class="ws-tabs" role="tablist" aria-label="${escapeHtml(t("studio.inspector"))}">${tabs}</div><div class="ws-pane" role="tabpanel" data-tab="${tab}">${pane}</div>`;
     box.scrollTop = scroll;
 }
 

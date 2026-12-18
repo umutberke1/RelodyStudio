@@ -1339,5 +1339,17 @@ export default {
     "midi.instrument.baglama": "Bağlama / saz",
     "midi.instrument.kanun": "Kanun",
     "midi.instrument.oud": "Ud",
-    "midi.instrument.ney": "Ney"
+    "midi.instrument.ney": "Ney",
+    "studio.newHint": "Dört adımda kurun. Oluşturduktan sonra her şeyi değiştirebilirsiniz.",
+    "studio.step.sound": "Tarz ve ton",
+    "studio.structure.edit": "Bölümleri düzenle",
+    "studio.chan.edit": "Kanalları düzenle",
+    "studio.chan.used": "Çalışmadaki kanallar",
+    "studio.empty": "Henüz çalışma yok. Oluşturduğunuz çalışmalar burada listelenir.",
+    "studio.shortcuts": "Klavye kısayolları",
+    "studio.insp.range": "{from}–{to}. ölçüler · {n} ölçü",
+    "studio.insp.generate": "Üretim",
+    "studio.insp.arrange": "Yerleşim",
+    "studio.insp.clips": "{total} bölümün {n} tanesinde çalıyor",
+    "studio.chords.tip": "Hücreye tıklayıp listeden seçin ya da yazın (C, Am7, F/A). Her ölçüde iki hücre: 1. ve 3. vuruş."
 };

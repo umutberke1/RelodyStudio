@@ -1339,5 +1339,17 @@ export default {
     "midi.instrument.baglama": "Bağlama (saz)",
     "midi.instrument.kanun": "Kanun",
     "midi.instrument.oud": "Oud",
-    "midi.instrument.ney": "Ney"
+    "midi.instrument.ney": "Ney",
+    "studio.newHint": "Set it up in four steps. Everything stays editable after you create it.",
+    "studio.step.sound": "Style and key",
+    "studio.structure.edit": "Edit sections",
+    "studio.chan.edit": "Edit channels",
+    "studio.chan.used": "Channels in this composition",
+    "studio.empty": "No compositions yet. The ones you create will be listed here.",
+    "studio.shortcuts": "Keyboard shortcuts",
+    "studio.insp.range": "Bars {from}–{to} · {n} bars",
+    "studio.insp.generate": "Generate",
+    "studio.insp.arrange": "Arrange",
+    "studio.insp.clips": "Plays in {n} of {total} sections",
+    "studio.chords.tip": "Click a cell to pick from the list, or type (C, Am7, F/A). Each bar has two cells: beats 1 and 3."
 };
