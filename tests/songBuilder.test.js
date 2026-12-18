@@ -138,3 +138,97 @@ test("harmonize picks chords that fit the melody, bar by bar", async () => {
     assert.deepEqual(m.harmonize(notes, { key: 0, mode: "major", bars: 4, bpm: 120 }), ["C", "F", "G", "G"]);
     assert.deepEqual(m.harmonize([], { key: 9, mode: "minor", bars: 2, bpm: 120 }), ["Am", "Am"]);
 });
+
+test("every template expands to valid sections", async () => {
+    const m = await load();
+    assert.ok(Object.keys(m.TEMPLATES).length >= 20);
+    const grouped = Object.values(m.TEMPLATE_GROUPS).flat();
+    assert.deepEqual([...grouped].sort(), Object.keys(m.TEMPLATES).sort());
+    for (const key of Object.keys(m.TEMPLATES)) {
+        const list = m.templateSections(key);
+        assert.ok(list.length && list.every(s => m.SECTION_TYPES[s.type] && m.SECTION_BARS.includes(s.bars)), key);
+    }
+});
+
+test("custom channels: up to 16, each with its own role, key and notes", async () => {
+    const m = await load();
+    for (const [name, kinds] of Object.entries(m.CHANNEL_PRESETS)) {
+        assert.ok(kinds.length <= m.MAX_PARTS, name);
+        const arr = m.createArrangement({ template: "short", style: "pop", channels: kinds.map(kind => ({ kind })) });
+        assert.equal(m.partKeys(arr).length, kinds.length, name);
+        assert.deepEqual(m.displayParts(arr).map(k => m.roleOf(arr, k)), kinds.map(k => m.CHANNEL_KINDS[k].role), name);
+        const i = arr.sections.findIndex(s => s.type === "chorus");
+        for (const part of m.partKeys(arr)) {
+            assert.ok(Object.keys(arr.sections[i].parts).includes(part));
+            assert.ok(m.buildPart(arr, i, part, 120).length, `${name}/${part} has notes`);
+        }
+    }
+    // 16'dan fazlası kesilir; ek kanalların anahtarları benzersiz
+    const arr = m.createArrangement({ channels: Array.from({ length: 20 }, () => ({ kind: "melody" })) });
+    assert.equal(m.partKeys(arr).length, 16);
+    assert.equal(new Set(m.partKeys(arr)).size, 16);
+});
+
+test("the default channels and a custom bar plan keep the original shape", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ sections: [{ type: "verse", bars: 4 }, { type: "chorus", bars: 12 }, { type: "chorus", bars: 4 }] });
+    assert.deepEqual(m.partKeys(arr), ["drums", "bass", "chords", "melody"]);
+    assert.deepEqual(m.displayParts(arr), ["melody", "chords", "bass", "drums"]);
+    assert.deepEqual(arr.sections.map(s => s.bars), [4, 12, 4]);
+    assert.notEqual(arr.sections[1].seed, arr.sections[2].seed);   // farklı uzunluk, ortak akor yazısı yok
+    const dup = m.createArrangement({ channels: [{ kind: "melody", name: "A" }, { kind: "melody", name: "B", instrument: "oboe" }, { kind: "drums" }] });
+    assert.deepEqual(m.partKeys(dup).sort(), ["drums", "melody", "p5"]);
+    assert.equal(dup.parts.p5.role, "melody");
+    assert.equal(dup.parts.melody.name, "A");
+    assert.equal(dup.parts.p5.instrument, "oboe");
+});
+
+test("catalogue: every style instrument exists, GM programs match the exporter, new chords parse", async () => {
+    const m = await load();
+    const gen = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    const prev = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiPreview.js")).href);
+    assert.ok(gen.STYLE_KEYS.length >= 45 && Object.keys(prev.INSTRUMENTS).length >= 100);
+    for (const k of gen.STYLE_KEYS) {
+        for (const inst of gen.STYLES[k].instruments) assert.ok(prev.INSTRUMENTS[inst], `${k}: ${inst}`);
+        assert.ok(prev.INSTRUMENTS[gen.STYLES[k].bassInst || "bass"], `${k} bass`);
+    }
+    const src = require("fs").readFileSync(path.join(__dirname, "..", "electron", "midi.js"), "utf8");
+    for (const [k, v] of Object.entries(prev.INSTRUMENTS)) assert.match(src, new RegExp(`\\b${k}: ${v.gm}\\b`), `gm ${k}`);
+    for (const c of ["Cmaj13", "Am69", "G7#9", "D7b5", "F7#5", "Bbm11", "E9sus4", "Cmaj7#11", "Gadd11", "Dm9b5", "C11", "Fmaj7sus2"]) assert.ok(gen.parseChord(c), c);
+    assert.ok(gen.diatonicChords(0, "major").every(c => "sixth" in c && "add9" in c && "rich" in c));
+    for (const kind of ["vocal", "choir"]) assert.ok(m.CHANNEL_KINDS[kind]);
+});
+
+test("yaratıcılık: 50 eski davranışla aynı, uçlar farklı, sonuç tekrarlanabilir", async () => {
+    const gen = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    const base = { kind: "melody", style: "pop", key: 0, mode: "major", bars: 8, bpm: 120, seed: 11, chords: ["C", "Am", "F", "G", "C", "Am", "F", "G"] };
+    const same = (a, b) => JSON.stringify(gen.generate(a)) === JSON.stringify(gen.generate(b));
+    assert.ok(same(base, { ...base, creativity: 50 }));
+    assert.ok(same({ ...base, creativity: 90 }, { ...base, creativity: 90 }));
+    assert.ok(!same({ ...base, creativity: 0 }, { ...base, creativity: 100 }));
+    for (const creativity of [0, 100]) {
+        for (const kind of ["melody", "chords", "drums"]) {
+            const notes = gen.generate({ ...base, kind, creativity });
+            assert.ok(notes.length && notes.every(n => n[0] >= 0 && n[0] <= 127 && n[2] > n[1]));
+        }
+    }
+    const chart = c => gen.autoChart({ style: "pop", key: 0, mode: "major", bars: 16, seed: 4, creativity: c }).join("|");
+    assert.equal(chart(50), gen.autoChart({ style: "pop", key: 0, mode: "major", bars: 16, seed: 4 }).join("|"));
+    assert.notEqual(chart(0), chart(100));
+});
+
+test("stereo: ezgi, akor ve davul pan alır, bas ortada kalır, mono hiç pan içermez", async () => {
+    const gen = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    const base = { style: "pop", key: 0, mode: "major", bars: 8, bpm: 120, seed: 5, chords: ["C", "Am", "F", "G", "C", "Am", "F", "G"], expression: true };
+    const pans = notes => notes.map(n => n[4]?.pan).filter(p => p !== undefined);
+    for (const kind of ["melody", "chords", "drums"]) {
+        assert.equal(pans(gen.generate({ ...base, kind })).length, 0, `${kind} mono`);
+        const st = pans(gen.generate({ ...base, kind, stereo: true, texture: "poly" }));
+        assert.ok(st.length && st.every(p => p >= -1 && p <= 1), `${kind} stereo`);
+    }
+    assert.equal(pans(gen.generate({ ...base, kind: "chords", role: "bass", stereo: true })).length, 0);
+    const lead = pans(gen.generate({ ...base, kind: "melody", stereo: true }));
+    assert.ok(Math.min(...lead) < 0 && Math.max(...lead) > 0, "ezgi iki yana da gider");
+    const strip = notes => JSON.stringify(notes.map(n => n.slice(0, 4)));
+    assert.equal(strip(gen.generate({ ...base, kind: "melody", stereo: true })), strip(gen.generate({ ...base, kind: "melody" })));
+});

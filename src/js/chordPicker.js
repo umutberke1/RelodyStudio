@@ -22,7 +22,7 @@ export function attachChordMenu({ root, host, selector, keyMode, onPick }) {
     const show = input => {
         hide();
         const { key, mode } = keyMode(), list = diatonicChords(key, mode);
-        const cols = ["triad", "seventh", "ninth", "sus2", "sus4"];
+        const cols = ["triad", "sixth", "seventh", "ninth", "add9", "rich", "sus2", "sus4"];
         const btn = n => n ? `<button type="button" tabindex="-1" data-chord-pick="${escapeHtml(n)}">${escapeHtml(n)}</button>` : "<span></span>";
         menu = host.ownerDocument.createElement("div");
         menu.className = "chord-menu";

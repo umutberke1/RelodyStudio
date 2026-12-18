@@ -24,8 +24,7 @@ let projectId = null;
 let busy = false;
 let tracks = [];            // klip önizlemeleri için diskteki izler
 let tab = "section";
-const PART_ORDER = ["melody", "chords", "bass", "drums"];   // Arayüzde gösterim sırası (üretim sırası song.PARTS)
-let partTab = "melody";     // Parça sekmesinde gösterilen parça
+let partTab = "melody";     // Parça sekmesinde gösterilen parça (çalışmada yoksa ilk parça: partNow)
 let auditioner = null;      // enstrüman önizlemesi (düzenleyicinin çalmasından bağımsız)
 let frame = 0;
 let seen = null;            // en son bağlanılan düzenleyici tuvali: yeniden kurulunca sustur/solo yeniden uygulanır
@@ -71,6 +70,10 @@ function instOptions(part, current) {
         return list.length ? group(t(`studio.ifamily.${f}`), list.map(k => option(k, t(`midi.instrument.${k}`), current)).join("")) : "";
     }).join("");
 }
+/** Parça sekmesinde gösterilen parça (çalışmada olmayan bir anahtar kalmışsa en üstteki). */
+const partNow = arr => (arr.parts[partTab] ? partTab : song.displayParts(arr)[0]);
+/** Kanalın adı: oluştururken verilen ad, yoksa rolün adı. */
+const partName = (arr, part) => arr.parts[part].name || t(`midi.gen.part.${song.roleOf(arr, part)}`);
 const bpmOf = project => project.midi?.bpm || 120;
 const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
 const current = () => host.getProject(projectId);
@@ -111,15 +114,200 @@ function defaultName() {
     return t("studio.defaultName", { n });
 }
 
+/* ---------------- Yeni çalışma: yapı ve kanal düzenleyicileri ---------------- */
+
+/** Giriş formunun düzenlenen hâli: bölüm planı ve kanal listesi (üstten alta). */
+const plan = { template: "song", preset: "quartet", sections: [], channels: [], edited: false };
+const freshChannels = key => song.CHANNEL_PRESETS[key].map(kind => ({ kind, name: "", instrument: "" }));
+function resetPlan(template = "song", preset = "quartet") {
+    Object.assign(plan, { template, preset, edited: false, sections: song.templateSections(template), channels: freshChannels(preset) });
+}
+const kindLabel = k => t(`studio.kind.${k}`);
+const kindOptions = current => song.KIND_GROUPS.map(g => group(t(`studio.kindgroup.${g}`),
+    Object.keys(song.CHANNEL_KINDS).filter(k => song.CHANNEL_KINDS[k].group === g).map(k => option(k, kindLabel(k), current)).join(""))).join("");
+const isPitched = c => song.CHANNEL_KINDS[c.kind].role !== "drums";
+/** Kanal adları: boş bırakılan türün adını alır, aynı ad yinelenirse numaralanır. */
+function resolvedChannels() {
+    const seen = new Map();
+    return plan.channels.map(c => {
+        const base = c.name.trim() || kindLabel(c.kind);
+        const n = (seen.get(base) || 0) + 1;
+        seen.set(base, n);
+        return { ...c, name: n > 1 ? `${base} ${n}` : base };
+    });
+}
+
+const planChip = (sec, i, n) => `
+    <li class="studio-plan-item" data-type="${sec.type}" data-i="${i}">
+        <span class="studio-plan-no" aria-hidden="true">${i + 1}</span>
+        <select name="plan-type" data-i="${i}" aria-label="${escapeHtml(t("studio.plan.item", { n: i + 1 }))}">${Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), sec.type)).join("")}</select>
+        <select name="plan-bars" data-i="${i}" aria-label="${escapeHtml(t("midi.gen.bars"))} ${i + 1}">${song.SECTION_BARS.map(b => option(b, t("midi.gen.barsN", { n: b }), sec.bars)).join("")}</select>
+        <span class="studio-row-btns">
+            <button type="button" class="btn btn-ghost btn-icon" data-plan-act="left" data-i="${i}" aria-label="${escapeHtml(t("studio.moveLeft"))}" title="${escapeHtml(t("studio.moveLeft"))}"${i === 0 ? " disabled" : ""}>←</button>
+            <button type="button" class="btn btn-ghost btn-icon" data-plan-act="right" data-i="${i}" aria-label="${escapeHtml(t("studio.moveRight"))}" title="${escapeHtml(t("studio.moveRight"))}"${i === n - 1 ? " disabled" : ""}>→</button>
+            <button type="button" class="btn btn-ghost btn-icon" data-plan-act="remove" data-i="${i}" aria-label="${escapeHtml(t("studio.remove"))}" title="${escapeHtml(t("studio.remove"))}"${n < 2 ? " disabled" : ""}>${ICONS.trash}</button>
+        </span>
+    </li>`;
+
+const chanRow = (c, i, n) => {
+    const kind = song.CHANNEL_KINDS[c.kind];
+    const label = t("studio.chan.item", { n: i + 1 });
+    const btn = (act, text, key, off) => `<button type="button" class="btn btn-ghost btn-icon" data-chan-act="${act}" data-i="${i}" aria-label="${escapeHtml(t(key, { n: i + 1 }))}" title="${escapeHtml(t(key, { n: i + 1 }))}"${off ? " disabled" : ""}>${text}</button>`;
+    return `
+    <li class="studio-chan" data-role="${kind.role}" data-i="${i}">
+        <span class="studio-chan-no" aria-hidden="true">${i + 1}</span>
+        <input type="text" name="chan-name" data-i="${i}" maxlength="30" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(kindLabel(c.kind))}" value="${escapeHtml(c.name)}" aria-label="${escapeHtml(`${label}: ${t("studio.chan.name")}`)}">
+        <select name="chan-kind" data-i="${i}" aria-label="${escapeHtml(`${label}: ${t("studio.chan.kind")}`)}">${kindOptions(c.kind)}</select>
+        <select name="chan-inst" data-i="${i}" aria-label="${escapeHtml(`${label}: ${t(kind.role === "drums" ? "midi.instrument.drums" : "midi.instrument")}`)}">${option("", t("studio.chan.instAuto"), c.instrument || "")}${instOptions(kind.role, c.instrument || "")}</select>
+        <span class="studio-row-btns">${btn("up", "↑", "studio.chan.up", i === 0)}${btn("down", "↓", "studio.chan.down", i === n - 1)}${btn("remove", ICONS.trash, "studio.chan.remove", n < 2)}</span>
+    </li>`;
+};
+
+let formEl = null;
+function renderPlan(focus) {
+    const list = formEl.querySelector(".studio-plan-list");
+    list.innerHTML = plan.sections.map((sec, i) => planChip(sec, i, plan.sections.length)).join("");
+    paintPlanSummary();
+    formEl.querySelector("[data-plan-add]").disabled = plan.sections.length >= song.MAX_PLAN;
+    if (focus) (list.querySelector(focus) || list.querySelector("select"))?.focus();
+}
+function paintPlanSummary() {
+    formEl.querySelector('[data-studio="plan-summary"]').textContent = t("studio.plan.summary", { sections: plan.sections.length, bars: song.totalBars(plan.sections) });
+    paintSummaries();
+}
+/** Formdaki iki özet kartı: seçili yapı ve kanal dizilimi. Ayrıntılar pencerelerde düzenlenir. */
+function paintSummaries() {
+    const box = formEl.querySelector('[data-studio="structure-summary"]');
+    const name = t(`studio.template.${plan.template}`) + (plan.edited ? ` (${t("studio.plan.edited")})` : "");
+    box.innerHTML = `<strong>${escapeHtml(name)}</strong> <span class="field-hint">${escapeHtml(t("studio.plan.summary", { sections: plan.sections.length, bars: song.totalBars(plan.sections) }))}</span>${strip(plan.sections)}`;
+    for (const i of box.querySelectorAll("[data-grow]")) i.style.flexGrow = i.dataset.grow;
+    const chans = formEl.querySelector('[data-studio="chan-summary"]');
+    const preset = plan.preset === "custom" ? t("studio.chan.custom") : t(`studio.chpreset.${plan.preset}`);
+    chans.innerHTML = `<strong>${escapeHtml(preset)}</strong> <span class="field-hint">${escapeHtml(t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS }))}</span>
+        <span class="studio-chips">${resolvedChannels().map(c => `<span class="studio-chip" data-role="${song.CHANNEL_KINDS[c.kind].role}">${escapeHtml(c.name)}</span>`).join("")}</span>`;
+}
+function renderChannels(focus) {
+    const list = formEl.querySelector(".studio-chan-list");
+    list.innerHTML = plan.channels.map((c, i) => chanRow(c, i, plan.channels.length)).join("");
+    const full = plan.channels.length >= song.MAX_PARTS;
+    formEl.querySelector('[data-studio="chan-count"]').textContent = t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS });
+    formEl.querySelector("[data-chan-add]").disabled = full;
+    paintSummaries();
+    formEl.querySelector('[name="studio-chan-preset"]').value = plan.preset;
+    if (focus) (list.querySelector(focus) || list.querySelector("select"))?.focus();
+}
+/** Elle değiştirilen dizilim "Özel dizilim" olur. */
+function customChannels() {
+    plan.preset = "custom";
+    formEl.querySelector('[name="studio-chan-preset"]').value = "custom";
+}
+/** Kanal sınırları: en çok 16 kanal, en çok 15'i davul dışı (MIDI'nin 16 kanalından biri davula ayrılır). */
+const canHold = list => list.length <= song.MAX_PARTS && list.filter(isPitched).length <= song.MAX_PARTS - 1;
+
+function bindBuilder(scope) {
+    const form = scope;   // özet kartları ve iki pencere aynı kökte; olaylar kökten dinlenir
+    formEl = scope;
+    renderPlan();
+    renderChannels();
+    form.addEventListener("click", e => {
+        const open = e.target.closest("[data-studio-dialog]");
+        if (open) { form.querySelector(`#studio-${open.dataset.studioDialog}-dialog`).showModal(); return; }
+        if (e.target.closest("[data-studio-close]")) { e.target.closest("dialog").close(); return; }
+        const tab = e.target.closest("[data-studio-group]");
+        if (tab) {
+            for (const b of form.querySelectorAll("[data-studio-group]")) b.setAttribute("aria-pressed", String(b === tab));
+            for (const c of form.querySelectorAll(".studio-template")) c.hidden = c.dataset.group !== tab.dataset.studioGroup;
+            return;
+        }
+        const planAct = e.target.closest("[data-plan-act]");
+        if (planAct) {
+            const i = Number(planAct.dataset.i), act = planAct.dataset.planAct, list = plan.sections;
+            plan.edited = true;
+            if (act === "remove" && list.length > 1) { list.splice(i, 1); renderPlan(`[data-i="${Math.min(i, list.length - 1)}"][data-plan-act="remove"]`); }
+            else if (act === "left" && i > 0) { [list[i - 1], list[i]] = [list[i], list[i - 1]]; renderPlan(`[data-i="${i - 1}"][data-plan-act="left"]:not(:disabled)`); }
+            else if (act === "right" && i < list.length - 1) { [list[i + 1], list[i]] = [list[i], list[i + 1]]; renderPlan(`[data-i="${i + 1}"][data-plan-act="right"]:not(:disabled)`); }
+            return;
+        }
+        if (e.target.closest("[data-plan-add]")) {
+            if (plan.sections.length >= song.MAX_PLAN) return;
+            const type = form.querySelector('[name="studio-plan-add-type"]').value;
+            plan.edited = true;
+            plan.sections.push({ type, bars: song.SECTION_TYPES[type].bars });
+            renderPlan(`[data-i="${plan.sections.length - 1}"][name="plan-type"]`);
+            return;
+        }
+        const chanAct = e.target.closest("[data-chan-act]");
+        if (chanAct) {
+            const i = Number(chanAct.dataset.i), act = chanAct.dataset.chanAct, list = plan.channels;
+            if (act === "remove" && list.length > 1) list.splice(i, 1);
+            else if (act === "up" && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
+            else if (act === "down" && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
+            else return;
+            customChannels();
+            const to = act === "up" ? i - 1 : act === "down" ? i + 1 : Math.min(i, list.length - 1);
+            renderChannels(`[data-i="${to}"][data-chan-act="${act}"]:not(:disabled)`);
+            return;
+        }
+        if (e.target.closest("[data-chan-add]")) {
+            const kind = form.querySelector('[name="studio-chan-add-kind"]').value;
+            const next = [...plan.channels, { kind, name: "", instrument: "" }];
+            if (!canHold(next)) { toast(t("studio.chan.max", { max: song.MAX_PARTS }), { error: true }); return; }
+            plan.channels = next;
+            customChannels();
+            renderChannels(`[data-i="${next.length - 1}"][name="chan-name"]`);
+        }
+    });
+    form.addEventListener("input", e => {
+        if (e.target.name === "chan-name") plan.channels[Number(e.target.dataset.i)].name = e.target.value;
+    });
+    form.addEventListener("change", e => {
+        const { name, value } = e.target, i = Number(e.target.dataset.i);
+        if (name === "studio-template") applyTemplate(value);
+        else if (name === "plan-type") { plan.edited = true; paintSummaries(); plan.sections[i].type = value; e.target.closest("li").dataset.type = value; }
+        else if (name === "plan-bars") { plan.edited = true; plan.sections[i].bars = Number(value); paintPlanSummary(); }
+        else if (name === "studio-chan-preset") { if (value !== "custom") applyChannelPreset(value); else plan.preset = "custom"; }
+        else if (name === "chan-inst") plan.channels[i].instrument = value;
+        else if (name === "chan-kind") {
+            const next = plan.channels.map((c, n) => (n === i ? { ...c, kind: value, instrument: "" } : c));
+            if (!canHold(next)) { toast(t("studio.chan.max", { max: song.MAX_PARTS }), { error: true }); renderChannels(`[data-i="${i}"][name="chan-kind"]`); return; }
+            plan.channels = next;
+            customChannels();
+            renderChannels(`[data-i="${i}"][name="chan-kind"]`);
+        } else return;
+    });
+}
+function applyTemplate(key) {
+    plan.template = key;
+    plan.edited = false;
+    plan.sections = song.templateSections(key);
+    const radio = formEl.querySelector(`input[name="studio-template"][value="${key}"]`);
+    radio.checked = true;
+    const card = radio.closest(".studio-template");
+    const tab = formEl.querySelector(`[data-studio-group="${card.dataset.group}"]`);
+    if (card.hidden) tab.click();
+    renderPlan();
+}
+function applyChannelPreset(key) {
+    plan.preset = key;
+    plan.channels = freshChannels(key);
+    renderChannels();
+}
+
 export function homeMarkup() {
     const list = ordered(host.compositions());
-    const templates = Object.keys(song.TEMPLATES).map((k, i) => `
-        <label class="choice studio-template">
-            <input type="radio" name="studio-template" value="${k}"${i === 0 ? " checked" : ""}>
+    resetPlan();
+    const groups = Object.keys(song.TEMPLATE_GROUPS);
+    const templates = groups.flatMap(g => song.TEMPLATE_GROUPS[g].map(k => `
+        <label class="choice studio-template" data-group="${g}"${g === groups[0] ? "" : " hidden"}>
+            <input type="radio" name="studio-template" value="${k}"${k === plan.template ? " checked" : ""}>
             <span class="choice-title">${escapeHtml(t(`studio.template.${k}`))}</span>
             <span class="choice-body">${escapeHtml(t(`studio.template.${k}.body`))}</span>
-            ${strip(song.TEMPLATES[k].map(type => ({ type, bars: song.SECTION_TYPES[type].bars })))}
-        </label>`).join("");
+            ${strip(song.templateSections(k))}
+        </label>`)).join("");
+    const groupTabs = groups.map((g, i) => `<button type="button" data-studio-group="${g}" aria-pressed="${i === 0}">${escapeHtml(t(`studio.templateGroup.${g}`))}</button>`).join("");
+    const presetOptions = [...Object.keys(song.CHANNEL_PRESETS).map(k => option(k, `${t(`studio.chpreset.${k}`)} (${song.CHANNEL_PRESETS[k].length})`, plan.preset)), option("custom", t("studio.chan.custom"), plan.preset)].join("");
+    const typeOptions = Object.keys(song.SECTION_TYPES).map(k => option(k, t(`studio.section.${k}`), "intro")).join("");
+    const addKinds = kindOptions("melody");
     return `
         <div class="main-inner studio-home" id="studio-home">
             <header class="studio-hero">
@@ -128,10 +316,16 @@ export function homeMarkup() {
             </header>
             <form id="studio-new" class="panel studio-new" novalidate>
                 <h2 class="panel-title">${escapeHtml(t("studio.new"))}</h2>
-                <fieldset class="field studio-templates">
-                    <legend class="field-label">${escapeHtml(t("studio.template"))}</legend>
-                    ${templates}
-                </fieldset>
+                <div class="studio-setup">
+                    <div class="studio-setup-card">
+                        <div class="studio-setup-text"><span class="field-label">${escapeHtml(t("studio.template"))}</span><div data-studio="structure-summary"></div></div>
+                        <button type="button" class="btn" data-studio-dialog="structure">${escapeHtml(t("studio.setup.edit"))}</button>
+                    </div>
+                    <div class="studio-setup-card">
+                        <div class="studio-setup-text"><span class="field-label">${escapeHtml(t("studio.chan"))}</span><div data-studio="chan-summary"></div></div>
+                        <button type="button" class="btn" data-studio-dialog="channels">${escapeHtml(t("studio.setup.edit"))}</button>
+                    </div>
+                </div>
                 <div class="studio-fields">
                     <label class="select-field studio-name"><span class="field-label">${escapeHtml(t("studio.name"))}</span>
                         <input type="text" name="studio-name" maxlength="100" autocomplete="off" spellcheck="false" value="${escapeHtml(defaultName())}"></label>
@@ -139,7 +333,11 @@ export function homeMarkup() {
                     ${select("studio-new-key", keyOptions(0, "major"), t("midi.gen.key"))}
                     <label class="select-field"><span class="field-label">${escapeHtml(t("studio.tempo"))}</span>
                         <input type="number" name="studio-new-bpm" min="40" max="240" value="${STYLES.pop.bpm}"></label>
+                    ${select("studio-new-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), "stereo")).join(""), t("studio.stereo"))}
                 </div>
+                <label class="ws-field studio-creativity"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.creativity"))}</span><output data-studio="new-creativity">${creativityText(song.GROOVE_DEFAULTS.creativity)}</output></span>
+                    <input type="range" name="studio-new-creativity" min="0" max="100" step="5" value="${song.GROOVE_DEFAULTS.creativity}"></label>
+                <p class="field-hint">${escapeHtml(t("studio.creativityHint"))}</p>
                 <p class="field-hint studio-style-info" data-studio="style-info">${escapeHtml(styleInfo("pop"))}</p>
                 <div class="studio-new-actions">
                     <button class="btn btn-primary btn-large" type="submit">${ICONS.plus}<span>${escapeHtml(t("studio.create"))}</span></button>
@@ -147,6 +345,40 @@ export function homeMarkup() {
                     <span class="field-hint">${escapeHtml(t("studio.surpriseHint"))}</span>
                 </div>
             </form>
+            <dialog id="studio-structure-dialog" class="dialog dialog-wide dialog-chart" aria-labelledby="studio-structure-title">
+                <h2 id="studio-structure-title" class="dialog-title">${escapeHtml(t("studio.template"))}</h2>
+                <div class="studio-dlg-body">
+                    <div class="ws-seg studio-group-tabs" role="group" aria-label="${escapeHtml(t("studio.template"))}" data-cols="${groups.length}">${groupTabs}</div>
+                    <div class="studio-templates">${templates}</div>
+                    <div class="studio-plan">
+                        <div class="studio-plan-head">
+                            <span class="field-label">${escapeHtml(t("studio.plan"))}</span>
+                            <span class="field-hint" data-studio="plan-summary" role="status"></span>
+                        </div>
+                        <ol class="studio-plan-list" aria-label="${escapeHtml(t("studio.plan"))}"></ol>
+                        <div class="studio-add">
+                            <label class="select-field"><span class="field-label">${escapeHtml(t("studio.sectionType"))}</span><select name="studio-plan-add-type">${typeOptions}</select></label>
+                            <button type="button" class="btn" data-plan-add>${ICONS.plus}<span>${escapeHtml(t("studio.plan.add"))}</span></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="dialog-actions"><button type="button" class="btn btn-primary" data-studio-close>${escapeHtml(t("studio.setup.done"))}</button></div>
+            </dialog>
+            <dialog id="studio-channels-dialog" class="dialog dialog-wide dialog-chart" aria-labelledby="studio-channels-title">
+                <h2 id="studio-channels-title" class="dialog-title">${escapeHtml(t("studio.chan"))} <span class="studio-chan-count" data-studio="chan-count"></span></h2>
+                <div class="studio-dlg-body">
+                    <p class="field-hint">${escapeHtml(t("studio.chan.hint"))}</p>
+                    <div class="studio-chan-tools">
+                        <label class="select-field"><span class="field-label">${escapeHtml(t("studio.chan.preset"))}</span><select name="studio-chan-preset">${presetOptions}</select></label>
+                    </div>
+                    <ol class="studio-chan-list" aria-label="${escapeHtml(t("studio.chan"))}"></ol>
+                    <div class="studio-add">
+                        <label class="select-field"><span class="field-label">${escapeHtml(t("studio.chan.addKind"))}</span><select name="studio-chan-add-kind">${addKinds}</select></label>
+                        <button type="button" class="btn" data-chan-add>${ICONS.plus}<span>${escapeHtml(t("studio.chan.add"))}</span></button>
+                    </div>
+                </div>
+                <div class="dialog-actions"><button type="button" class="btn btn-primary" data-studio-close>${escapeHtml(t("studio.setup.done"))}</button></div>
+            </dialog>
             ${list.length ? `
             <section class="panel" aria-labelledby="studio-recent">
                 <h2 id="studio-recent" class="panel-title">${escapeHtml(t("studio.recent"))}</h2>
@@ -328,6 +560,7 @@ export function bindHome(root) {
     if (cards) bindList(cards);
     for (const i of root.querySelectorAll("[data-grow]")) i.style.flexGrow = i.dataset.grow;
     const form = root.querySelector("#studio-new");
+    bindBuilder(root);
     form.addEventListener("input", e => { if (e.target.name === "studio-name") e.target.removeAttribute("aria-invalid"); });
     const applyStyle = style => {
         form.elements["studio-new-bpm"].value = String(STYLES[style].bpm);
@@ -335,6 +568,9 @@ export function bindHome(root) {
         form.querySelector('[data-studio="style-info"]').textContent = styleInfo(style);
     };
     form.addEventListener("change", e => { if (e.target.name === "studio-new-style") applyStyle(e.target.value); });
+    form.addEventListener("input", e => {
+        if (e.target.name === "studio-new-creativity") form.querySelector('[data-studio="new-creativity"]').textContent = creativityText(e.target.value);
+    });
     // Şaşırt beni: rastgele tarz, ton, tempo ve yapıyla hemen yeni bir şarkı.
     form.querySelector("[data-studio-surprise]").addEventListener("click", () => {
         const any = list => list[Math.floor(Math.random() * list.length)];
@@ -343,8 +579,9 @@ export function bindHome(root) {
         applyStyle(style);
         form.elements["studio-new-key"].value = `${Math.floor(Math.random() * 12)}:${STYLES[style].mode}`;
         form.elements["studio-new-bpm"].value = String(Math.min(240, Math.max(40, STYLES[style].bpm + any([-6, -3, 0, 0, 3, 6]))));
-        const pickT = any([...form.querySelectorAll('input[name="studio-template"]')].filter(i => !["blank", "loop"].includes(i.value)));
-        pickT.checked = true;
+        applyTemplate(any(Object.keys(song.TEMPLATES).filter(k => !["blank", "loop", "jingle"].includes(k))));
+        applyChannelPreset(any(["quartet", "quartet", "band", "rock", "lofi", "electronic"]));
+        form.elements["studio-new-creativity"].value = String(50 + 5 * Math.floor(Math.random() * 11));   // sürpriz: orta ve üstü
         create(form).catch(report);
     });
     form.addEventListener("submit", e => {
@@ -365,19 +602,19 @@ async function create(form) {
     }
     const bpm = Number(form.elements["studio-new-bpm"].value);
     if (!(bpm >= 40 && bpm <= 240)) { toast(t("midi.tempo.range"), { error: true }); return; }
-    const template = form.querySelector('input[name="studio-template"]:checked').value;
+    const template = plan.template;
     const [key, mode] = form.elements["studio-new-key"].value.split(":");
-    const arrangement = song.createArrangement({ template, style: form.elements["studio-new-style"].value, key: Number(key), mode });
+    const arrangement = song.createArrangement({ template, style: form.elements["studio-new-style"].value, key: Number(key), mode, sections: plan.sections.map(x => ({ ...x })), channels: resolvedChannels(), creativity: Number(form.elements["studio-new-creativity"].value), stereo: form.elements["studio-new-stereo"].value !== "mono" });
     busy = true;
     try {
-        const trackNames = Object.fromEntries(song.PARTS.map(p => [p, t(`midi.gen.part.${p}`)]));
+        const trackNames = Object.fromEntries(song.partKeys(arrangement).map(p => [p, partName(arrangement, p)]));
         const out = await api.composer.create({ name, bpm, arrangement, trackNames, groupName: t(`midi.gen.style.${arrangement.style}`) });
         if (out.error) throw new Error(out.message);
         const project = out.project;
         if (template !== "blank") {
             const data = await api.midi.get(project.id);
             const patch = {};
-            for (const part of song.PARTS) {
+            for (const part of song.partKeys(project.arrangement)) {
                 const track = data.tracks.find(x => x.key === project.arrangement.parts[part].track);
                 patch[track.key] = { notes: project.arrangement.sections.flatMap((_, i) => song.buildPart(project.arrangement, i, part, bpm)) };
             }
@@ -429,7 +666,7 @@ export async function createFromMelody({ name, bpm, firstBeat = 0, notes, instru
     for (let n = 2; nameTaken(title); n++) title = `${String(name).trim().slice(0, 92)} ${n}`;
     busy = true;
     try {
-        const trackNames = Object.fromEntries(song.PARTS.map(p => [p, t(`midi.gen.part.${p}`)]));
+        const trackNames = Object.fromEntries(song.partKeys(arrangement).map(p => [p, partName(arrangement, p)]));
         const out = await api.composer.create({ name: title, bpm: tempo, arrangement, trackNames, groupName: t(`midi.gen.style.${arrangement.style}`) });
         if (out.error) throw new Error(out.message);
         const project = out.project;
@@ -459,7 +696,7 @@ function applyMix() {
     const editor = midi.editorRoot(projectId);
     if (!editor) return;
     const mix = mixState();
-    for (const part of song.PARTS) {
+    for (const part of song.partKeys(current().arrangement)) {
         const key = current().arrangement.parts[part].track;
         const box = editor.querySelector(`input[name="midi-track"][value="${key}"]`);
         if (box && box.checked !== audible(mix, key)) box.click();
@@ -704,14 +941,14 @@ function renderTimeline() {
         bar += s.bars;
         return `<div class="ws-ruler" data-studio-ruler="${s.id}" data-bars="${s.bars}"><span>${first}</span></div>`;
     }).join("");
-    const rows = PART_ORDER.map(part => {
-        const name = t(`midi.gen.part.${part}`);
+    const rows = song.displayParts(arr).map(part => {
+        const name = partName(arr, part);
         const { instrument, track } = arr.parts[part];
-        const options = instOptions(part, instrument);
+        const options = instOptions(song.roleOf(arr, part), instrument);
         const toggle = (kind, letter, key) => `<button type="button" class="ws-toggle is-${kind}" data-studio-mix="${kind}" data-track="${track}" data-focus="${kind}-${part}"
             aria-pressed="${mix[kind].includes(track)}" title="${escapeHtml(t(key, { stem: name }))}" aria-label="${escapeHtml(t(key, { stem: name }))}">${letter}</button>`;
         return `
-            <div class="ws-track${audible(mix, track) ? "" : " is-silent"}" data-stem="${track}" data-part="${part}">
+            <div class="ws-track${audible(mix, track) ? "" : " is-silent"}" data-stem="${track}" data-part="${part}" data-role="${song.roleOf(arr, part)}">
                 <button type="button" class="ws-track-name" data-studio-part-open="${part}" data-focus="name-${part}" title="${escapeHtml(t("studio.partSettings", { part: name }))}">${escapeHtml(name)}</button>
                 ${toggle("mute", "M", "mixer.muteStem")}${toggle("solo", "S", "mixer.soloStem")}
                 <select name="studio-inst" data-part="${part}" data-focus="inst-${part}" aria-label="${escapeHtml(t("midi.instrument.for", { track: name }))}">${options}</select>
@@ -721,7 +958,7 @@ function renderTimeline() {
             ${arr.sections.map((s, i) => {
                 const on = s.parts[part];
                 const label = t(on ? "studio.clip" : "studio.clipEmpty", { part: name, section: sectionName(arr.sections, i) });
-                return `<button type="button" class="ws-clip${on ? "" : " is-empty"}${audible(mix, track) ? "" : " is-silent"}" data-part="${part}" data-studio-clip="${s.id}"
+                return `<button type="button" class="ws-clip${on ? "" : " is-empty"}${audible(mix, track) ? "" : " is-silent"}" data-part="${part}" data-role="${song.roleOf(arr, part)}" data-studio-clip="${s.id}"
                     data-focus="clip-${part}-${s.id}" aria-pressed="${on && i === index && activePart === part}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
                     ${on ? "<canvas></canvas>" : ICONS.plus}</button>`;
             }).join("")}`;
@@ -751,7 +988,7 @@ function drawClips() {
     const { sections, parts } = project.arrangement;
     const bpm = bpmOf(project);
     const dpr = window.devicePixelRatio || 1;
-    for (const part of song.PARTS) {
+    for (const part of song.partKeys(project.arrangement)) {
         const notes = tracks.find(x => x.key === parts[part].track)?.notes || [];
         let lo = 127, hi = 0;
         for (const n of notes) { lo = Math.min(lo, n[0]); hi = Math.max(hi, n[0]); }
@@ -839,7 +1076,7 @@ async function flushChords() {
                     s.chords = chartText(bars);
                 }
                 done();
-            }, generateInto(indices, ["bass", "chords", "melody"]));
+            }, generateInto(indices, HARMONIC));
         }
     } finally { flushing = false; }
 }
@@ -902,7 +1139,7 @@ function renderInspector() {
         </div>
         ${part && sec.parts[part] ? `
         <div class="ws-field ws-clip-box">
-            <span class="field-label">${escapeHtml(t("studio.clipTitle", { part: t(`midi.gen.part.${part}`) }))}</span>
+            <span class="field-label">${escapeHtml(t("studio.clipTitle", { part: partName(arr, part) }))}</span>
             <div class="ws-buttons">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost" })}</div>
         </div>` : ""}
         <div class="ws-buttons">
@@ -936,35 +1173,44 @@ function renderInspector() {
         </div>
         <label class="ws-field"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.humanize"))}</span><output data-studio="humanize">%${g.humanize}</output></span>
             <input type="range" name="studio-humanize" min="0" max="100" step="5" value="${g.humanize}" data-focus="humanize"></label>
+        <label class="ws-field"><span class="ws-field-head"><span class="field-label">${escapeHtml(t("studio.creativity"))}</span><output data-studio="creativity">${creativityText(g.creativity)}</output></span>
+            <input type="range" name="studio-creativity" min="0" max="100" step="5" value="${g.creativity}" data-focus="creativity"></label>
+        <p class="field-hint">${escapeHtml(t("studio.creativityHint"))}</p>
         ${seg("density", [1, 2, 3].map(n => [n, t(`studio.density.${n}`)]), g.density, "studio.density")}
         <label class="check"><input type="checkbox" name="studio-fills" data-focus="fills"${g.fills ? " checked" : ""}><span>${escapeHtml(t("studio.fills"))}</span></label>
         <h4 class="ws-sub">${escapeHtml(t("studio.melodyFeel"))}</h4>
         ${select("studio-texture", ["mono", "poly"].map(k => option(k, t(`midi.gen.texture.${k}`), arr.texture)).join(""), t("midi.gen.texture"))}
+        ${select("studio-stereo", ["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), arr.stereo ? "stereo" : "mono")).join(""), t("studio.stereo"))}
+        <p class="field-hint">${escapeHtml(t("studio.stereoHint"))}</p>
         <label class="check"><input type="checkbox" name="studio-expression" data-focus="expression"${arr.expression ? " checked" : ""}><span>${escapeHtml(t("midi.gen.expr"))}</span></label>
         <div class="ws-buttons">${act("generate-all", "studio.generateAll", { icon: ICONS.redo })}</div>
         <p class="field-hint">${escapeHtml(t("studio.songHint"))}</p>`;
     const partPane = () => {
-        const P = partTab, opts = song.partOpts(arr, P), name = t(`midi.gen.part.${P}`);
-        const patterns = PATTERN_KEYS[P];
+        const P = partNow(arr), role = song.roleOf(arr, P), opts = song.partOpts(arr, P), name = partName(arr, P);
+        const patterns = PATTERN_KEYS[role];
+        const order = song.displayParts(arr);
+        const picker = order.length > 5
+            ? select("studio-part-pick", order.map(k => option(k, partName(arr, k), P)).join(""), t("studio.part"))
+            : seg("part", order.map(k => [k, partName(arr, k)]), P, "studio.part");
         return `
-        ${seg("part", PART_ORDER.map(k => [k, t(`midi.gen.part.${k}`)]), P, "studio.part")}
-        <h3 class="ws-sec-title" data-part="${P}">${escapeHtml(t("studio.partSettings", { part: name }))}</h3>
+        ${picker}
+        <h3 class="ws-sec-title" data-part="${P}" data-role="${role}">${escapeHtml(t("studio.partSettings", { part: name }))}</h3>
         <div class="ws-field">
-            <span class="field-label">${escapeHtml(t(P === "drums" ? "midi.instrument.drums" : "midi.instrument"))}</span>
+            <span class="field-label">${escapeHtml(t(role === "drums" ? "midi.instrument.drums" : "midi.instrument"))}</span>
             <div class="ws-inline">
-                <select name="studio-part-inst" data-part="${P}" data-focus="part-inst">${instOptions(P, arr.parts[P].instrument)}</select>
+                <select name="studio-part-inst" data-part="${P}" data-focus="part-inst">${instOptions(role, arr.parts[P].instrument)}</select>
                 ${act("audition", "studio.audition", { icon: ICONS.play })}
             </div>
         </div>
         <div class="ws-fields">
-            ${patterns ? select("studio-pattern", patterns.map(k => option(k, t(`studio.pattern.${P}.${k}`), opts.pattern)).join(""), t("studio.pattern")) : ""}
-            ${P !== "drums" ? select("studio-octave", song.OCTAVES.map(n => option(n, n ? t("studio.octaveN", { n: n > 0 ? `+${n}` : String(n) }) : t("studio.octave0"), opts.octave)).join(""), t("studio.octave")) : ""}
+            ${patterns ? select("studio-pattern", patterns.map(k => option(k, t(`studio.pattern.${role}.${k}`), opts.pattern)).join(""), t("studio.pattern")) : ""}
+            ${role !== "drums" ? select("studio-octave", song.OCTAVES.map(n => option(n, n ? t("studio.octaveN", { n: n > 0 ? `+${n}` : String(n) }) : t("studio.octave0"), opts.octave)).join(""), t("studio.octave")) : ""}
         </div>
         <div class="ws-buttons">
             ${act("part-regenerate", "studio.partRegenerate", { icon: ICONS.redo })}
             ${act("part-variation", "studio.partVariation")}
         </div>
-        <p class="field-hint">${escapeHtml(t(P === "melody" ? "studio.partHint.melody" : "studio.partHint"))}</p>`;
+        <p class="field-hint">${escapeHtml(t(role === "melody" ? "studio.partHint.melody" : "studio.partHint"))}</p>`;
     };
 
     const pane = tab === "song" ? songPane() : tab === "part" ? partPane() : sectionPane();
@@ -994,10 +1240,10 @@ async function saveArrangement(id, arrangement) {
 /** Parçanın izi silinmişse boş olarak yeniden açar. */
 async function ensureTracks(id, arr, data) {
     let added = false;
-    for (const part of song.PARTS) {
+    for (const part of song.partKeys(arr)) {
         if (data.tracks.some(x => x.key === arr.parts[part].track)) continue;
         const out = await api.midi.addTrack(id, {
-            name: t(`midi.gen.part.${part}`), instrument: arr.parts[part].instrument, drum: part === "drums", notes: [], empty: true
+            name: partName(arr, part), instrument: arr.parts[part].instrument, drum: song.roleOf(arr, part) === "drums", notes: [], empty: true
         });
         if (out.error) throw new Error(out.message);
         arr.parts[part].track = out.key;
@@ -1045,7 +1291,9 @@ async function change(mutate, notes) {
 }
 
 /** Seçili bölümlerin seçili parçalarını yeniden üretir. */
-const generateInto = (indexes, parts) => (data, arr) => Object.fromEntries(parts.map(part => {
+const HARMONIC = { roles: ["bass", "chords", "melody"] };   // akor şemasına bağlı roller
+const resolveParts = (arr, parts) => (parts === "all" ? song.partKeys(arr) : Array.isArray(parts) ? parts : song.partsByRole(arr, ...parts.roles));
+const generateInto = (indexes, parts) => (data, arr) => Object.fromEntries(resolveParts(arr, parts).map(part => {
     const key = arr.parts[part].track;
     let list = data.tracks.find(x => x.key === key).notes;
     for (const i of indexes) list = song.replaceRange(list, song.sectionRange(arr.sections, i, data.bpm), song.buildPart(arr, i, part, data.bpm));
@@ -1066,7 +1314,7 @@ function restructure(mutate, fill) {
         const index = fill ? arr.sections.findIndex(s => s.id === fill) : -1;
         if (index >= 0 && data.tracks.some(tr => tr.notes.length)) {
             const merged = { ...data, tracks: data.tracks.map(tr => ({ ...tr, notes: map[tr.key] })) };
-            Object.assign(map, generateInto([index], song.PARTS)(merged, arr));
+            Object.assign(map, generateInto([index], "all")(merged, arr));
         }
         return map;
     });
@@ -1093,9 +1341,9 @@ function runAction(action, anchor) {
         case "more": return openMore(anchor);
         case "export": return openExportMenu(anchor);
         case "generate-all":
-            return change(() => {}, generateInto(arr.sections.map((_, n) => n), song.PARTS)).then(() => toast(t("studio.generated"), { kind: "info" }));
-        case "regenerate": return change(() => {}, generateInto([i], song.PARTS));
-        case "variation": return varied(change(a => { const s = a.sections[at(a)]; s.seed = randomSeed(); delete s.seeds; }, generateInto([i], song.PARTS)));
+            return change(() => {}, generateInto(arr.sections.map((_, n) => n), "all")).then(() => toast(t("studio.generated"), { kind: "info" }));
+        case "regenerate": return change(() => {}, generateInto([i], "all"));
+        case "variation": return varied(change(a => { const s = a.sections[at(a)]; s.seed = randomSeed(); delete s.seeds; }, generateInto([i], "all")));
         // Aynı seed aynı notaları verir: klip her basışta kendine ait yeni bir seed'le üretilir.
         case "clip-regenerate": return varied(change(a => { const s = a.sections[at(a)]; s.seeds = { ...s.seeds, [part]: randomSeed() }; }, generateInto([i], [part])));
         case "clip-remove": return setClip(i, part, false);
@@ -1103,12 +1351,12 @@ function runAction(action, anchor) {
             const { start, end } = song.sectionRange(arr.sections, i, bpmOf(project));
             return midi.playRange(projectId, start, end);
         }
-        case "audition": return audition(partTab);
+        case "audition": return audition(partNow(arr));
         case "part-regenerate":
-            return change(() => {}, generateInto(arr.sections.map((_, n) => n), [partTab])).then(ok => { if (ok) toast(t("studio.partDone", { part: t(`midi.gen.part.${partTab}`) }), { kind: "info" }); });
+            return change(() => {}, generateInto(arr.sections.map((_, n) => n), [partNow(arr)])).then(ok => { if (ok) toast(t("studio.partDone", { part: partName(arr, partNow(arr)) }), { kind: "info" }); });
         case "part-variation": {
             // Aynı türdeki bölümler (ör. bütün nakaratlar) yine birbirinin aynısı kalsın diye tür başına bir seed.
-            const P = partTab;
+            const P = partNow(arr);
             return varied(change(a => {
                 const byType = new Map();
                 for (const s of a.sections) {
@@ -1118,7 +1366,7 @@ function runAction(action, anchor) {
             }, generateInto(arr.sections.map((_, n) => n), [P])));
         }
         case "chords-auto":
-            return change(a => { const s = a.sections[at(a)]; s.chords = song.autoChords(a, s.bars, Math.floor(Math.random() * 2 ** 31), s.type); }, generateInto([i], ["bass", "chords", "melody"]));
+            return change(a => { const s = a.sections[at(a)]; s.chords = song.autoChords(a, s.bars, Math.floor(Math.random() * 2 ** 31), s.type); }, generateInto([i], HARMONIC));
         case "left": return i > 0 ? moveSection(i, i - 1) : null;
         case "right": return i < arr.sections.length - 1 ? moveSection(i, i + 1) : null;
         case "duplicate": {
@@ -1147,22 +1395,23 @@ function runAction(action, anchor) {
 function audition(part) {
     const arr = current().arrangement;
     const instrument = arr.parts[part].instrument;
+    const role = song.roleOf(arr, part);
     const scale = MODES[arr.mode] || MODES.major;
     const beat = 0.22;
     let notes;
-    if (part === "drums") {
+    if (role === "drums") {
         notes = [[36, 0], [42, 1], [38, 2], [42, 3], [36, 4], [36, 5], [38, 6], [46, 7]].map(([p, i]) => [p, i * beat, i * beat + 0.1, 100]);
     } else {
         const shift = (INSTRUMENTS[instrument]?.shift ?? 0) + song.partOpts(arr, part).octave * 12;
-        const root = (part === "bass" ? 36 : 60) + arr.key + shift;
+        const root = (role === "bass" ? 36 : 60) + arr.key + shift;
         const tones = [0, 2, 4].map(d => scale[d]);
-        if (part === "bass") notes = [[0, 0, 2], [7, 2, 2], [12, 4, 2], [0, 6, 2]].map(([iv, i, l]) => [root + iv, i * beat, (i + l) * beat - 0.02, 100]);
-        else if (part === "chords") notes = [...tones.map((iv, i) => [root + iv, i * beat, 7 * beat, 90]), ...tones.map(iv => [root + iv, 4 * beat, 8 * beat, 96])];
+        if (role === "bass") notes = [[0, 0, 2], [7, 2, 2], [12, 4, 2], [0, 6, 2]].map(([iv, i, l]) => [root + iv, i * beat, (i + l) * beat - 0.02, 100]);
+        else if (role === "chords") notes = [...tones.map((iv, i) => [root + iv, i * beat, 7 * beat, 90]), ...tones.map(iv => [root + iv, 4 * beat, 8 * beat, 96])];
         else notes = [0, 1, 2, 3, 4, 2, 0].map((d, i) => [root + scale[d] + (d >= 7 ? 12 : 0), i * beat, (i + (i === 6 ? 3 : 1)) * beat - 0.02, 96]);
         notes.sort((a, b) => a[1] - b[1]);
     }
     auditioner ||= createPreview();
-    auditioner.play({ tracks: [{ key: "audition", notes, instrument, drum: part === "drums", volume: 1 }], offset: 0, duration: 3.5 });
+    auditioner.play({ tracks: [{ key: "audition", notes, instrument, drum: role === "drums", volume: 1 }], offset: 0, duration: 3.5 });
 }
 
 /** Yeni çeşit üretildiğini (ve geri alınabildiğini) söyler; düğme sessiz kalmasın. */
@@ -1248,11 +1497,11 @@ export function handleClick(e) {
     else if (setBtn) {
         const { studioSet: what, value } = setBtn.dataset;
         if (what === "part") { partTab = value; render(); }
-        else if (what === "density") setGroove({ density: Number(value) }, ["melody", "drums"]).catch(report);
+        else if (what === "density") setGroove({ density: Number(value) }, { roles: ["melody", "drums"] }).catch(report);
     }
     else if (energy) {
         const { index } = selection();
-        change(a => { a.sections[index].energy = Number(energy.dataset.studioEnergy); }, generateInto([index], song.PARTS)).catch(report);
+        change(a => { a.sections[index].energy = Number(energy.dataset.studioEnergy); }, generateInto([index], "all")).catch(report);
     } else if (clip) {
         const id = clip.dataset.studioClip, part = clip.dataset.part;
         const index = current().arrangement.sections.findIndex(s => s.id === id);
@@ -1290,7 +1539,7 @@ function onContext(e) {
     const item = (action, label, extra = {}) => ({ label: t(label), run: () => run(action), ...extra });
     openMenu({
         x: e.clientX || r.left, y: e.clientY || r.bottom, restoreFocus: anchor,
-        title: part ? `${t(`midi.gen.part.${part}`)} · ${sectionName(sections, index)}` : sectionName(sections, index),
+        title: part ? `${partName(current().arrangement, part)} · ${sectionName(sections, index)}` : sectionName(sections, index),
         items: [
             ...(part ? [item("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo, shortcut: "V" }), item("clip-remove", "studio.clipRemove", { icon: ICONS.trash, shortcut: "Del" }), "-"] : []),
             item("listen", "studio.listen", { icon: ICONS.play, shortcut: "Enter" }),
@@ -1354,6 +1603,7 @@ function onInput(e) {
     if (e.target.name === "studio-volume") midi.setTrackLevel(projectId, e.target.dataset.track, Number(e.target.value));
     else if (e.target.name === "studio-seek") drive("midi-seek", e.target.value);
     else if (e.target.name === "studio-humanize") ws.querySelector('[data-studio="humanize"]').textContent = `%${e.target.value}`;
+    else if (e.target.name === "studio-creativity") ws.querySelector('[data-studio="creativity"]').textContent = creativityText(e.target.value);
 }
 
 /** Tarz ya da ton değişince: aynı modda akorlar yeni tona taşınır, aksi hâlde tarza göre yeniden yazılır. */
@@ -1362,7 +1612,8 @@ function setTone(arr, style, key, mode) {
     const shift = key - arr.key;
     if (style !== arr.style) {
         const fresh = song.createArrangement({ template: "blank", style, key, mode });
-        for (const part of song.PARTS) Object.assign(arr.parts[part], { instrument: fresh.parts[part].instrument, pattern: "style", octave: 0 });
+        // Tarz değişince temel parçalar tarzın enstrümanlarını alır; ek kanallar kendi seçimini korur.
+        for (const part of song.PARTS) if (arr.parts[part]) Object.assign(arr.parts[part], { instrument: fresh.parts[part].instrument, pattern: "style", octave: 0 });
     }
     Object.assign(arr, { style, key, mode });
     const cache = new Map();   // aynı akorları paylaşan bölümler yine aynı kalsın
@@ -1385,27 +1636,30 @@ export async function handleChange(e) {
         const all = arr.sections.map((_, i) => i);
         // Ton ve tarz bütün şarkıyı değiştirir: nota varsa hepsi yeni akorlarla yeniden üretilir (geri alınabilir).
         await change(a => setTone(a, style, Number(key), mode), (data, a) =>
-            data.tracks.some(tr => tr.notes.length) ? generateInto(all, song.PARTS)(data, a) : {});
+            data.tracks.some(tr => tr.notes.length) ? generateInto(all, "all")(data, a) : {});
         await applyInstruments(projectId);
     } else if (name === "studio-bpm") {
         const bpm = Number(value);
         if (bpm >= 40 && bpm <= 240) drive("midi-bpm", bpm);
         else { toast(t("midi.tempo.range"), { error: true }); e.target.value = String(bpmOf(current())); }
-    } else if (name === "studio-swing") await setGroove({ swing: Number(value) }, song.PARTS);
-    else if (name === "studio-humanize") await setGroove({ humanize: Number(value) }, song.PARTS);
-    else if (name === "studio-fills") await setGroove({ fills: e.target.checked }, ["drums"]);
+    } else if (name === "studio-creativity") await setCreativity(Number(value));
+    else if (name === "studio-swing") await setGroove({ swing: Number(value) }, "all");
+    else if (name === "studio-humanize") await setGroove({ humanize: Number(value) }, "all");
+    else if (name === "studio-fills") await setGroove({ fills: e.target.checked }, { roles: ["drums"] });
     else if (name === "studio-harmony") {
         // Akorların yürüyüşü korunur, yalnız zenginliği değişir; akora bağlı parçalar yeniden üretilir.
         await change(a => { a.groove = { ...song.grooveOf(a), harmony: value }; song.enrichAll(a, value); },
-            (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), ["bass", "chords", "melody"])(data, a) : {}));
+            (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), HARMONIC)(data, a) : {}));
     } else if (name === "studio-pattern" || name === "studio-octave") {
-        const P = partTab, field = name === "studio-pattern" ? "pattern" : "octave";
+        const P = partNow(arr), field = name === "studio-pattern" ? "pattern" : "octave";
         await change(a => { a.parts[P][field] = field === "octave" ? Number(value) : value; }, generateInto(arr.sections.map((_, i) => i), [P]));
+    } else if (name === "studio-part-pick") { partTab = value; render();
     } else if (name === "studio-part-inst") {
         await change(a => { a.parts[e.target.dataset.part].instrument = value; });
         await applyInstruments(projectId);
         audition(e.target.dataset.part);
     } else if (name === "studio-texture") await change(a => { a.texture = value; });
+    else if (name === "studio-stereo") await change(a => { a.stereo = value === "stereo"; }, (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), "all")(data, a) : {}));
     else if (name === "studio-expression") await change(a => { a.expression = e.target.checked; });
     else if (name === "studio-inst") {
         await change(a => { a.parts[e.target.dataset.part].instrument = value; });
@@ -1426,6 +1680,22 @@ export async function handleChange(e) {
     return true;
 }
 
+/** Yaratıcılık yüzdesi ve sözlü karşılığı ("%60 · Dengeli"). */
+const creativityText = v => `%${v} · ${t(Number(v) < 35 ? "studio.creativity.safe" : Number(v) < 70 ? "studio.creativity.balanced" : "studio.creativity.bold")}`;
+
+/**
+ * Yaratıcılık: notalar yeniden üretilir; akorları elle değiştirilmemiş bölümlerin akor yazısı da yeni ayarla yeniden
+ * kurulur (elle yazılanlara dokunulmaz).
+ */
+function setCreativity(value) {
+    const stale = new Set();
+    return change(a => {
+        a.sections.forEach((s, i) => { if (s.chords === song.autoChords(a, s.bars, s.seed, s.type)) stale.add(i); });
+        a.groove = { ...song.grooveOf(a), creativity: value };
+        a.sections.forEach((s, i) => { if (stale.has(i)) s.chords = song.autoChords(a, s.bars, s.seed, s.type); });
+    }, (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), "all")(data, a) : {}));
+}
+
 /** Şarkı geneli çalış ayarını değiştirir ve etkilenen parçaları bütün bölümlerde yeniden üretir (tek geri alma adımı). */
 function setGroove(patch, parts) {
     return change(a => { a.groove = { ...song.grooveOf(a), ...patch }; },
@@ -1437,7 +1707,7 @@ async function applyInstruments(id) {
     const arr = host.getProject(id).arrangement;
     const data = await midi.readNotes(id);
     const patch = {};
-    for (const part of song.PARTS) {
+    for (const part of song.partKeys(arr)) {
         const tr = data.tracks.find(x => x.key === arr.parts[part].track);
         if (tr && tr.instrument !== arr.parts[part].instrument) patch[tr.key] = { instrument: arr.parts[part].instrument };
     }
