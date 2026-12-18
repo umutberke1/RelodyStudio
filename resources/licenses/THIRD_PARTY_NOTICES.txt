@@ -1,4 +1,4 @@
-Relody Studio 0.2.0
+Relody Studio 0.2.5
 Third-party software notices / Üçüncü taraf yazılım bildirimleri
 
 This application includes the components listed below. Each is distributed under
