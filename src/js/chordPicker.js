@@ -16,7 +16,7 @@ export function insertChord(input, chord, append) {
  * root içindeki selector'e uyan hücrelere akor menüsü bağlar.
  * host: menünün ekleneceği yer (modal pencerede pencerenin kendisi); keyMode(): { key, mode }; onPick(hücre, akor, shift).
  */
-export function attachChordMenu({ root, host, selector, keyMode, onPick }) {
+export function attachChordMenu({ root, host, selector, keyMode, onPick, hint = "chordPicker.hint" }) {
     let menu = null;
     const hide = () => { menu?.remove(); menu = null; };
     const show = input => {
@@ -26,7 +26,7 @@ export function attachChordMenu({ root, host, selector, keyMode, onPick }) {
         const btn = n => n ? `<button type="button" tabindex="-1" data-chord-pick="${escapeHtml(n)}">${escapeHtml(n)}</button>` : "<span></span>";
         menu = host.ownerDocument.createElement("div");
         menu.className = "chord-menu";
-        menu.title = t("chordPicker.hint");
+        menu.title = t(hint);
         menu.innerHTML = cols.map(c => `<span class="chord-col">${escapeHtml(t(`chordPicker.col.${c}`))}</span>`).join("")
             + list.map(ch => cols.map(c => btn(ch[c])).join("")).join("");
         menu.addEventListener("mousedown", e => e.preventDefault());   // odak hücrede kalsın

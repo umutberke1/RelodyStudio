@@ -4,16 +4,114 @@ import { INSTRUMENTS } from "./midiPreview.js";
 
 const MAJOR = [0, 2, 4, 5, 7, 9, 11];
 const MINOR = [0, 2, 3, 5, 7, 8, 10];
-/** Diziler (modlar). Hepsi yedi seslidir: üretici dizi dereceleriyle çalışır. */
+/**
+ * Diziler (modlar). Hepsi yedi seslidir: üretici dizi dereceleriyle çalışır. Makamlar durak sesinden başlayarak
+ * en yakın yarım tonlara yuvarlanmıştır; koma ve çeyrek sesler MICROTONES ile eklenir.
+ */
 export const MODES = {
-    major: MAJOR, minor: MINOR,
-    dorian: [0, 2, 3, 5, 7, 9, 10], mixolydian: [0, 2, 4, 5, 7, 9, 10], lydian: [0, 2, 4, 6, 7, 9, 11],
-    phrygian: [0, 1, 3, 5, 7, 8, 10], harmonic: [0, 2, 3, 5, 7, 8, 11], hicaz: [0, 1, 4, 5, 7, 8, 10]
+    // Majör üçlülüler
+    major: MAJOR, mixolydian: [0, 2, 4, 5, 7, 9, 10], lydian: [0, 2, 4, 6, 7, 9, 11], hicaz: [0, 1, 4, 5, 7, 8, 10],
+    // Minör üçlülüler
+    minor: MINOR, harmonic: [0, 2, 3, 5, 7, 8, 11], melodic: [0, 2, 3, 5, 7, 9, 11], dorian: [0, 2, 3, 5, 7, 9, 10],
+    phrygian: [0, 1, 3, 5, 7, 8, 10], dorian4: [0, 2, 3, 6, 7, 9, 10], neapolitan: [0, 1, 3, 5, 7, 8, 11],
+    // Diğer batı dizileri
+    harmonicMajor: [0, 2, 4, 5, 7, 8, 11], mixolydianb6: [0, 2, 4, 5, 7, 8, 10], lydianDominant: [0, 2, 4, 6, 7, 9, 10], lydianAug: [0, 2, 4, 6, 8, 9, 11],
+    persian: [0, 1, 4, 5, 6, 8, 11], locrian: [0, 1, 3, 5, 6, 8, 10], locrian2: [0, 2, 3, 5, 6, 8, 10], dorianb2: [0, 1, 3, 5, 7, 9, 10],
+    neapolitanMajor: [0, 1, 3, 5, 7, 9, 11], hungarian: [0, 2, 3, 6, 7, 8, 11],
+    // Makamlar (hicaz yukarıda)
+    rast: MAJOR, ussak: MINOR, huseyni: [0, 2, 3, 5, 7, 9, 10], nihavend: [0, 2, 3, 5, 7, 8, 11], kurdi: [0, 1, 3, 5, 7, 8, 10],
+    uzzal: [0, 1, 4, 5, 7, 9, 10], hicazkar: [0, 1, 4, 5, 7, 8, 11], segah: [0, 1, 3, 5, 7, 8, 10], huzzam: [0, 1, 3, 4, 7, 8, 10],
+    saba: [0, 2, 3, 4, 7, 8, 10], nikriz: [0, 2, 3, 6, 7, 9, 10], neveser: [0, 2, 3, 6, 7, 8, 11], karcigar: [0, 2, 3, 5, 6, 9, 10],
+    suzinak: [0, 2, 4, 5, 7, 8, 11],
+    // Arap makamları (çeyrek sesli)
+    bayati: [0, 2, 3, 5, 7, 8, 10], arabicRast: [0, 2, 4, 5, 7, 9, 11]
 };
+/**
+ * Derece başına yarım tondan sapma (cent): Türk makamlarında koma (1 koma ≈ 22,6 cent; uşşak, hüseyni, saba ve
+ * karcığarın ikinci sesi icradaki gibi daha pes), Arap makamlarında çeyrek ses. Yalnız turkish ailesindeki tarzlarda.
+ */
+const MICROTONES = {
+    rast: [0, 4, -15, -2, 2, 6, -13], ussak: [0, -40, -6, -2, 2, -8, -4], huseyni: [0, -40, -6, -2, 2, -17, -4],
+    nihavend: [0, 4, -6, -2, 2, -8, -13], kurdi: [0, -10, -6, -2, 2, -8, -4], hicaz: [0, 13, -15, -2, 2, -8, -4],
+    uzzal: [0, 13, -15, -2, 2, -17, -4], hicazkar: [0, 13, -15, -2, 2, 15, -13], segah: [0, 13, 17, -2, 2, 15, -13],
+    huzzam: [0, 13, 17, 30, 2, 15, 0], saba: [0, -40, -6, 8, 2, -8, -4], nikriz: [0, 4, 17, -11, 2, -17, -4],
+    neveser: [0, 4, 17, -11, 2, 15, -13], karcigar: [0, -40, -6, -2, 11, -17, -4], suzinak: [0, 4, -15, -2, 2, 15, -13],
+    bayati: [0, -50, 0, 0, 0, 0, 0], arabicRast: [0, 0, -50, 0, 0, 0, -50]
+};
+/** Bu kadar (ve fazla) sapan ses 12 perdelik akora karışmaz: akorda atlanır, ezgi ve bas komalı çalar. */
+const CLASH_CENTS = 30;
+const MAKAMS = ["rast", "ussak", "huseyni", "nihavend", "kurdi", "hicaz", "uzzal", "hicazkar", "segah", "huzzam", "saba", "nikriz", "neveser", "karcigar", "suzinak", "bayati", "arabicRast"];
 export const MODE_KEYS = Object.keys(MODES);
 const scaleOf = mode => MODES[mode] || MAJOR;
 /** Dizinin üçlüsü küçük mü (tonik akoru minör)? */
 export const isMinorMode = mode => scaleOf(mode)[2] === 3;
+/** Dizi seçimi üç gruptur: majör, minör ve makamlar. */
+export const MODE_GROUPS = {
+    major: MODE_KEYS.filter(m => !isMinorMode(m) && !MAKAMS.includes(m)),
+    minor: MODE_KEYS.filter(m => isMinorMode(m) && !MAKAMS.includes(m)),
+    makam: MAKAMS
+};
+/** Tarza uygun diziler (dizi menüsünde yalnız bunlar görünür). */
+export const STYLE_MODES = Object.fromEntries(Object.entries({
+    pop: "major minor mixolydian lydian dorian harmonic",
+    ballad: "major minor harmonic melodic lydian harmonicMajor",
+    rock: "major minor mixolydian dorian phrygian",
+    metal: "minor phrygian harmonic locrian hicaz hungarian hicazkar",
+    country: "major mixolydian minor dorian",
+    punk: "major minor mixolydian",
+    indie: "major minor mixolydian lydian dorian",
+    folk: "major mixolydian dorian minor",
+    kpop: "major minor lydian harmonic dorian",
+    hiphop: "minor dorian phrygian harmonic major",
+    trap: "minor phrygian harmonic hicaz locrian hungarian",
+    rnb: "major minor dorian mixolydian lydian melodic",
+    lofi: "major dorian minor lydian mixolydian",
+    reggaeton: "minor harmonic phrygian hicaz major",
+    afrobeat: "major minor mixolydian dorian lydian",
+    drill: "minor phrygian harmonic locrian hungarian",
+    dancehall: "minor major harmonic phrygian",
+    funk: "dorian mixolydian minor lydianDominant",
+    gospel: "major mixolydian minor dorian harmonicMajor",
+    jazz: "major minor dorian mixolydian lydian melodic harmonic lydianDominant lydianAug locrian locrian2 dorianb2",
+    blues: "mixolydian dorian minor major dorian4",
+    bossa: "major minor melodic dorian lydian harmonic",
+    disco: "major minor dorian mixolydian",
+    soul: "major minor dorian mixolydian",
+    neosoul: "major dorian minor lydian melodic mixolydian",
+    edm: "minor major phrygian dorian harmonic lydian",
+    house: "minor dorian mixolydian major",
+    techno: "minor phrygian locrian dorian harmonic",
+    dnb: "minor dorian phrygian harmonic",
+    synthwave: "minor dorian mixolydian major lydian",
+    ambient: "major minor lydian dorian lydianAug mixolydianb6 harmonicMajor",
+    trance: "minor harmonic major phrygian dorian",
+    dubstep: "minor phrygian harmonic locrian hicaz",
+    chillout: "major lydian dorian minor mixolydian",
+    chiptune: "major minor mixolydian lydian harmonic",
+    turkpop: "minor harmonic major dorian nihavend kurdi hicaz",
+    turkish: "hicaz uzzal hicazkar neveser suzinak",
+    thm: "huseyni ussak kurdi hicaz rast segah huzzam saba nikriz karcigar",
+    tsm: "nihavend rast ussak huseyni kurdi hicaz uzzal hicazkar segah huzzam saba nikriz neveser karcigar suzinak",
+    arabesque: "hicaz kurdi nihavend hicazkar segah huzzam saba harmonic minor",
+    arabic: "bayati arabicRast hicaz hicazkar saba segah kurdi nihavend",
+    latin: "minor harmonic major dorian mixolydian hicaz",
+    reggae: "major minor mixolydian dorian",
+    amapiano: "minor dorian major",
+    cumbia: "minor harmonic major dorian",
+    bachata: "major minor harmonic",
+    flamenco: "phrygian hicaz harmonic hicazkar minor",
+    celtic: "dorian mixolydian major minor",
+    bollywood: "harmonic hicaz hicazkar persian dorian major",
+    cinematic: "minor harmonic phrygian lydian major mixolydianb6 hungarian neapolitan lydianAug",
+    classical: "major minor harmonic melodic neapolitan neapolitanMajor harmonicMajor",
+    baroque: "major minor harmonic melodic neapolitan",
+    epic: "minor harmonic phrygian lydian mixolydianb6 hungarian"
+}).map(([style, list]) => [style, list.split(" ")]));
+/** Tarzın dizileri, gruplarıyla: [[grup, diziler]]. keep: tarza uymasa da listede kalacak (kayıtlı) dizi. */
+export function modeGroups(style, keep) {
+    const fits = new Set([...(STYLE_MODES[style] ?? MODE_KEYS), keep]);
+    return Object.entries(MODE_GROUPS).map(([group, list]) => [group, list.filter(m => fits.has(m))]).filter(([, list]) => list.length);
+}
 export const KEY_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 export const BAR_OPTIONS = [1, 2, 4, 8, 12, 16, 32];
 export const DEFAULT_BARS = 4;
@@ -217,8 +315,26 @@ export const STYLES = {
         chords: "block", rhythm: CH.skank, melody: R.reggae, cadence: C.pop,
         feel: { legato: 0.85, push: 0.3, human: 10, rest: 0.25, repeat: 0.15 }, vel: 84, range: [60, 79]
     },
+    turkpop: {
+        family: "turkish", bpm: 104, mode: "minor", kit: "standard", instruments: ["clarinet", "piano", "strings", "baglama", "guitar", "kanun", "bass"], bassInst: "bass", bass: "syncopated",
+        progressions: [[0, 5, 6, 0], [0, 3, 6, 2], [0, 6, 5, 4], [0, 3, 4, 0]],
+        chords: "block", rhythm: CH.pop, melody: R.pop.concat(R.turkish), cadence: C.pop,
+        feel: { legato: 0.9, push: 0.3, human: 9, rest: 0.15, repeat: 0.15 }, vel: 90, range: [60, 79]
+    },
+    thm: {
+        family: "turkish", bpm: 100, mode: "huseyni", kit: "davul", instruments: ["baglama", "cumbus", "kemence", "zurna", "ney", "bass"], bassInst: "bass", bass: "half",
+        progressions: [[0, 0, 6, 0], [0, 6, 0, 0], [0, 3, 6, 0]],
+        chords: "strum", rhythm: CH.eighths, melody: R.turkish, cadence: C.pop,
+        feel: { legato: 0.85, push: 0.2, human: 11, rest: 0.12, repeat: 0.3 }, vel: 92, range: [60, 79]
+    },
+    tsm: {
+        family: "turkish", bpm: 76, mode: "nihavend", soft: true, kit: "bendir", instruments: ["ney", "kanun", "oud", "kemence", "violin", "bass"], bassInst: "bass", bass: "whole",
+        progressions: [[0, 3, 0, 0], [0, 6, 0, 0], [0, 3, 6, 0], [3, 6, 0, 0]],
+        chords: "block", rhythm: CH.half, melody: R.turkish.concat(R.classical.slice(0, 2)), cadence: C.classical,
+        feel: { legato: 0.97, push: 0.15, human: 12, rest: 0.15, repeat: 0.1 }, vel: 78, range: [62, 81]
+    },
     turkish: {
-        family: "world", bpm: 100, mode: "hicaz", kit: "standard", instruments: ["kanun", "baglama", "strings", "ney", "oud", "bass"], bassInst: "bass",
+        family: "turkish", bpm: 100, mode: "hicaz", kit: "darbuka", instruments: ["kanun", "baglama", "strings", "ney", "oud", "bass"], bassInst: "bass",
         progressions: [[0, 1, 0, 0], [0, 3, 1, 0], [0, 6, 1, 0], [3, 1, 0, 0]],
         chords: "block", rhythm: [[0, 1.5], [1.5, 1], [2.5, 1.5]], melody: R.turkish, cadence: C.pop,
         feel: { legato: 0.9, push: 0.2, human: 10, rest: 0.15, repeat: 0.15 }, vel: 88, range: [62, 81]
@@ -338,10 +454,16 @@ export const STYLES = {
         feel: { legato: 0.85, push: 0.35, human: 9, rest: 0.15, repeat: 0.2, chromatic: 0.1 }, vel: 94, range: [60, 79]
     },
     arabesque: {
-        family: "world", bpm: 96, mode: "hicaz", kit: "standard", instruments: ["oud", "kanun", "violin", "ney", "strings", "bass"], bassInst: "bass", bass: "half",
+        family: "turkish", bpm: 96, mode: "hicaz", kit: "darbuka", instruments: ["oud", "kanun", "violin", "ney", "strings", "bass"], bassInst: "bass", bass: "half",
         progressions: [[0, 1, 0, 0], [0, 6, 1, 0], [0, 3, 1, 0]],
         chords: "block", rhythm: [[0, 1.5], [1.5, 1], [2.5, 1.5]], melody: R.turkish, cadence: C.pop,
         feel: { legato: 0.9, push: 0.2, human: 10, rest: 0.15, repeat: 0.15, chromatic: 0.1 }, vel: 90, range: [60, 79]
+    },
+    arabic: {
+        family: "turkish", bpm: 92, mode: "bayati", kit: "darbuka", instruments: ["oud", "kanun", "violin", "ney", "strings", "bass"], bassInst: "bass", bass: "half",
+        progressions: [[0, 0, 3, 0], [0, 6, 0, 0], [0, 3, 6, 0]],
+        chords: "block", rhythm: [[0, 1.5], [1.5, 1], [2.5, 1.5]], melody: R.turkish, cadence: C.pop,
+        feel: { legato: 0.92, push: 0.2, human: 10, rest: 0.15, repeat: 0.2 }, vel: 90, range: [60, 79]
     },
     celtic: {
         family: "world", bpm: 120, mode: "dorian", kit: "brush", drums: "country", instruments: ["flute", "harp", "violin", "nylon", "mandolin", "upright"], bassInst: "upright", bass: "rootfifth",
@@ -370,7 +492,7 @@ export const STYLES = {
 };
 export const STYLE_KEYS = Object.keys(STYLES);
 /** Tarz grupları (menülerde bu sırayla). */
-export const STYLE_FAMILIES = ["popRock", "urban", "soul", "electronic", "world", "orchestral"];
+export const STYLE_FAMILIES = ["popRock", "urban", "soul", "electronic", "turkish", "world", "orchestral"];
 
 /** Tekrarlanabilir sonuç için tohumlu rastgele sayı üreticisi (mulberry32). */
 export function rng(seed) {
@@ -425,6 +547,7 @@ const EXPRESSION = {
     blues: { vib: 0.35, rate: 5.5, scoop: 0.45 }, bossa: { vib: 0.15, rate: 5, scoop: 0.15 }, house: { vib: 0.15, rate: 6, scoop: 0.1 },
     techno: { vib: 0.1, rate: 6, scoop: 0 }, dnb: { vib: 0.2, rate: 5.5, scoop: 0.05, swell: 0.25 }, synthwave: { vib: 0.2, rate: 5.5, scoop: 0.05 },
     latin: { vib: 0.2, rate: 6, scoop: 0.2 }, reggae: { vib: 0.15, rate: 5.5, scoop: 0.2 }, turkish: { vib: 0.35, rate: 6, scoop: 0.3 },
+    turkpop: { vib: 0.25, rate: 5.5, scoop: 0.25 }, thm: { vib: 0.3, rate: 6, scoop: 0.3 }, tsm: { vib: 0.35, rate: 5.5, scoop: 0.35, swell: 0.15 },
     cinematic: { vib: 0.3, rate: 5, scoop: 0, swell: 0.35 }
 };
 /** Sürdürülen ses mi (vibrato ve kaydırma uygun)? Enstrüman kataloğundan; eski kayıtlarda bilinmeyenler vurmalı sayılır. */
@@ -554,6 +677,36 @@ export function halvesToBars(halves, tonic) {
 /** Akor sayısına göre ölçünün vuruş paylaşımı. */
 const SPLITS = [[4], [2, 2], [2, 1, 1], [1, 1, 1, 1]];
 
+/* Stüdyo akor penceresi: ölçü 1-4 hücreye bölünür, hücreler yukarıdaki paylaşımın vuruşlarında başlar. */
+const startsOf = count => SPLITS[count - 1].map((_, i, list) => list.slice(0, i).reduce((a, b) => a + b, 0));
+/** Ölçü yazısı → 4 vuruşun akorları (boş ölçüde hepsi boş). */
+const toBeats = text => {
+    const c = halfChords(text).filter(x => x !== "%").slice(0, 4);
+    return c.length ? SPLITS[c.length - 1].flatMap((n, i) => Array(n).fill(c[i])) : ["", "", "", ""];
+};
+/** Vuruş akorlarını en az akorla yazar ("C C C C" → "C"). */
+const fromBeats = beats => {
+    for (let count = 1; count < 4; count++) {
+        const list = startsOf(count).map(i => beats[i]);
+        if (toBeats(list.join(" ")).every((x, i) => x === beats[i])) return list.join(" ");
+    }
+    return beats.join(" ");
+};
+/** Ölçünün yazısını kayıpsız göstermek için gereken en az hücre sayısı. */
+export const barCells = text => halfChords(fromBeats(toBeats(text))).length || 1;
+/** Ölçü yazısı → `count` hücre; öncekini sürdüren hücre boş gösterilir. */
+export function barToCells(text, count) {
+    const beats = toBeats(text), list = startsOf(count).map(i => beats[i]);
+    return list.map((x, i) => (i && x === list[i - 1] ? "" : x));
+}
+/** Hücreler → ölçü yazısı. Boş hücre öncekini (ilki `held` akorunu) sürdürür; hepsi boşsa "". */
+export function cellsToBar(cells, held) {
+    if (!cells.some(x => halfChords(x).length)) return "";
+    let last = held;
+    const list = cells.map(x => (last = halfChords(x)[0] ?? last));
+    return fromBeats(SPLITS[list.length - 1].flatMap((n, i) => Array(n).fill(list[i])));
+}
+
 /** Bölüm türünün düzenlemedeki rolü: alçak (kıta), yüksek (nakarat), karşıtlık (köprü), yükseliş (hazırlık). */
 const SECTION_ROLE = { verse: "low", intro: "low", outro: "low", break: "low", interlude: "low", chorus: "high", drop: "high", solo: "high", bridge: "contrast", pre: "build", build: "build" };
 
@@ -585,7 +738,23 @@ const HARMONIC_RHYTHM = {
     intro: ["normal", "slow"], outro: ["normal", "slow"], break: ["slow", "normal"], interlude: ["slow", "normal"]
 };
 /** Batı tonal tarzlarında geçiş akorları, ödünç akorlar ve ortak yürüyüşler; diğerleri yalnız kendi yürüyüşlerini kullanır. */
-const STRICT = new Set(["jazz", "blues", "turkish", "bossa", "classical", "metal", "baroque", "flamenco", "arabesque", "bollywood"]);
+const STRICT = new Set(["jazz", "blues", "turkish", "thm", "tsm", "bossa", "classical", "metal", "baroque", "flamenco", "arabesque", "arabic", "bollywood"]);
+
+/* Tarzın ezgi dili: beş sesli (pentatonik) çizgi, kanca tekrarı, süsleme ve akor dizilişi. */
+const tags = list => new Set(list.split(" "));
+/** Ara notaları yarım ton gerilimlerinden kaçınır (beş sesli ezgi). */
+const PENTATONIC = tags("country folk blues rock punk hiphop trap drill kpop reggae amapiano afrobeat lofi celtic");
+/** Kısa bir riff'i ısrarla tekrarlar (nakarat, drop ve serbest bölümde). */
+const RIFF = tags("edm house techno trance dubstep dnb trap drill amapiano reggaeton dancehall funk synthwave chiptune");
+/** Süsleme: güçlü notaya kısa bir çarpma. up: dizide bir üst ses, slide: bir alttan (çekiç). */
+const ORNAMENTS = Object.fromEntries(Object.entries({
+    up: ["turkpop:0.2 thm:0.45 tsm:0.4 turkish:0.35 arabesque:0.45 arabic:0.45 bollywood:0.4 flamenco:0.35 celtic:0.35 baroque:0.3 classical:0.12"],
+    slide: ["blues:0.4 gospel:0.25 soul:0.25 rnb:0.2 neosoul:0.2 country:0.25 jazz:0.15 funk:0.15"]
+}).flatMap(([type, [list]]) => list.split(" ").map(x => { const [style, p] = x.split(":"); return [style, { type, p: Number(p) }]; })));
+/** Kök basta olduğu için akorda atlanır (yedili ve üstü). */
+const ROOTLESS = tags("jazz neosoul rnb bossa lofi");
+/** Geniş diziliş: ikinci en tiz ses bir oktav aşağı (drop 2). */
+const OPEN = tags("cinematic classical ambient epic ballad chillout");
 
 /**
  * Tarza uygun akor şeması. Yürüyüş tarzın (ve ortak havuzun) yürüyüşlerinden seçilir; bölüm türü verilirse
@@ -610,12 +779,14 @@ export function autoChart({ style, key = 0, mode, bars, seed, harmony = "auto", 
             const q = qualityOf([0, 2, 4, 6, 8].slice(0, n).map(s => degreeSemis(scale, d + s) - degreeSemis(scale, d)));
             if (q !== null) return root + q;
         }
-        return root + (isMinorMode(m) && d === 0 ? "m" : "");
+        // Üçlüsü akor oluşturmayan derece (ör. makamlarda): dizide kalan sus ya da beşli akor.
+        const inScale = q => QUALITIES[q].every(i => scale.includes(mod12(degreeSemis(scale, d) + i)));
+        return root + (["sus4", "sus2", "5"].find(inScale) ?? (isMinorMode(m) && d === 0 ? "m" : ""));
     };
     /** Çevrim: akorun üçlüsü ya da başka bir sesi basta (C/E). */
     const slash = (d, bassDeg) => `${name(d)}/${note(bassDeg)}`;
     // Dominant dönüşü yalnız batı tonal dizilerinde (hicaz ve frigyende yabancı duyulur).
-    const turnaround = ["major", "minor", "harmonic", "dorian"].includes(m) && !st.power ? KEY_NAMES[mod12(key + 7)] + "7" : null;
+    const turnaround = ["major", "minor", "harmonic", "melodic", "dorian"].includes(m) && !st.power ? KEY_NAMES[mod12(key + 7)] + "7" : null;
     const pool = tonal ? [...st.progressions, ...COMMON[isMinorMode(m) ? "minor" : "major"], ...(cv > 0.3 ? BOLD[isMinorMode(m) ? "minor" : "major"] : [])] : st.progressions;
     const pickProg = () => {
         // Çoğunlukla tarzın kendi yürüyüşü; ara sıra ortak havuzdan (şarkılar birbirine benzemesin).
@@ -704,6 +875,9 @@ function snapPc(pitch, pcs) {
 
 /* ---------- Davul ---------- */
 
+/** Zaman tutan davul sesleri (hi-hat, ride, tef, shaker): şiddetleri ölçüdeki yere göre dalgalanır. */
+const TIMEKEEPERS = new Set([42, 44, 51, 54, 70]);
+
 /** Tarz başına bir ölçülük davul kalıbı: [GM perdesi, vuruşlar, şiddet]. */
 const DRUMS = {
     pop: [[36, [0, 2, 2.5], 100], [38, [1, 3], 96], [42, EIGHTHS, 66]],
@@ -729,6 +903,9 @@ const DRUMS = {
     synthwave: [[36, [0, 2], 108], [38, [1, 3], 112], [42, EIGHTHS, 64]],
     latin: [[36, [0, 1.5, 2, 3.5], 74], [75, [0, 1.5, 3], 82], [56, [0, 1, 2, 3], 64], [63, [1, 3.5], 78], [64, [2, 2.5], 80], [62, [0.5, 3], 60]],
     reggae: [[36, [2], 104], [37, [2], 88], [42, EIGHTHS, 58], [46, [3.5], 62]],
+    turkpop: [[36, [0, 1.5, 2], 104], [38, [1, 3], 96], [42, EIGHTHS, 60], [64, [0.75, 2.75], 66]],
+    thm: [[36, [0, 2.5], 108], [37, [1, 1.5, 3, 3.5], 82], [54, EIGHTHS, 40]],
+    tsm: [[64, [0, 2], 72], [63, [0.5, 1.5, 3], 60], [54, [1, 3], 36]],
     turkish: [[36, [0, 1.5, 2], 100], [39, [1, 3], 92], [64, [0, 1.5, 2], 82], [63, [1, 2.5, 3, 3.5], 74], [62, [0.75, 3.25], 60], [54, EIGHTHS, 44]],
     cinematic: [[36, [0, 2.5], 104], [41, [0, 1.5, 2, 3], 86], [43, [0.75, 2.75], 72], [38, [3], 88]],
     classical: [[36, [0], 60], [51, [0, 2], 45]],
@@ -744,6 +921,7 @@ const DRUMS = {
     bachata: [[36, [0, 2], 80], [64, [1, 3], 84], [63, OFFBEATS, 70], [42, EIGHTHS, 50]],
     flamenco: [[36, [0, 2], 82], [39, [1, 2.5, 3], 92], [54, EIGHTHS, 52]],
     arabesque: [[36, [0, 2], 102], [64, [1, 1.5, 3], 88], [54, EIGHTHS, 46]],
+    arabic: [[36, [0, 2], 104], [64, [0.5, 1.5, 3], 88], [54, EIGHTHS, 44]],   // maksum
     bollywood: [[36, [0, 2], 96], [38, [1, 3], 84], [64, OFFBEATS, 70], [54, EIGHTHS, 48]]
 };
 
@@ -862,10 +1040,14 @@ export function generate(opts) {
     // Akor, bas ve davulda küçük gecikme: insan çalışı ızgaranın hep biraz arkasında kalır (hiç önüne geçmez).
     const lag = (feel0.human ?? 8) / 1000 * 0.5 * hf;
     const out = [];
-    const push = (p, b0, len, v) => {
-        // Bitiş de swing'li ızgaraya göre (uzun-kısa), %95'te: art arda gelen notalar üst üste binmesin.
-        const s0 = time(b0), s = lag ? +(s0 + rand() * lag).toFixed(4) : s0;
-        const e = +(s0 + (start + swing(b0 + len) * beat - s0) * 0.95).toFixed(4);
+    const micro = style.family === "turkish" && opts.kind !== "drums" ? MICROTONES[mode] : null;
+    /** Perdenin koma sapması (cent); dizi dışı seslerde 0. */
+    const centsOf = p => (micro ? micro[scale.indexOf(mod12(p - key))] || 0 : 0);
+    const push = (p, b0, len, v, gate = 0.95, late = 0) => {
+        if (!bass && Math.abs(centsOf(p)) >= CLASH_CENTS) return;
+        // Bitiş de swing'li ızgaraya göre (uzun-kısa), en çok %95'te: art arda gelen notalar üst üste binmesin.
+        const s0 = time(b0), s = lag ? +(s0 + rand() * lag + late * hf).toFixed(4) : s0;
+        const e = +(s0 + (start + swing(b0 + len) * beat - s0) * gate).toFixed(4);
         if (!(p >= 0 && p <= 127 && e > s)) return;
         // Stereo: davul parçaya göre yerleşir, akor sesleri perdeyle (alçak solda, tiz sağda; arpej sağa sola gezer), bas ortada kalır.
         const pan = !stereo || bass ? 0 : opts.kind === "drums" ? DRUM_PAN[p] || 0 : Math.round(clamp((p - 58) / 20, -0.45, 0.45) * 20) / 20;
@@ -882,8 +1064,48 @@ export function generate(opts) {
     } else {
         melodyPart();
         if (chart) fitToChart();
+        ornament();
     }
+    if (micro) tuneMicrotones();
     return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+
+    /** Tarzın çarpmaları: uzunca bir ezgi notasının başından kısa bir pay alır (tek ses bozulmaz). */
+    function ornament() {
+        const how = ORNAMENTS[opts.style];
+        if (!how) return;
+        const own = rng((Number.isFinite(opts.seed) ? opts.seed : 0) ^ 0x5eed);   // asıl rastgele dizi kaymasın
+        const top = new Map();   // başlangıç → en tiz nota (armoni sesleri süslenmez)
+        for (const n of out) if (!(top.get(n[1])?.[0] > n[0])) top.set(n[1], n);
+        const inKey = new Set(scale.map(x => mod12(key + x)));
+        for (const n of top.values()) {
+            if (n[2] - n[1] < beat * 0.7 || own() >= how.p) continue;
+            const step = how.type === "up" ? 1 : -1;
+            let p = n[0] + step;
+            while (Math.abs(p - n[0]) < 4 && !inKey.has(mod12(p))) p += step;
+            if (p < 0 || p > 127) continue;
+            const s = n[1], len = +Math.min(0.09, beat / 6).toFixed(4);
+            n[1] = +(s + len).toFixed(4);
+            out.push([p, s, n[1], Math.max(1, n[3] - 12), ...(n[4]?.pan ? [{ pan: n[4].pan }] : [])]);
+        }
+    }
+
+    /**
+     * Koma sesleri notanın akort ayarına yazılır. Ezgide ve basta her ses komalı çalar; akor ve armoni sesleri
+     * düz kalır (.mid dosyasında perde kaydırma bütün kanalı etkiler).
+     */
+    function tuneMicrotones() {
+        if (opts.kind === "chords" && !bass) return;
+        const lead = new Map();   // başlangıç → en tiz perde
+        for (const n of out) lead.set(n[1], Math.max(n[0], lead.get(n[1]) ?? 0));
+        out.splice(0, out.length, ...out.filter(n => n[0] === lead.get(n[1]) || Math.abs(centsOf(n[0])) < CLASH_CENTS));
+        for (const n of out) {
+            const cents = n[0] === lead.get(n[1]) ? centsOf(n[0]) : 0;
+            if (!cents) continue;
+            const { tuneAt, tune = 0, ...fx } = n[4] || {};
+            // Kaset kayması (tüm nota boyunca) korunur; kaydırarak giriş yerini koma sesine bırakır.
+            n[4] = { ...fx, tune: clamp(cents + (tuneAt ? 0 : tune), -100, 100) };
+        }
+    }
 
     function chordPart() {
         // Çevrim (akorun hangi sesi üstte) ve ritim çeşidi seed'den gelir; seçilen kalıp tarzınkini değiştirir.
@@ -912,9 +1134,12 @@ export function generate(opts) {
         let prev = null;
         for (const seg of segments) {
             const tones = power(seg.tones);
-            const notes0 = voice(tones, center, prev);
+            const rootless = how !== "arp" && ROOTLESS.has(opts.style) && tones.length >= 4;
+            const notes0 = voice(rootless ? tones.slice(1) : tones, center, prev);
             prev = notes0;
-            const notes = fat && notes0.length <= 4 ? [...notes0, notes0[notes0.length - 1] + 12] : notes0;
+            const spread = OPEN.has(opts.style) && how === "block" && notes0.length >= 3
+                ? notes0.map((p, i) => (i === notes0.length - 2 ? p - 12 : p)).sort((a, b) => a - b) : notes0;
+            const notes = fat && spread.length <= 4 ? [...spread, spread[spread.length - 1] + 12] : spread;
             const b0 = seg.bar * 4;
             if (how === "arp") {
                 // Arpın altında akorun kökü (en alt sesin altındaki ilk kök): klasik "Alberti" duygusu.
@@ -934,7 +1159,7 @@ export function generate(opts) {
                 notes.forEach((p, i) => {
                     // Gitar vuruşu: notalar 12 ms arayla, aşağı/yukarı vuruşa göre sırayla gelir.
                     const order = strum && b % 1 ? notes.length - 1 - i : i;
-                    const off = strum || INSTRUMENTS[opts.instrument]?.family === "guitar" ? order * 0.012 / beat : 0;
+                    const off = strum || INSTRUMENTS[opts.instrument]?.family === "guitar" ? order * 0.012 * hf / beat : 0;
                     push(p, b0 + b + off, len - off, vel(accent));
                 });
             }
@@ -951,7 +1176,7 @@ export function generate(opts) {
                     let p = seg.bass;
                     if (k && k === seg.len - 1 && next) p = next.bass + (rand() < 0.5 ? 1 : -1);
                     else if (k) p = seg.bass + seg.tones[k % seg.tones.length] - seg.tones[0];
-                    push(p, seg.bar * 4 + seg.from + k, 1, vel(k === 0));
+                    pluck(p, seg.bar * 4 + seg.from + k, 1);
                 }
             });
             return;
@@ -975,7 +1200,7 @@ export function generate(opts) {
             hits.forEach(([b, len], i) => {
                 if (approach && i === hits.length - 1) {
                     const d = next.bass - seg.bass;
-                    push(next.bass + (Math.abs(d) > 2 ? -Math.sign(d) * 2 : -Math.sign(d)), seg.bar * 4 + b, len, vel(false));
+                    pluck(next.bass + (Math.abs(d) > 2 ? -Math.sign(d) * 2 : -Math.sign(d)), seg.bar * 4 + b, len);
                     return;
                 }
                 let p = seg.bass;
@@ -984,9 +1209,25 @@ export function generate(opts) {
                     else if (alt === "octave") p += i % 2 ? 12 : 0;
                     else if (alt === "random" && rand() < 0.3) p += rand() < 0.5 ? seg.fifth : 12;   // arada beşli ya da oktav
                 }
-                push(p, seg.bar * 4 + b, len, vel(i === 0));
+                // Cümle içinde cevap: tek sayılı ölçünün son notası arada beşliye ya da oktava kaçar (kalıp seçilmediyse).
+                if (!user && i && i === hits.length - 1 && seg.bar % 2 && len <= 1.5 && rand() < 0.45) p = seg.bass + (rand() < 0.6 ? seg.fifth : 12);
+                // 4 ölçünün sonunda uzun nota ikiye bölünür: sonraki cümleye kısa bir hazırlık.
+                if (!user && section && i === hits.length - 1 && seg.bar % 4 === 3 && len >= 1 && rand() < 0.5) {
+                    pluck(p, seg.bar * 4 + b, len - 0.5);
+                    pluck(seg.bass + (rand() < 0.5 ? seg.fifth : 12), seg.bar * 4 + b + len - 0.5, 0.5);
+                    return;
+                }
+                pluck(p, seg.bar * 4 + b, len);
             });
         }
+    }
+
+    /** Bas notası: şiddet ölçüdeki yerine göre, kısa notalar kesik (staccato), uzunlar bağlı çalınır. */
+    function pluck(p, at, len) {
+        const b = at % 4;
+        const accent = b === 0 ? 11 : b === 2 ? 5 : b % 1 === 0 ? 0 : b % 0.5 === 0 ? -9 : -15;
+        const gate = len <= 0.5 ? 0.78 : len <= 1 ? 0.88 : 0.95;
+        push(p, at, len, clamp(Math.round(style.vel + accent + (rand() - 0.5) * 12 * hf), 1, 127), Math.min(0.95, gate + (rand() - 0.5) * 0.14 * hf));
     }
 
     /** Tarzın (ya da seçilen) kalıbı; 8 ölçüde bir ve sonda geçiş, yeni bölümün başında zil. */
@@ -1009,10 +1250,26 @@ export function generate(opts) {
         ]);
         for (let bar = 0; bar < bars; bar++) {
             const fill = fills && !soft && bars >= 4 && (bar % 8 === 7 || bar === bars - 1);
-            const hit = (p, b, v) => push(p, bar * 4 + b, 0.2, clamp(Math.round(v + (rand() - 0.5) * 10 * hf), 1, 127));
+            // Trampet hafif geride, ziller serbest, kick ızgaraya yakın: davulcunun eli.
+            const hit = (p, b, v) => push(p, bar * 4 + b, 0.2, clamp(Math.round(v + (rand() - 0.5) * 14 * hf), 1, 127), 0.95,
+                p === 38 || p === 39 || p === 37 ? 0.007 : TIMEKEEPERS.has(p) ? rand() * 0.006 : 0);
             const build = !soft && section === "build" && bar >= bars - 2 && fills;
             const pat1 = section && bar % 2 ? pattern2 : pattern1;
-            for (const [p, beats, v] of pat1) for (const b of beats) if ((!fill || b < 3) && !(build && p === 38)) hit(p, b, b % 1 ? v - 12 : v);
+            // Her ölçü biraz farklı (seçilen kalıp aynen çalınır): düşen ya da açılan hi-hat, hayalet trampet.
+            const alive = !pattern && !soft && busy >= 2;
+            const drop = alive && rand() < 0.25 ? pick(rand, [0.5, 1.5, 2.5]) : null;
+            const open = alive && !fill && rand() < 0.2;
+            for (const [p, beats, v] of pat1) for (const b of beats) {
+                if ((fill && b >= 3) || (build && p === 38) || (p === 42 && b === drop)) continue;
+                // Zaman tutan seslerde güçlü-zayıf dalgası: vuruş > "ve" > ara onaltılıklar.
+                const shaped = TIMEKEEPERS.has(p) ? v * (b % 1 === 0 ? (b % 2 ? 1 : 1.12) : b % 0.5 === 0 ? 0.76 : 0.6)
+                    : p === 38 && b === 3 ? v + 5 : b % 1 ? v - 12 : v;
+                hit(open && p === 42 && b === 3.5 ? 46 : p, b, shaped);
+            }
+            if (alive && !build && pat1.some(r => r[0] === 38) && rand() < 0.4) {
+                const free = [1.75, 2.25, 3.75].filter(b => !(fill && b >= 3) && !pat1.some(r => r[0] === 38 && r[1].includes(b)));
+                if (free.length) hit(38, pick(rand, free), 34);
+            }
             if (build) {
                 // Hazırlık: trampet sekizlikten onaltılığa sıklaşan, gittikçe güçlenen yükseliş.
                 const stepB = bar === bars - 1 ? 0.25 : 0.5;
@@ -1339,6 +1596,9 @@ export function generate(opts) {
         };
         const [plan8, plan4] = section && PLANS[section] ? (p => [p, [p[0], p[1], p[2], "full"]])(pick(rand, PLANS[section]))
             : [["A", "B", "A2", "half", "A", "B", "D", "full"], ["A", "B", "A2", "full"]];
+        // Blues cümlesi AAB'dir; kanca tarzlarında aynı riff dönüp durur.
+        if (opts.style === "blues") plan8.splice(0, 8, "A", "B", "A2", "half", "D", "B", "D", "full");
+        else if (RIFF.has(opts.style) && (!section || section === "high")) { plan8.splice(0, 8, "A", "A", "A", "half", "A", "A", "A2", "full"); plan4.splice(0, 4, "A", "A", "A", "full"); }
         const roleOf = i => (i === bars - 1 ? (bars === 1 ? "solo" : "full") : bars >= 8 ? plan8[i % 8] : plan4[i % 4]);
         const rA = pickRhythm(pool, null, 0);
         const A = motif(rA, section === "build" ? "rise" : section === "contrast" ? pick(rand, ["fall", "rise"]) : "arch");
@@ -1448,6 +1708,16 @@ export function generate(opts) {
         }
         // Tek ses: her nota bir sonrakinin başında biter.
         for (let i = 0; i < events.length - 1; i++) events[i].len = Math.min(events[i].len, events[i + 1].b - events[i].b);
+
+        // Beş sesli tarzlar: zayıf notalar dizinin yarım ton yapan iki derecesine uğramaz.
+        if (PENTATONIC.has(opts.style)) {
+            const avoid = isMinorMode(mode) ? [1, 5] : [3, 6];
+            events.forEach((e, i) => {
+                if (e.strong || !avoid.includes(mod7(e.deg))) return;
+                const step = e.deg >= (events[i - 1]?.deg ?? e.deg) ? 1 : -1;
+                e.deg += avoid.includes(mod7(e.deg + step)) ? -step : step;
+            });
+        }
 
         const pitches = events.map(e => pitchOf(e.deg));
         // Caz: güçlü vuruştaki notaya kısa bir notayla yarım ton alttan kromatik yaklaşma.

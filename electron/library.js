@@ -115,10 +115,24 @@ async function readProject(id) {
     return JSON.parse(await fs.readFile(path.join(projectDir(id), PROJECT_FILE), "utf8"));
 }
 
+/**
+ * Geçici dosyayı asıl dosyanın yerine koyar. Windows, hedef o anda okunuyorsa (arayüz ya da virüs tarayıcı)
+ * değiştirmeye izin vermez: kısa aralıklarla yeniden denenir.
+ */
+async function replaceFile(tmp, file) {
+    for (let wait = 5; ; wait *= 2) {
+        try { return await fs.rename(tmp, file); }
+        catch (err) {
+            if (!["EPERM", "EACCES", "EBUSY"].includes(err.code) || wait > 700) throw err;
+            await new Promise(resolve => setTimeout(resolve, wait));
+        }
+    }
+}
+
 async function writeProject(project, dir = projectDir(project.id)) {
     const tmp = path.join(dir, `${PROJECT_FILE}.tmp`);
     await fs.writeFile(tmp, JSON.stringify(project, null, 2), "utf8");
-    await fs.rename(tmp, path.join(dir, PROJECT_FILE));
+    await replaceFile(tmp, path.join(dir, PROJECT_FILE));
 }
 
 /** Kaynak sesin diskteki yolu: bağlıysa orijinal, kopyaysa proje klasöründeki. */
@@ -428,7 +442,7 @@ async function writeMidiData(id, data) {
     await fs.mkdir(dir, { recursive: true });
     const tmp = path.join(dir, `${MIDI_FILE}.tmp`);
     await fs.writeFile(tmp, JSON.stringify(data), "utf8");
-    await fs.rename(tmp, path.join(dir, MIDI_FILE));
+    await replaceFile(tmp, path.join(dir, MIDI_FILE));
     // Yedek: kullanıcı MIDI klasörünü yanlışlıkla silerse notalar buradan geri yüklenebilir.
     await fs.copyFile(path.join(dir, MIDI_FILE), path.join(projectDir(id), MIDI_BACKUP))
         .catch(err => console.warn("MIDI backup skipped:", err.code || err.message));
@@ -577,6 +591,7 @@ const MAX_TRACKS = 15;   // dışa aktarmada davul dışında 15 MIDI kanalı va
  * verilen tempoyla yeni bir nota verisi başlatır. track: { name, instrument, drum?, notes, empty? }
  * empty: elle eklenen boş kanal ("+" düğmesi); notaları sonradan kalemle çizilir.
  * opts.group: { name } yeni grup açar (kimliği sonuçta döner), { id } var olan gruba katar.
+ * opts.key: silinen izi geri getirirken eski anahtarı (boştaysa) kullanılır; geri al geçmişi ona bağlıdır.
  */
 const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
     const project = await readProject(assertId(id));
@@ -594,7 +609,7 @@ const addMidiTrack = (id, track, opts = {}) => serialize(id, async () => {
     const notes = cleanNotes(Array.isArray(track?.notes) ? track.notes : []);
     if (!notes.length && track?.empty !== true) throw Object.assign(new Error("No notes to add"), { code: "MIDI_NO_NOTES" });
     const n = 1 + Math.max(0, ...data.tracks.map(t => Number(/^g(\d+)$/.exec(t.key)?.[1] ?? 0)));
-    const key = `g${n}`;
+    const key = /^g\d{1,4}$/.test(opts.key) && !data.tracks.some(t => t.key === opts.key) ? opts.key : `g${n}`;
     const instrument = typeof track.instrument === "string" && /^[a-z]{1,16}$/.test(track.instrument) ? track.instrument : undefined;
     let group = data.groups?.find(g => g.id === opts.group?.id)?.id;
     if (!group && typeof opts.group?.name === "string") {
@@ -632,11 +647,14 @@ function cleanSeeds(seeds, keys) {
     return Object.keys(out).length ? { seeds: out } : {};
 }
 
-const MODE_KEYS = ["major", "minor", "dorian", "mixolydian", "lydian", "phrygian", "harmonic", "hicaz"];
+const MODE_KEYS = ["major", "minor", "dorian", "mixolydian", "lydian", "phrygian", "harmonic", "hicaz", "melodic", "dorian4", "neapolitan",
+    "harmonicMajor", "mixolydianb6", "lydianDominant", "lydianAug", "persian", "locrian", "locrian2", "dorianb2", "neapolitanMajor", "hungarian",
+    "rast", "ussak", "huseyni", "nihavend", "kurdi", "uzzal", "hicazkar", "segah", "huzzam", "saba", "nikriz", "neveser", "karcigar", "suzinak",
+    "bayati", "arabicRast"];
 const HARMONY_KEYS = ["auto", "triad", "seventh", "ninth"];
 /** Şarkı geneli çalış ayarları (swing -1 = tarzınki). */
 const cleanGroove = g => ({
-    swing: int(g?.swing, -1, 100, -1), humanize: int(g?.humanize, 0, 100, 50), density: int(g?.density, 1, 3, 2), creativity: int(g?.creativity, 0, 100, 60),
+    swing: int(g?.swing, -1, 100, -1), humanize: int(g?.humanize, 0, 100, 0), density: int(g?.density, 1, 3, 2), creativity: int(g?.creativity, 0, 100, 60),
     harmony: HARMONY_KEYS.includes(g?.harmony) ? g.harmony : "auto", fills: g?.fills !== false
 });
 

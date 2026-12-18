@@ -401,8 +401,9 @@ function openGenerate(project) {
             <span class="choice-title">${escapeHtml(t(`midi.gen.kind.${k}`))}</span>
             <span class="choice-body">${escapeHtml(t(`midi.gen.kind.${k}Hint`))}</span>
         </label>`).join("");
-    const keyOptions = mode => gen.MODE_KEYS.map(m => `<optgroup label="${escapeHtml(t(`midi.gen.${m}`))}">${gen.KEY_NAMES.map((_, k) =>
-        `<option value="${k}:${m}"${k === key && m === mode ? " selected" : ""}>${escapeHtml(keyLabel(k, m))}</option>`).join("")}</optgroup>`).join("");
+    const keyOptions = () => gen.KEY_NAMES.map((n, k) => `<option value="${k}"${k === key ? " selected" : ""}>${escapeHtml(n)}</option>`).join("");
+    const modeOptions = (style, mode) => gen.modeGroups(style, mode).map(([g, list]) => `<optgroup label="${escapeHtml(t(`midi.gen.modeGroup.${g}`))}">${list.map(m =>
+        `<option value="${m}"${m === mode ? " selected" : ""}>${escapeHtml(t(`midi.gen.${m}`))}</option>`).join("")}</optgroup>`).join("");
     const instOptions = (st, chosen) => gen.STYLES[st].instruments.map(k =>
         `<option value="${k}"${k === chosen ? " selected" : ""}>${escapeHtml(t(`midi.instrument.${k}`))}</option>`).join("");
     const comp = st => gen.STYLES[st].instruments.filter(k => INSTRUMENTS[k]?.family !== "bass");
@@ -435,7 +436,11 @@ function openGenerate(project) {
                 </label>
                 <label class="select-field">
                     <span class="field-label">${escapeHtml(t("midi.gen.key"))}</span>
-                    <select name="key">${keyOptions(mode)}</select>
+                    <select name="key">${keyOptions()}</select>
+                </label>
+                <label class="select-field">
+                    <span class="field-label">${escapeHtml(t("midi.gen.mode"))}</span>
+                    <select name="mode">${modeOptions(style, mode)}</select>
                 </label>
                 <div class="select-field gen-bars-field">
                     <span class="field-label">${escapeHtml(t("midi.gen.bars"))}</span>
@@ -487,13 +492,13 @@ function openGenerate(project) {
     };
     if (chart) chart = fitChart(chart);
     showChart();
-    const home = () => { const [k, mode] = form.elements.key.value.split(":"); return { key: Number(k), mode }; };
+    const home = () => ({ key: Number(form.elements.key.value), mode: form.elements.mode.value });
     const auto = () => gen.autoChart({ ...home(), style: form.elements.style.value, bars: barCount(), creativity: Number(form.elements.creativity.value) });
     form.addEventListener("input", e => {
         if (e.target.name === "creativity") form.querySelector('[data-gen="creativity-out"]').textContent = creativityText(e.target.value);
     });
     form.querySelector('[data-gen="chart"]').addEventListener("click", () => {
-        const { key, mode } = home(), tonic = gen.KEY_NAMES[key] + (mode === "minor" ? "m" : "");
+        const { key, mode } = home(), tonic = gen.KEY_NAMES[key] + (gen.isMinorMode(mode) ? "m" : "");
         openChordSheet({ owner: dlg.ownerDocument, bars: barCount(), key, mode, tonic, chart, auto, apply: next => { chart = next; showChart(); } });
     });
     form.addEventListener("change", e => {
@@ -509,7 +514,7 @@ function openGenerate(project) {
             const st = e.target.value, inst = form.elements.instrument.value, chosen = form.elements.comp.value;
             form.elements.instrument.innerHTML = instOptions(st, gen.STYLES[st].instruments.includes(inst) ? inst : gen.STYLES[st].instruments[0]);
             form.elements.comp.innerHTML = compOptions(st, comp(st).includes(chosen) ? chosen : comp(st)[1] ?? comp(st)[0]);
-            form.elements.key.value = `${home().key}:${gen.STYLES[st].mode}`;
+            form.elements.mode.innerHTML = modeOptions(st, gen.STYLES[st].mode);
         }
         form.querySelector('[data-gen="expr-hint"]').textContent = exprHint(form.elements.style.value, form.elements.instrument.value);
     });
@@ -2428,14 +2433,19 @@ function openTrackMenu(r, row, e) {
     });
 }
 
+/** Açık düzenleyicide izin enstrümanını değiştirir; çalma kesilmez. */
+function swapInstrument(r, tr, value) {
+    tr.instrument = value;
+    const label = r.el.querySelector(`[data-inst-label="${tr.key}"]`);
+    if (label) label.textContent = instrumentLabel(tr, trackInstrument(tr));
+    r.preview.setTrackInstrument(tr.key, trackInstrument(tr));
+}
+
 async function setInstrument(key, value) {
     const r = res, project = currentProject();
     const tr = r?.data.tracks.find(x => x.key === key);
     if (!tr || !project || !instrumentKeys(tr).includes(value)) return;
-    tr.instrument = value;
-    const label = r.el.querySelector(`[data-inst-label="${key}"]`);
-    if (label) label.textContent = instrumentLabel(tr, value);
-    if (r.preview.playing) startPreview();
+    swapInstrument(r, tr, value);
     try { host.onProjectUpdated(await api.midi.update(project.id, { tracks: { [key]: { instrument: value } } })); }
     catch (err) { console.error(err); toast(t("midi.error.SAVE_FAILED"), { error: true }); }
 }
@@ -2622,7 +2632,14 @@ export async function readNotes(projectId) {
 /** map: iz anahtarı → yeni notalar. Açık düzenleyiciye ve diske yazar. */
 export const writeNotes = (projectId, map) => applyNotes(projectId, map);
 
-/** Düzenleyiciyi yeniden kurar (iz, enstrüman ya da uzunluk değişince); imleç yerinde kalır. */
+/** map: iz anahtarı → enstrüman. Açık düzenleyicide çalmayı kesmeden uygular; düzenleyici açık değilse false döner. */
+export function setInstruments(projectId, map) {
+    if (res?.projectId !== projectId) return false;
+    for (const tr of res.data.tracks) if (map.has(tr.key)) swapInstrument(res, tr, map.get(tr.key));
+    return true;
+}
+
+/** Düzenleyiciyi yeniden kurar (iz ya da uzunluk değişince); imleç yerinde kalır. */
 export function redraw(projectId) {
     if (section()?.dataset.projectId === projectId) rerender(projectId);
 }
