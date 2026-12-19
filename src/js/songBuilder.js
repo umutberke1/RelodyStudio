@@ -82,16 +82,16 @@ export const TEMPLATES = {
     energetic: ["intro:8", "build", "drop", "verse", "build", "drop", "break:4", "drop", "outro"],
     mysterious: ["intro:8", "verse", "interlude:8", "build", "drop", "break", "verse", "outro:8"]
 };
-/** Duygu yapıları: seçilince yapıyla birlikte tarz, dizi ve tempo da bu duyguya ayarlanır. */
+/** Duygu yapıları: seçilince yapıyla birlikte dizi (akorlar) ve tempo da bu duyguya ayarlanır; tarz değişmez. */
 export const MOODS = {
-    sad: { style: "ballad", mode: "minor", bpm: 70 },
-    happy: { style: "pop", mode: "major", bpm: 112 },
-    cheerful: { style: "disco", mode: "major", bpm: 124 },
-    rhythmic: { style: "funk", mode: "dorian", bpm: 108 },
-    romantic: { style: "rnb", mode: "major", bpm: 76 },
-    calm: { style: "chillout", mode: "major", bpm: 84 },
-    energetic: { style: "edm", mode: "minor", bpm: 128 },
-    mysterious: { style: "cinematic", mode: "phrygian", bpm: 80 }
+    sad: { mode: "minor", bpm: 70 },
+    happy: { mode: "major", bpm: 112 },
+    cheerful: { mode: "major", bpm: 124 },
+    rhythmic: { mode: "dorian", bpm: 108 },
+    romantic: { mode: "major", bpm: 76 },
+    calm: { mode: "major", bpm: 84 },
+    energetic: { mode: "minor", bpm: 128 },
+    mysterious: { mode: "phrygian", bpm: 80 }
 };
 export const TEMPLATE_GROUPS = {
     song: ["song", "short", "ballad", "rock", "hookfirst", "epic", "folk", "aaba"],
@@ -214,6 +214,34 @@ export function defaultInstrument(style, role) {
     return { drums: DRUM_KIT_FOR[style] ?? "standard", bass: st.bassInst || "bass", chords: comp[1] ?? comp[0], melody: comp[0] }[role];
 }
 
+/** Bas kanalında bas ailesinin yanında sunulan alçak çalgılar. */
+export const BASS_EXTRA = ["cello", "trombone", "piano", "organ", "synthbrass"];
+
+/** Kanalın çalacağı enstrüman: seçilen, yoksa türünki, yoksa tarzınki. */
+export const channelInstrument = (style, { kind, instrument }) => instrument || CHANNEL_KINDS[kind].instrument || defaultInstrument(style, CHANNEL_KINDS[kind].role);
+
+/**
+ * Kanala şimdikinden farklı bir enstrüman seçer. anything: bütün çalgılardan; yoksa tarza uyanlardan (davul ve
+ * basta aynı tarz ailesinin kit ve basları, sabit çalgılı türlerde — pad, yaylı… — aynı çalgı ailesi).
+ */
+export function shuffleInstrument(style, channel, anything = false, random = Math.random) {
+    const st = STYLES[style] || STYLES.pop, kind = CHANNEL_KINDS[channel.kind], now = channelInstrument(style, channel);
+    const all = Object.keys(INSTRUMENTS), inFamily = f => all.filter(k => INSTRUMENTS[k].family === f);
+    const kin = Object.entries(STYLES).filter(([, x]) => x.family === st.family);
+    let pool;
+    if (kind.role === "drums") pool = anything ? DRUM_KIT_KEYS : kin.map(([k]) => DRUM_KIT_FOR[k] ?? "standard");
+    else if (kind.role === "bass") pool = anything ? [...inFamily("bass"), ...BASS_EXTRA] : kin.map(([, x]) => x.bassInst || "bass");
+    else if (anything) pool = all.filter(k => INSTRUMENTS[k].family !== "bass");
+    else {
+        const fits = st.instruments.filter(k => INSTRUMENTS[k] && INSTRUMENTS[k].family !== "bass");
+        const family = INSTRUMENTS[kind.instrument]?.family;
+        const same = family ? fits.filter(k => INSTRUMENTS[k].family === family) : fits;
+        pool = same.some(k => k !== now) ? same : inFamily(family);
+    }
+    const others = [...new Set(pool)].filter(k => k !== now);
+    return others.length ? others[Math.floor(random() * others.length)] : now;
+}
+
 /** Varsayılan kanallar: dört temel parça (üstten alta). */
 export const DEFAULT_CHANNELS = [{ kind: "melody" }, { kind: "chords" }, { kind: "bass" }, { kind: "drums" }];
 
@@ -297,6 +325,49 @@ export const styleChannels = style => [
     ...(STYLE_LAYERS[style] ?? FAMILY_LAYERS[STYLES[style]?.family] ?? FAMILY_LAYERS.popRock),
     { kind: "bass" }, { kind: "drums" }
 ].map(c => ({ name: "", instrument: "", ...c }));
+
+/* Aranje dengesi (kanal ses düzeyi, %): ezgi ve vokal önde, bas ve davul temel, eşlik ve katmanlar geride. */
+const MIX = {
+    melody: 100, vocal: 108, lead: 88, counter: 64, lowline: 62,
+    chords: 70, keys: 66, pad: 46, strings: 55, choir: 50, strum: 62, arp: 48, stabs: 60,
+    bass: 92, subbass: 78, drums: 88, perc: 52
+};
+/** Tarz ailesine, sonra tarza göre dengeden sapmalar. */
+const FAMILY_MIX = {
+    popRock: {},
+    urban: { drums: 106, bass: 104, subbass: 96, chords: 60, keys: 58, melody: 94 },
+    soul: { drums: 80, bass: 98, chords: 72, keys: 70, stabs: 66 },
+    electronic: { drums: 108, bass: 100, subbass: 90, pad: 52, arp: 56, chords: 66, lead: 92 },
+    turkish: { melody: 110, drums: 82, chords: 54, strings: 50, arp: 60, bass: 80 },
+    world: { drums: 92, bass: 96, chords: 68 },
+    orchestral: { melody: 104, strings: 80, choir: 64, chords: 72, drums: 62, bass: 84, arp: 56, lowline: 76, counter: 72 }
+};
+const STYLE_MIX = {
+    ballad: { drums: 60, chords: 82, bass: 76, pad: 48, melody: 108 },
+    rock: { drums: 100, strum: 80, bass: 94, chords: 68, pad: 42 },
+    punk: { drums: 104, strum: 84, bass: 96 },
+    metal: { drums: 104, strum: 90, bass: 94, choir: 44 },
+    jazz: { drums: 58, bass: 94, chords: 68, pad: 44 },
+    bossa: { drums: 56, chords: 76, bass: 86 },
+    lofi: { drums: 84, chords: 76, keys: 72, melody: 86, pad: 40 },
+    ambient: { drums: 36, pad: 74, strings: 70, choir: 60, melody: 82, bass: 66, arp: 50 },
+    reggae: { bass: 112, drums: 90, chords: 62 },
+    dubstep: { subbass: 108, bass: 110, drums: 112 }
+};
+/** Kanal türünün tarzdaki ses düzeyi (0–150). */
+export function mixLevel(style, kind) {
+    const family = (STYLES[style] || STYLES.pop).family;
+    return STYLE_MIX[style]?.[kind] ?? FAMILY_MIX[family]?.[kind] ?? MIX[kind] ?? 100;
+}
+/** Kanal listesinin (üstten alta) ses düzeyleri; aynı türün ikinci, üçüncü kanalı biraz daha geride durur. */
+export function mixLevels(style, channels) {
+    const seen = new Map();
+    return (channels?.length ? channels : DEFAULT_CHANNELS).filter(c => CHANNEL_KINDS[c?.kind]).slice(0, MAX_PARTS).map(c => {
+        const rank = seen.get(c.kind) || 0;
+        seen.set(c.kind, rank + 1);
+        return Math.round(mixLevel(style, c.kind) * Math.max(0.55, 1 - 0.18 * rank));
+    });
+}
 
 /**
  * Yeni düzenlemenin başlangıç hâli. sections: [{ type, bars }] verilirse şablonun yerine geçer;

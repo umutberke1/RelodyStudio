@@ -70,6 +70,9 @@ contextBridge.exposeInMainWorld("studio", {
         create: options => ipcRenderer.invoke("studio:create", options),
         save: (id, arrangement) => ipcRenderer.invoke("studio:save", id, arrangement)
     },
+    soundfont: {
+        get: program => ipcRenderer.invoke("soundfont:get", program)
+    },
     models: {
         status: () => ipcRenderer.invoke("models:status"),
         remove: id => ipcRenderer.invoke("models:remove", id)

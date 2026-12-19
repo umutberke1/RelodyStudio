@@ -139,6 +139,30 @@ const R = {
     turkish: [[[0, 0.5], [0.5, 0.25], [0.75, 0.25], [1, 1], [2, 0.5], [2.5, 0.5], [3, 1]], [[0, 1.5], [1.5, 0.25], [1.75, 0.25], [2, 2]], [[0, 0.25], [0.25, 0.25], [0.5, 0.5], [1, 0.5], [1.5, 0.5], [2, 1], [3, 1]], [[0.5, 0.5], [1, 0.5], [1.5, 0.5], [2, 1.5], [3.5, 0.5]]],
     afro: [[[0, 0.75], [0.75, 0.75], [1.5, 1], [2.5, 0.5], [3, 1]], [[0.5, 0.5], [1, 0.25], [1.25, 0.75], [2, 0.5], [2.75, 1.25]], [[0, 0.5], [0.5, 0.5], [1, 0.75], [1.75, 0.75], [2.5, 1.5]]]
 };
+/* Senkoplu motif ritimleri: tarzın kendi havuzuna eklenir (bağlı notalar, onaltılık öne çekmeler). */
+const SYNC = {
+    pop: [[[0, 0.75], [0.75, 0.75], [1.5, 1], [2.5, 0.5], [3, 0.5], [3.5, 0.5]], [[0.5, 0.5], [1, 0.75], [1.75, 0.75], [2.5, 0.5], [3, 1]], [[0, 0.5], [0.5, 1], [1.5, 0.25], [1.75, 0.75], [2.5, 1.5]], [[0, 0.75], [0.75, 0.5], [1.25, 0.25], [1.5, 1.25], [2.75, 0.75], [3.5, 0.5]]],
+    rock: [[[0, 0.5], [0.5, 1], [1.5, 1], [2.5, 0.5], [3, 1]], [[0, 0.75], [0.75, 0.75], [1.5, 0.5], [2.5, 1], [3.5, 0.5]], [[0.5, 0.5], [1, 0.5], [1.5, 1.5], [3, 0.5], [3.5, 0.5]]],
+    urban: [[[0, 0.75], [0.75, 0.5], [1.25, 0.75], [2.25, 0.5], [2.75, 0.75], [3.5, 0.5]], [[0.25, 0.5], [0.75, 0.75], [1.5, 0.25], [1.75, 0.75], [2.75, 0.25], [3, 0.75]], [[0, 0.25], [0.25, 0.5], [0.75, 1], [2, 0.25], [2.25, 0.25], [2.5, 1], [3.5, 0.5]]],
+    groove: [[[0, 0.25], [0.5, 0.25], [0.75, 0.5], [1.25, 0.25], [1.75, 0.75], [2.5, 0.25], [2.75, 0.75], [3.5, 0.5]], [[0.25, 0.5], [0.75, 0.25], [1, 0.5], [1.75, 0.5], [2.25, 0.25], [2.5, 0.75], [3.25, 0.75]]],
+    jazz: [[[0.5, 0.5], [1, 0.5], [1.5, 1], [2.5, 0.5], [3, 0.5], [3.5, 0.5]], [[0, 0.5], [0.5, 1], [1.5, 0.5], [2, 1 / 3], [7 / 3, 1 / 3], [8 / 3, 1 / 3], [3.5, 0.5]], [[0.5, 1], [1.5, 1], [2.5, 0.5], [3, 0.5], [3.5, 0.5]]],
+    latin: [[[0, 0.75], [0.75, 0.75], [1.5, 1], [3, 0.5], [3.5, 0.5]], [[0.5, 0.5], [1, 0.5], [1.5, 0.75], [2.25, 0.75], [3, 0.5], [3.5, 0.5]], [[0, 0.5], [0.75, 0.75], [1.5, 0.5], [2.5, 0.5], [3, 0.75], [3.75, 0.25]]],
+    turkish: [[[0, 0.75], [0.75, 0.25], [1, 0.5], [1.5, 0.75], [2.25, 0.25], [2.5, 0.5], [3, 0.25], [3.25, 0.25], [3.5, 0.5]], [[0, 0.25], [0.25, 0.25], [0.5, 1], [1.5, 0.75], [2.25, 0.75], [3, 0.5], [3.5, 0.5]], [[0.5, 0.75], [1.25, 0.25], [1.5, 0.5], [2, 0.75], [2.75, 0.75], [3.5, 0.5]]]
+};
+/** Tarzın senkop havuzu; yoksa (klasik, sinematik, ambient, ninni gibi sade tarzlar) kendi ritimleri kalır. */
+const SYNC_STYLE = {
+    ...Object.fromEntries("pop country indie folk kpop synthwave chiptune celtic".split(" ").map(s => [s, "pop"])),
+    ...Object.fromEntries("rock metal punk".split(" ").map(s => [s, "rock"])),
+    ...Object.fromEntries("hiphop trap drill rnb reggaeton dancehall edm house techno trance dubstep".split(" ").map(s => [s, "urban"])),
+    ...Object.fromEntries("funk neosoul soul disco gospel afrobeat amapiano".split(" ").map(s => [s, "groove"])),
+    ...Object.fromEntries("jazz blues".split(" ").map(s => [s, "jazz"])),
+    ...Object.fromEntries("bossa latin cumbia bachata reggae flamenco".split(" ").map(s => [s, "latin"])),
+    ...Object.fromEntries("turkpop thm tsm turkish arabesque arabic bollywood".split(" ").map(s => [s, "turkish"]))
+};
+/** Ezginin süslü geçiş (onaltılık dönüş) olasılığı. */
+const RUNS = { pop: 0.2, rock: 0.15, urban: 0.18, groove: 0.3, jazz: 0.3, latin: 0.22, turkish: 0.35 };
+const RUNS_STYLE = { classical: 0.25, baroque: 0.3, ballad: 0.12, lofi: 0.12, chillout: 0.08 };
+
 /** Cümle sonu (kapanış) ritimleri. */
 const C = {
     pop: [[[0, 1], [1, 1], [2, 2]], [[0, 0.5], [0.5, 0.5], [1, 3]], [[0, 1.5], [1.5, 0.5], [2, 2]]],
@@ -1060,7 +1084,7 @@ export function generate(opts) {
     if (opts.kind === "drums") drumPart();
     else if (opts.kind === "chords") {
         if (bass) bassLine();
-        else chordPart();
+        else { chordPart(); anticipate(); }
     } else {
         melodyPart();
         if (chart) fitToChart();
@@ -1105,6 +1129,28 @@ export function generate(opts) {
             // Kaset kayması (tüm nota boyunca) korunur; kaydırarak giriş yerini koma sesine bırakır.
             n[4] = { ...fx, tune: clamp(cents + (tuneAt ? 0 : tune), -100, 100) };
         }
+    }
+
+    /**
+     * Akor senkobu (anticipation): senkoplu tarzlarda bazı ölçülerin ilk akoru bir sekizlik önce vurulur ve
+     * ölçü çizgisinin üstüne bağlanır. Son ölçüye dokunulmaz (kapanış yerinde kalır).
+     */
+    function anticipate() {
+        const p = style.feel.push || 0;
+        if (pattern || !section || p < 0.25 || style.chords === "arp") return;
+        const own = rng((Number.isFinite(opts.seed) ? opts.seed : 0) ^ 0xa17c);   // asıl rastgele dizi kaymasın
+        const early = beat / 2;
+        for (let bar = 1; bar < bars - 1; bar++) {
+            if (own() >= p * (section === "high" ? 1.3 : 0.9)) continue;
+            const at = start + bar * 4 * beat;
+            const head = out.filter(n => Math.abs(n[1] - at) < 0.08);
+            if (!head.length) continue;
+            for (const n of head) n[1] = +(n[1] - early).toFixed(4);
+            const from = Math.min(...head.map(n => n[1]));
+            for (const n of out) if (!head.includes(n) && n[1] < from && n[2] > from) n[2] = +from.toFixed(4);
+        }
+        // Öne çekilen vuruşla çakışan kısa vuruşlar kalmasın.
+        out.splice(0, out.length, ...out.filter(n => n[2] - n[1] > 0.02));
     }
 
     function chordPart() {
@@ -1184,6 +1230,11 @@ export function generate(opts) {
         const own = pat?.rhythm && !pat.walk;
         let rhythm = own ? pat.rhythm : varyRhythm(style.chords === "block" && style.rhythm.length <= 2 ? [[0, 2], [2, 1.5], [3.5, 0.5]] : style.rhythm || CH.quarter);
         let alt = own ? pat.alt : "random";
+        // Güçlü bölümde senkoplu tarzların bası davulun kick'iyle aynı yere vurur (ritim bölümü kilitlenir).
+        const kick = (DRUMS[style.drums] || DRUMS[opts.style])?.find(r => r[0] === 36)?.[1];
+        if (!pattern && section === "high" && (!style.bass || style.bass === "syncopated") && kick?.some(b => b % 1) && rand() < 0.7) {
+            rhythm = kick.map((b, i) => [b, (kick[i + 1] ?? 4) - b]);
+        }
         // Bölüm düzenlemesi (kalıp seçilmediyse): kıtada sade kökler, köprüde uzun notalar, hazırlıkta sekizlik nabız.
         const user = Boolean(pattern);
         if (!user && section === "low" && rand() < 0.5) { rhythm = thin(rhythm); alt = "none"; }
@@ -1408,11 +1459,12 @@ export function generate(opts) {
             ...(cv > 0.3 ? { chromatic: Math.max(feel0.chromatic || 0, (cv - 0.3) * 0.2) } : {})
         };
         // Yoğunluk: seyrekte az notalı, yoğunda çok notalı motif ritimleri seçilir.
-        const byCount = [...style.melody].sort((a, b) => a.length - b.length);
+        const rhythms = style.melody.concat(SYNC[SYNC_STYLE[opts.style]] ?? []);
+        const byCount = [...rhythms].sort((a, b) => a.length - b.length);
         const half = Math.ceil(byCount.length / 2);
         // Kıta konuşur gibi (çok notalı, alçak), nakarat şarkı söyler gibi (az notalı, uzun, yüksek).
         const pool = density === 1 || (density === 2 && section === "high") ? byCount.slice(0, half)
-            : density === 3 || (density === 2 && section === "low") ? byCount.slice(-half) : style.melody;
+            : density === 3 || (density === 2 && section === "low") ? byCount.slice(-half) : rhythms;
         const [lo0, hi0] = style.range;
         const shift = bass ? -24 : INSTRUMENTS[opts.instrument]?.shift ?? 0;
         const lo = lo0 + shift, hi = hi0 + shift;
@@ -1705,6 +1757,38 @@ export function generate(opts) {
         for (let i = 1; i < events.length; i++) {
             const e = events[i], p = events[i - 1];
             if (e.b % 4 === 0 && p.b < e.b - 0.75 && rand() < (feel.push || 0)) { e.b -= 0.5; e.len += 0.5; }
+        }
+        // Yeni senkop ve süslemeler cümle içindeki yere bağlıdır: tekrar eden motif aynı yerde aynı süslemeyle döner.
+        const spot = (b, salt) => rng(((Number.isFinite(opts.seed) ? opts.seed : 0) ^ salt) + (b % 16) * 997)();
+        // Yarım ölçüye de senkop: 3. vuruştaki nota sekizlik öne çekilir.
+        for (let i = 1; i < events.length; i++) {
+            const e = events[i], p = events[i - 1];
+            if (e.b % 4 === 2 && p.b < e.b - 0.75 && spot(e.b, 0x51) < (feel.push || 0) * 0.5) { e.b -= 0.5; e.len += 0.5; }
+        }
+        // Süslü geçişler: uzunca bir notanın son yarım vuruşu, sonraki notaya iki onaltılıkla bağlanır (dönüş ya da
+        // koşu). Kıtada ve yoğun ayarda daha çok; seyrekte ve sade yaratıcılıkta hiç.
+        const runs = (RUNS_STYLE[opts.style] ?? RUNS[SYNC_STYLE[opts.style]] ?? 0)
+            * (density === 1 ? 0 : density === 3 ? 1.5 : 1) * Math.max(0, 1 + cv) * (section === "high" ? 0.6 : 1);
+        if (runs) {
+            for (let i = 0; i < events.length - 1; i++) {
+                const e = events[i], next = events[i + 1];
+                const len = Math.min(e.len, next.b - e.b);
+                // Geniş sıçrama (beşliden büyük) ortasındaki bir geçiş notasıyla köprülenir.
+                if (len >= 0.5 && Math.abs(next.deg - e.deg) > 5) {
+                    e.len = len - 0.25;
+                    events.splice(i + 1, 0, { ...e, b: e.b + e.len, len: 0.25, deg: Math.round((e.deg + next.deg) / 2), strong: false, gain: e.gain - 4, end: false });
+                    i++;
+                    continue;
+                }
+                if (e.end || len < 1 || spot(e.b, 0x97) >= runs) continue;
+                const dir = Math.sign(next.deg - e.deg) || (rand() < 0.5 ? 1 : -1);
+                // Adım yakınsa hedefin çevresinden dönüş (üst/alt komşu), uzaksa hedefe doğru koşu.
+                const degs = Math.abs(next.deg - e.deg) < 3 ? [e.deg + dir, e.deg - dir] : [next.deg - 2 * dir, next.deg - dir];
+                e.len = len - 0.5;
+                const from = e.b + e.len;
+                events.splice(i + 1, 0, ...degs.map((d, k) => ({ ...e, b: from + k * 0.25, len: 0.25, deg: clamp(d, degLo, degHi), strong: false, gain: e.gain - 4, end: false })));
+                i += 2;
+            }
         }
         // Tek ses: her nota bir sonrakinin başında biter.
         for (let i = 0; i < events.length - 1; i++) events[i].len = Math.min(events[i].len, events[i + 1].b - events[i].b);

@@ -143,8 +143,8 @@ test("every template expands to valid sections", async () => {
     const m = await load();
     assert.ok(Object.keys(m.TEMPLATES).length >= 20);
     for (const [key, mood] of Object.entries(m.MOODS)) {
-        const arr = m.createArrangement({ template: key, style: mood.style, mode: mood.mode });
-        assert.equal(arr.style, mood.style, key);
+        const arr = m.createArrangement({ template: key, style: "rock", mode: mood.mode });
+        assert.equal(arr.style, "rock", key);
         assert.equal(arr.mode, mood.mode, key);
     }
     const grouped = Object.values(m.TEMPLATE_GROUPS).flat();
@@ -268,7 +268,7 @@ test("diziler: her tarzın dizileri geçerli, kayıt korur, akorlar yazılır", 
             assert.ok(chart.every(x => gen.parseBar(x)?.length), `${style} ${mode}: ${chart.join("|")}`);
         }
     }
-    for (const mood of Object.values(m.MOODS)) assert.ok(gen.STYLE_MODES[mood.style].includes(mood.mode), mood.style);
+    for (const [key, mood] of Object.entries(m.MOODS)) assert.ok(gen.MODES[mood.mode] && !("style" in mood), key);
     assert.deepEqual(gen.modeGroups("turkish", "major").flatMap(([, list]) => list).slice(0, 1), ["major"]);
 });
 
@@ -319,4 +319,28 @@ test("koma sesleri: Türk ve Arap tarzlarında ezgi ile bas komalı, akor düz �
     // Türk ve Arap dışı tarzda aynı dizi adı koma almaz.
     assert.ok(!notes({ kind: "melody", style: "metal", mode: "hicaz" }).some(n => n[4]?.tune));
     assert.ok(notes({ kind: "melody", style: "turkish", mode: "hicaz" }).some(n => n[4]?.tune));
+});
+
+test("shuffleInstrument picks a different instrument that fits the channel", async () => {
+    const song = await load();
+    const { INSTRUMENTS, DRUM_KIT_KEYS } = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiPreview.js")).href);
+    const { STYLE_KEYS } = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    for (const style of STYLE_KEYS) for (const kind of Object.keys(song.CHANNEL_KINDS)) for (const anything of [false, true]) for (const r of [0, 0.999]) {
+        const picked = song.shuffleInstrument(style, { kind, instrument: "" }, anything, () => r);
+        const valid = song.CHANNEL_KINDS[kind].role === "drums" ? DRUM_KIT_KEYS.includes(picked) : picked in INSTRUMENTS;
+        assert.ok(valid, `${style} ${kind} ${picked}`);
+    }
+    assert.equal(INSTRUMENTS[song.shuffleInstrument("pop", { kind: "pad" })].family, "pad");
+});
+
+test("channel levels: lead in front, layers behind, style changes the balance", async () => {
+    const m = await load();
+    const channels = ["melody", "pad", "bass", "drums", "pad"].map(kind => ({ kind }));
+    const [melody, pad, bass, drums, second] = m.mixLevels("pop", channels);
+    assert.ok(melody > bass && bass > pad && drums > pad && second < pad);
+    assert.ok(m.mixLevel("jazz", "drums") < m.mixLevel("edm", "drums"));
+    for (const style of ["pop", "jazz", "ambient", "turkish", "dubstep"]) for (const kind of Object.keys(m.CHANNEL_KINDS)) {
+        const v = m.mixLevel(style, kind);
+        assert.ok(v > 0 && v <= 150, `${style} ${kind} ${v}`);
+    }
 });

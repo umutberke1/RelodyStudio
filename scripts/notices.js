@@ -81,6 +81,11 @@ sections.push(`Stem separation models — downloaded on first use, not bundled
 - HTDemucs (Meta AI Research), MIT License. ONNX export: Healthykid/htdemucs-onnx (MIT).
 Each model's license applies to its files; see the model pages on huggingface.co.`);
 
+sections.push(`Instrument recordings ("Realistic sound") — downloaded on first use, not bundled
+FluidR3 GM soundfont by Frank Wen, MP3 rendering from gleitz/midi-js-soundfonts
+(https://github.com/gleitz/midi-js-soundfonts), licensed under Creative Commons
+Attribution 3.0 (https://creativecommons.org/licenses/by/3.0/).`);
+
 for (const name of [...pkgs.keys()].sort()) {
     const dir = path.join(root, "node_modules", ...name.split("/"));
     let meta = {};

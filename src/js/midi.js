@@ -6,7 +6,8 @@ import { $, escapeHtml, ICONS, toast, openMenu, closeMenu } from "./ui.js";
 import { stemLabel } from "./stems.js";
 import { formatPrecise, parseTime } from "./timecode.js";
 import { createPianoRoll, noteName } from "./pianoRoll.js";
-import { createPreview, INSTRUMENT_KEYS, DRUM_KIT_KEYS, INSTRUMENTS } from "./midiPreview.js";
+import { createPreview, prepareSamples, samplesReady, INSTRUMENT_KEYS, DRUM_KIT_KEYS, INSTRUMENTS } from "./midiPreview.js";
+import { isRealistic, setRealistic, onSampleError } from "./soundfont.js";
 import { regionOf, processedSeconds, sliceSamples, sliceBuffer, regionText } from "./region.js";
 import * as history from "./history.js";
 import * as ops from "./midiOps.js";
@@ -264,7 +265,11 @@ export function startWith(project, keys) {
     return requestStart(project);
 }
 
+let announced = null;   // "hazır" bildirimi çalışma başına bir kez (yeniden çizimde tekrarlanmaz)
+
 export function unmount() {
+    announced = null;
+    closeSampleToast();
     if (fullscreen) setFullscreen(false);
     closeResult();
     clearInterval(timer);
@@ -1165,6 +1170,7 @@ function resultView(project, data) {
             <span class="midi-position" data-midi="bars" title="${escapeHtml(t("midi.position"))}">${ops.formatPosition(0, data.bpm, data.firstBeat)}</span>
             <button class="btn btn-ghost btn-icon midi-toggle" type="button" data-midi-action="loop" aria-pressed="false" title="${escapeHtml(t("midi.loop.hint"))}" aria-label="${escapeHtml(t("midi.loop"))}">${ICONS.loop}</button>
             <button class="btn btn-ghost btn-icon midi-toggle" type="button" data-midi-action="metronome" aria-pressed="${pref("metronome", "0") === "1"}" title="${escapeHtml(t("midi.metronome"))}" aria-label="${escapeHtml(t("midi.metronome"))}">${ICONS.metronome}</button>
+            <button class="btn btn-ghost midi-toggle" type="button" data-midi-action="realistic" aria-pressed="${isRealistic()}" title="${escapeHtml(t("midi.realistic.hint"))}">${escapeHtml(t("midi.realistic"))}</button>
             <label class="check midi-orig"${composing ? " hidden" : ""}><input type="checkbox" name="midi-original">
                 <span>${escapeHtml(t("midi.preview.original"))}</span></label>
             <label class="bpm-field" title="${escapeHtml(tempoHint)}">
@@ -1361,6 +1367,8 @@ async function mountResult(el, project) {
     syncDuration(r);
     r.roll.setFollow(pref("follow", "0") === "1");
     syncVelocityUi(r);
+    announceRealistic(r, announced !== project.id);
+    announced = project.id;
 }
 
 /** Parça süresi: sesin süresi, notalar onu aşıyorsa son notanın sonu. */
@@ -1778,6 +1786,49 @@ async function applyNotes(projectId, map) {
     }
     const tracks = Object.fromEntries([...map].map(([k, notes]) => [k, { notes }]));
     host.onProjectUpdated(await api.midi.update(projectId, { tracks }));
+}
+
+function toggleRealistic(r, btn) {
+    const on = !isRealistic();
+    setRealistic(on);
+    btn.setAttribute("aria-pressed", String(on));
+    if (r.preview.playing) startPreview();
+    announceRealistic(r, true);
+}
+
+let sampleToast = null, sampleRun = 0;
+function closeSampleToast() {
+    sampleRun++;
+    sampleToast?.dismiss();
+    sampleToast = null;
+}
+
+/**
+ * "Gerçekçi ses" açıksa durumunu bildirir: kayıtlar hazırlanırken bildirim açık kalır, bitince
+ * "hazır" olur. showReady: her şey zaten hazırsa da söyle (çalışma yeni açıldığında).
+ */
+function announceRealistic(r, showReady) {
+    announceSamples(r.data.tracks.map(tr => ({ key: tr.key, notes: tr.notes, instrument: trackInstrument(tr), drum: isDrumTrack(tr) })), showReady);
+}
+/** Aynı bildirim, düzenleyici açık değilken de (stüdyonun 4. adımı) kullanılır. */
+export function announceSamples(tracks, showReady) {
+    closeSampleToast();
+    if (!isRealistic()) return;
+    const run = sampleRun;
+    const done = () => toast(t("midi.realistic.ready"), { kind: "success", key: "realistic" });
+    if (samplesReady(tracks)) { if (showReady) done(); return; }
+    let failed = false;
+    onSampleError(err => {
+        console.warn("Soundfont:", err);
+        failed = true;
+        toast(t("midi.realistic.failed"), { error: true, key: "realistic" });
+    });
+    sampleToast = toast(t("midi.realistic.loading"), { key: "realistic", sticky: true });
+    prepareSamples(tracks).then(() => {
+        if (run !== sampleRun) return;
+        sampleToast = null;
+        if (!failed) done();
+    });
 }
 
 function setPlayingUi(playing) {
@@ -2439,6 +2490,7 @@ function swapInstrument(r, tr, value) {
     const label = r.el.querySelector(`[data-inst-label="${tr.key}"]`);
     if (label) label.textContent = instrumentLabel(tr, trackInstrument(tr));
     r.preview.setTrackInstrument(tr.key, trackInstrument(tr));
+    announceRealistic(r, false);
 }
 
 async function setInstrument(key, value) {
@@ -2495,6 +2547,7 @@ export function handleClick(e) {
         setPref("metronome", on ? "1" : "0");
         if (res.preview.playing) startPreview();
     }
+    else if (action === "realistic" && res) toggleRealistic(res, btn);
     else if (action === "follow" && res) {
         const on = btn.getAttribute("aria-pressed") !== "true";
         btn.setAttribute("aria-pressed", String(on));

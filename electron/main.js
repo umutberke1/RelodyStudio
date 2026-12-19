@@ -10,6 +10,7 @@ const stemJobs = require("./stemJobs");
 const exporter = require("./exporter");
 const midi = require("./midi");
 const models = require("./engine/models");
+const soundfonts = require("./soundfonts");
 const logger = require("./logger");
 const updater = require("./updater");
 
@@ -22,6 +23,7 @@ if (app.isPackaged) {
 // Veri konumları (Windows kuralları):
 //   %APPDATA%\Relody Studio\settings.json        dolaşan kullanıcı ayarları (küçük)
 //   %LOCALAPPDATA%\Relody Studio\Models          indirilen ayırma modelleri (büyük, makineye özel)
+//   %LOCALAPPDATA%\Relody Studio\Soundfonts        indirilen "Gerçekçi ses" kayıtları
 //   %LOCALAPPDATA%\Relody Studio\Cache           Chromium önbellekleri
 //   Belgeler\Relody Studio\Projects\...           kullanıcının kitaplığı (ayarlardan değiştirilebilir)
 // RELODY_USER_DATA verilirse (geliştirme/test) hepsi o klasörün altında toplanır.
@@ -267,6 +269,11 @@ function registerIpc(getWindow, onRendererReady) {
         catch (err) { return { error: err.code || "MIDI_FAILED", message: err.message }; }
     });
     handle("midi:reveal", file => midi.reveal(file));
+    handle("soundfont:get", async program => {
+        const root = devData ? path.join(devData, "soundfonts") : path.join(localRoot(), "Soundfonts");
+        try { return { data: await soundfonts.get(root, program) }; }
+        catch (err) { console.warn("Soundfont download failed:", err.message); return { message: err.message }; }
+    });
     handle("models:status", () => models.status(modelsRoot()));
     handle("models:remove", async id => {
         if (stemJobs.active()) throw Object.assign(new Error("A separation is running"), { code: "BUSY" });

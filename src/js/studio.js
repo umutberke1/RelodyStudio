@@ -3,7 +3,8 @@
 // altta ortak nota düzenleyicisi (midi.js). Taşıma denetimleri düzenleyicinin kendi denetimlerini sürer.
 import { t, formatDuration, formatClock, formatDate } from "./i18n.js";
 import { $, escapeHtml, ICONS, toast, openMenu } from "./ui.js";
-import { DRUM_KIT_KEYS, INSTRUMENTS, INSTRUMENT_FAMILIES, createPreview } from "./midiPreview.js";
+import { DRUM_KIT_KEYS, INSTRUMENTS, INSTRUMENT_FAMILIES, createPreview, prepareSamples, samplesReady } from "./midiPreview.js";
+import { isRealistic, setRealistic } from "./soundfont.js";
 import { STYLES, STYLE_KEYS, STYLE_FAMILIES, KEY_NAMES, MODES, modeGroups, isMinorMode, PATTERN_KEYS, HARMONY_KEYS, barCells, barToCells, cellsToBar, parseChord, formatChord } from "./midiGenerate.js";
 import { exportAudio, AUDIO_FORMATS, MAX_STEMS } from "./studioAudio.js";
 import * as song from "./songBuilder.js";
@@ -67,13 +68,12 @@ const keyOptions = key => KEY_NAMES.map((n, k) => option(k, n, key)).join("");
 const modeOptions = (style, mode) => modeGroups(style, mode).map(([g, list]) =>
     group(t(`midi.gen.modeGroup.${g}`), list.map(m => option(m, t(`midi.gen.${m}`), mode)).join(""))).join("");
 /** Bas parçasında bas ailesi ve birkaç alçak çalgı; diğerlerinde bas dışındaki bütün aileler. */
-const BASS_EXTRA = ["cello", "trombone", "piano", "organ", "synthbrass"];
 function instOptions(part, current) {
     if (part === "drums") return DRUM_KIT_KEYS.map(k => option(k, t(`midi.kit.${k}`), current)).join("");
     const keys = Object.keys(INSTRUMENTS);
     const families = part === "bass" ? ["bass", ...INSTRUMENT_FAMILIES.filter(f => f !== "bass")] : INSTRUMENT_FAMILIES.filter(f => f !== "bass");
     return families.map(f => {
-        const list = keys.filter(k => INSTRUMENTS[k].family === f && (part !== "bass" || f === "bass" || BASS_EXTRA.includes(k)));
+        const list = keys.filter(k => INSTRUMENTS[k].family === f && (part !== "bass" || f === "bass" || song.BASS_EXTRA.includes(k)));
         return list.length ? group(t(`studio.ifamily.${f}`), list.map(k => option(k, t(`midi.instrument.${k}`), current)).join("")) : "";
     }).join("");
 }
@@ -249,6 +249,42 @@ function paintSummaries() {
     const chans = formEl.querySelector('[data-studio="chan-summary"]');
     chans.innerHTML = `<span class="sh-sum-line"><strong>${escapeHtml(chosenName("channels"))}</strong><span>${escapeHtml(t("studio.chan.count", { n: plan.channels.length, max: song.MAX_PARTS }))}</span></span>
         <span class="studio-chips">${resolvedChannels().map(c => `<span class="studio-chip" data-role="${song.CHANNEL_KINDS[c.kind].role}">${escapeHtml(c.name)}</span>`).join("")}</span>`;
+    renderInstruments();
+}
+const instName = (role, key) => t(`midi.${role === "drums" ? "kit" : "instrument"}.${key}`);
+/** 4. adım: her kanalın enstrümanı. Boş seçim tarzın (ya da kanal türünün) varsayılanıdır. */
+function renderInstruments() {
+    const list = formEl.querySelector(".studio-inst-list");
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.i : null;
+    list.innerHTML = resolvedChannels().map((c, i) => {
+        const { role } = song.CHANNEL_KINDS[c.kind];
+        // Dizilimin kendi enstrümanı da (ör. cazda vibrafon) varsayılandır; yalnız kullanıcının seçtiği ayrı gösterilir.
+        const auto = t("studio.inst.auto", { name: instName(role, song.channelInstrument(plan.style, { kind: c.kind, instrument: c.base ?? c.instrument })) });
+        const picked = c.base === undefined ? "" : c.instrument;
+        const play = escapeHtml(t("studio.inst.play", { track: c.name }));
+        return `
+        <li class="studio-chan studio-inst${picked ? " is-picked" : ""}" data-role="${role}">
+            <span class="studio-inst-name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
+            <select name="inst-pick" data-i="${i}" aria-label="${escapeHtml(t("midi.instrument.for", { track: c.name }))}">${option("", auto, picked)}${instOptions(role, picked)}</select>
+            <button type="button" class="btn btn-ghost btn-icon btn-small" data-inst-play="${i}" aria-label="${play}" title="${play}">${ICONS.play}</button>
+        </li>`;
+    }).join("");
+    formEl.querySelector("[data-inst-reset]").disabled = plan.channels.every(c => c.base === undefined);
+    if (focused !== null) list.querySelector(`[data-i="${focused}"]`)?.focus();
+}
+/** Kanalın o anki enstrümanını formdaki tonda kısaca dinletir. */
+function auditionChannel(c) {
+    audition(channelSound(c));
+}
+function channelSound(c) {
+    const value = name => formEl.querySelector(`[name="studio-new-${name}"]`).value;
+    return { instrument: song.channelInstrument(plan.style, c), role: song.CHANNEL_KINDS[c.kind].role, key: Number(value("key")), mode: value("mode") };
+}
+/** İlk değişiklikte dizilimin kendi enstrümanı saklanır: "Varsayılana dön" onu geri getirir. */
+function setInstrument(c, instrument) {
+    c.base ??= c.instrument;
+    c.instrument = instrument || c.base;
+    if (!instrument) delete c.base;
 }
 function renderChannels(focus) {
     const list = formEl.querySelector(".studio-chan-list");
@@ -267,6 +303,33 @@ function bindBuilder(scope) {
     renderPlan();
     renderChannels();
     form.addEventListener("click", e => {
+        const instMode = e.target.closest("[data-inst-mode]");
+        if (instMode) {
+            for (const b of instMode.parentElement.children) b.setAttribute("aria-pressed", String(b === instMode));
+            return;
+        }
+        const real = e.target.closest("[data-inst-realistic]");
+        if (real) {
+            const on = !isRealistic();
+            setRealistic(on);
+            real.setAttribute("aria-pressed", String(on));
+            midi.announceSamples(plan.channels.map(c => auditionTrack(channelSound(c))), true);
+            return;
+        }
+        const play = e.target.closest("[data-inst-play]");
+        if (play) { auditionChannel(plan.channels[play.dataset.instPlay]); return; }
+        const shuffle = e.target.closest("[data-inst-shuffle]");
+        if (shuffle || e.target.closest("[data-inst-reset]")) {
+            const anything = form.querySelector('[data-inst-mode="any"]').getAttribute("aria-pressed") === "true";
+            for (const c of plan.channels) {
+                if (shuffle) setInstrument(c, song.shuffleInstrument(plan.style, c, anything));
+                else if (c.base !== undefined) { c.instrument = c.base; delete c.base; }
+            }
+            renderChannels();
+            // "Varsayılana dön" artık pasif: odak kaybolmasın.
+            if (!shuffle) form.querySelector("[data-inst-shuffle]").focus();
+            return;
+        }
         const open = e.target.closest("[data-studio-dialog]");
         if (open) { form.querySelector(`#studio-${open.dataset.studioDialog}-dialog`).showModal(); return; }
         if (e.target.closest("[data-studio-close]")) { e.target.closest("dialog").close(); return; }
@@ -338,9 +401,14 @@ function bindBuilder(scope) {
         else if (name === "plan-type") { plan.edited = true; plan.sections[i].type = value; paintSummaries(); e.target.closest("li").dataset.type = value; }
         else if (name === "plan-bars") { plan.edited = true; plan.sections[i].bars = Number(value); paintPlanSummary(); }
         else if (name === "studio-chan-preset") applyItem("channels", value);
-        else if (name === "chan-inst") { plan.channels[i].instrument = value; plan.chanEdited = true; paintSummaries(); }
+        else if (name === "chan-inst") { Object.assign(plan.channels[i], { instrument: value, base: "" }); plan.chanEdited = true; paintSummaries(); }
+        else if (name === "inst-pick") {
+            setInstrument(plan.channels[i], value);
+            auditionChannel(plan.channels[i]);
+            renderChannels();
+        }
         else if (name === "chan-kind") {
-            const next = plan.channels.map((c, n) => (n === i ? { ...c, kind: value, instrument: "", in: undefined } : c));
+            const next = plan.channels.map((c, n) => (n === i ? { ...c, kind: value, instrument: "", base: undefined, in: undefined } : c));
             if (!canHold(next)) { toast(t("studio.chan.max", { max: song.MAX_PARTS }), { error: true }); renderChannels(`[data-i="${i}"][name="chan-kind"]`); return; }
             plan.channels = next;
             plan.chanEdited = true;
@@ -553,7 +621,16 @@ export function homeMarkup() {
                     <div class="ws-seg sh-lineup-tabs" role="group" aria-label="${escapeHtml(t("studio.chan.preset"))}" data-cols="2">${lineupTabs}</div>
                     <div class="studio-templates" role="radiogroup" aria-label="${escapeHtml(t("studio.chan.preset"))}">${lineups}</div>
                     <div class="sh-summary" data-studio="chan-summary"></div>`, newBtn("channels") + editBtn("channels", "studio.chan.edit"))}
-                ${step(4, t("studio.creativity"), `
+                ${step(4, t("studio.step.inst"), `
+                    <div class="studio-inst-tools">
+                        <span class="field-label" aria-hidden="true">${escapeHtml(t("studio.inst.mode"))}</span>
+                        <div class="ws-seg" role="group" aria-label="${escapeHtml(t("studio.inst.mode"))}" data-cols="2">${["style", "any"].map((m, i) => `<button type="button" data-inst-mode="${m}" aria-pressed="${i === 0}">${escapeHtml(t(`studio.inst.${m}`))}</button>`).join("")}</div>
+                        <button type="button" class="btn btn-small" data-inst-shuffle>${DICE_ICON}<span>${escapeHtml(t("studio.inst.shuffle"))}</span></button>
+                        <button type="button" class="btn btn-small btn-ghost" data-inst-reset>${escapeHtml(t("studio.inst.reset"))}</button>
+                    </div>
+                    <ul class="studio-inst-list" aria-label="${escapeHtml(t("studio.step.inst"))}"></ul>`,
+                    `<button type="button" class="studio-switch sh-step-tool" data-inst-realistic aria-pressed="${isRealistic()}" title="${escapeHtml(t("midi.realistic.hint"))}"><span>${escapeHtml(t("midi.realistic"))}</span><i aria-hidden="true"></i></button>`)}
+                ${step(5, t("studio.creativity"), `
                     <label class="ws-field studio-creativity"><span class="ws-field-head"><span class="visually-hidden">${escapeHtml(t("studio.creativity"))}</span><output data-studio="new-creativity">${creativityText(song.GROOVE_DEFAULTS.creativity)}</output></span>
                         <input type="range" name="studio-new-creativity" min="0" max="100" step="5" value="${song.GROOVE_DEFAULTS.creativity}"></label>
                     <p class="sh-note">${escapeHtml(t("studio.creativityHint"))}</p>`)}
@@ -776,10 +853,10 @@ export function bindHome(root) {
         if (e.target.name === "studio-new-style") applyStyle(e.target.value);
         const mood = e.target.name === "studio-template" && song.MOODS[e.target.value];
         if (!mood) return;
-        form.elements["studio-new-style"].value = mood.style;
-        applyStyle(mood.style);
         form.elements["studio-new-bpm"].value = String(mood.bpm);
-        form.elements["studio-new-mode"].value = mood.mode;
+        form.elements["studio-new-bpm"].removeAttribute("aria-invalid");
+        // Tarzın listesinde olmayan dizi de seçilebilsin diye liste duygunun dizisiyle yeniden kurulur.
+        form.elements["studio-new-mode"].innerHTML = modeOptions(form.elements["studio-new-style"].value, mood.mode);
     });
     form.addEventListener("input", e => {
         if (e.target.name === "studio-new-creativity") form.querySelector('[data-studio="new-creativity"]').textContent = creativityText(e.target.value);
@@ -829,6 +906,7 @@ async function create(form) {
         const out = await api.composer.create({ name, bpm, arrangement, trackNames, groupName: t(`midi.gen.style.${arrangement.style}`) });
         if (out.error) throw new Error(out.message);
         const project = out.project;
+        setLevels(project, resolvedChannels());
         if (template !== "blank") {
             const data = await api.midi.get(project.id);
             const patch = {};
@@ -839,6 +917,12 @@ async function create(form) {
             await host.open(await api.midi.update(project.id, { tracks: patch }));
         } else await host.open(project);
     } finally { busy = false; }
+}
+
+/** Yeni çalışmanın kanalları tarza uygun dengeyle başlar (kullanıcı kaydırıcılardan değiştirebilir). */
+function setLevels(project, channels) {
+    const arr = project.arrangement, levels = song.mixLevels(arr.style, channels);
+    song.displayParts(arr).forEach((part, i) => midi.setTrackLevel(project.id, arr.parts[part].track, levels[i]));
 }
 
 /**
@@ -888,6 +972,7 @@ export async function createFromMelody({ name, bpm, firstBeat = 0, notes, instru
         const out = await api.composer.create({ name: title, bpm: tempo, arrangement, trackNames, groupName: t(`midi.gen.style.${arrangement.style}`) });
         if (out.error) throw new Error(out.message);
         const project = out.project;
+        setLevels(project);
         const updated = await api.midi.update(project.id, { tracks: { [project.arrangement.parts.melody.track]: { notes: list } } });
         if (updated?.error) throw new Error(updated.message);
         await host.open(updated);
@@ -952,6 +1037,7 @@ export function mount(el, project) {
                     <button type="button" class="play-btn" data-studio-action="play" data-studio="play"></button>
                     ${iconBtn("loop", "midi.loop", ICONS.loop, ' aria-pressed="false"')}
                     ${iconBtn("metronome", "midi.metronome", ICONS.metronome, ' aria-pressed="false"')}
+                    <button type="button" class="studio-switch" data-studio-action="realistic" aria-pressed="false" title="${escapeHtml(t("midi.realistic.hint"))}"><span>${escapeHtml(t("midi.realistic"))}</span><i aria-hidden="true"></i></button>
                 </div>
                 <div class="ws-lcd">
                     <div class="ws-readout ws-scrub" data-studio-scrub="bars" title="${scrubHint}"><span class="ws-cap">${escapeHtml(t("studio.position"))}</span><output data-studio="bars">1.1.1.000</output></div>
@@ -1070,7 +1156,7 @@ function tick() {
         play.title = label;
         play.setAttribute("aria-label", label);
     }
-    for (const name of ["loop", "metronome"]) {
+    for (const name of ["loop", "metronome", "realistic"]) {
         const value = editor.querySelector(`[data-midi-action="${name}"]`)?.getAttribute("aria-pressed") ?? "false";
         ws.querySelector(`[data-studio-action="${name}"]`).setAttribute("aria-pressed", value);
     }
@@ -1696,6 +1782,7 @@ function addPart(kind) {
         return {
             apply: async () => {
                 tr.key = next.parts[key].track = await putTrack(id, tr);
+                midi.setTrackLevel(id, tr.key, song.mixLevel(next.style, kind));
                 await saveArrangement(id, next);
                 partTab = key;
                 tab = "part";
@@ -1789,7 +1876,7 @@ function runAction(action, anchor) {
     switch (action) {
         case "play": return midi.togglePreview();
         case "start": return drive("midi-seek", 0);
-        case "loop": case "metronome": return press(action);
+        case "loop": case "metronome": case "realistic": return press(action);
         case "more": return openMore(anchor);
         case "export": return openExportMenu(anchor);
         case "channel-add": return openChannelMenu(anchor);
@@ -1809,7 +1896,7 @@ function runAction(action, anchor) {
             const { start, end } = song.sectionRange(arr.sections, i, bpmOf(project));
             return midi.playRange(projectId, start, end);
         }
-        case "audition": return audition(partNow(arr));
+        case "audition": return auditionPart(partNow(arr));
         case "part-regenerate":
             return change(() => {}, generateInto(arr.sections.map((_, n) => n), [partNow(arr)])).then(ok => { if (ok) toast(t("studio.partDone", { part: partName(arr, partNow(arr)) }), { kind: "info" }); });
         case "part-variation": {
@@ -1854,26 +1941,39 @@ function runAction(action, anchor) {
  * Parçanın enstrümanını kısa bir örnekle dinletir: melodide dizinin ilk sesleri, akorda tonik akoru,
  * basta kök–beşli–oktav, davulda bir ölçülük ritim. Düzenleyicinin çalmasını kesmez.
  */
-function audition(part) {
+function auditionPart(part) {
     const arr = current().arrangement;
-    const instrument = arr.parts[part].instrument;
-    const role = song.roleOf(arr, part);
-    const scale = MODES[arr.mode] || MODES.major;
+    audition({ instrument: arr.parts[part].instrument, role: song.roleOf(arr, part), key: arr.key, mode: arr.mode, octave: song.partOpts(arr, part).octave });
+}
+function audition(sound) {
+    const tracks = [auditionTrack(sound)], turn = ++auditionTurn;
+    const play = () => {
+        if (turn !== auditionTurn) return;   // beklerken başka bir örnek istendi
+        auditioner ||= createPreview();
+        auditioner.play({ tracks, offset: 0, duration: 3.5 });
+    };
+    // Gerçekçi ses açıkken ilk dinletme sentezle çalmasın: kayıtlar gelince çalınır.
+    if (!isRealistic() || samplesReady(tracks)) return play();
+    midi.announceSamples(tracks, false);
+    prepareSamples(tracks).then(play);
+}
+let auditionTurn = 0;
+function auditionTrack({ instrument, role, key, mode, octave = 0 }) {
+    const scale = MODES[mode] || MODES.major;
     const beat = 0.22;
     let notes;
     if (role === "drums") {
         notes = [[36, 0], [42, 1], [38, 2], [42, 3], [36, 4], [36, 5], [38, 6], [46, 7]].map(([p, i]) => [p, i * beat, i * beat + 0.1, 100]);
     } else {
-        const shift = (INSTRUMENTS[instrument]?.shift ?? 0) + song.partOpts(arr, part).octave * 12;
-        const root = (role === "bass" ? 36 : 60) + arr.key + shift;
+        const shift = (INSTRUMENTS[instrument]?.shift ?? 0) + octave * 12;
+        const root = (role === "bass" ? 36 : 60) + key + shift;
         const tones = [0, 2, 4].map(d => scale[d]);
         if (role === "bass") notes = [[0, 0, 2], [7, 2, 2], [12, 4, 2], [0, 6, 2]].map(([iv, i, l]) => [root + iv, i * beat, (i + l) * beat - 0.02, 100]);
         else if (role === "chords") notes = [...tones.map((iv, i) => [root + iv, i * beat, 7 * beat, 90]), ...tones.map(iv => [root + iv, 4 * beat, 8 * beat, 96])];
         else notes = [0, 1, 2, 3, 4, 2, 0].map((d, i) => [root + scale[d] + (d >= 7 ? 12 : 0), i * beat, (i + (i === 6 ? 3 : 1)) * beat - 0.02, 96]);
         notes.sort((a, b) => a[1] - b[1]);
     }
-    auditioner ||= createPreview();
-    auditioner.play({ tracks: [{ key: "audition", notes, instrument, drum: role === "drums", volume: 1 }], offset: 0, duration: 3.5 });
+    return { key: "audition", notes, instrument, drum: role === "drums", volume: 1 };
 }
 
 /** Yeni çeşit üretildiğini (ve geri alınabildiğini) söyler; düğme sessiz kalmasın. */
@@ -2135,7 +2235,7 @@ export async function handleChange(e) {
     } else if (name === "studio-part-inst") {
         const { part } = e.target.dataset;
         // Şarkı çalıyorsa yeni ses zaten duyulur; örnek yalnız sessizken çalınır.
-        if (await setPartInstrument(part, value) && !midi.isPlaying()) audition(part);
+        if (await setPartInstrument(part, value) && !midi.isPlaying()) auditionPart(part);
     } else if (name === "studio-texture") await change(a => { a.texture = value; });
     else if (name === "studio-stereo") await change(a => { a.stereo = value === "stereo"; }, (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), "all")(data, a) : {}));
     else if (name === "studio-expression") await change(a => { a.expression = e.target.checked; });

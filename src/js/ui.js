@@ -249,7 +249,8 @@ export function toast(message, opts = {}) {
     // Süre: hata ve eylem içerenler daha uzun; üzerine gelince ya da odaklanınca durur.
     const duration = kind === "error" ? 9000 : opts.action || go ? 7000 : 4500;
     let timer = 0, left = duration, started = 0;
-    const run = () => { started = Date.now(); timer = setTimeout(dismiss, left); };
+    // sticky: iş bitene kadar açık kalır (çağıran kapatır ya da aynı key ile yenisini gösterir).
+    const run = () => { if (opts.sticky) return; started = Date.now(); timer = setTimeout(dismiss, left); };
     const pause = () => { clearTimeout(timer); left = Math.max(1500, left - (Date.now() - started)); };
     el.addEventListener("pointerenter", pause);
     el.addEventListener("pointerleave", run);
@@ -257,7 +258,8 @@ export function toast(message, opts = {}) {
     el.addEventListener("focusout", e => { if (!el.contains(e.relatedTarget)) run(); });
 
     host.append(el);
-    const shown = host.querySelectorAll(".toast:not(.is-leaving)");
+    if (opts.sticky) el.dataset.sticky = "";
+    const shown = host.querySelectorAll(".toast:not(.is-leaving):not([data-sticky])");
     for (let k = 0; k < shown.length - MAX_TOASTS; k++) shown[k].remove();
     run();
     return { dismiss };

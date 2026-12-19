@@ -1,5 +1,7 @@
-// MIDI önizleme: notalar Web Audio ile basit bir sentezle çalınır, istenirse orijinal ses altta.
+// MIDI önizleme: notalar Web Audio ile basit bir sentezle (ya da "Gerçekçi ses" açıkken kayıtlarla)
+// çalınır, istenirse orijinal ses altta.
 // Notalar ileriye dönük küçük bir pencerede zamanlanır; binlerce osilatör baştan kurulmaz.
+import { isRealistic, loadSamples, hasSamples, sample, reportSampleError } from "./soundfont.js";
 
 // Ana iş parçacığı kısa süre meşgul kalsa da (çizim, çöp toplama) notalar zamanında kurulsun diye geniş pencere.
 const LOOKAHEAD = 0.6;
@@ -90,7 +92,7 @@ export const INSTRUMENTS = {
     subbass: { family: "bass", gm: 39, level: 0.42, layers: [{ type: "sine", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.15 }], attack: 0.004, sustain: 0.55, tau: 1.2, release: 0.12, pitch: { st: 7, t: 0.045 }, drive: 1.8, reverb: 0 },
     // Dünya çalgıları
     sitar: { family: "world", gm: 104, center: 62, level: 0.15, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.6, cents: 12 }], attack: 0.002, sustain: 0, tau: 1.2, release: 0.2, cutoff: 3000, q: 6, fenv: 2, fenvT: 0.3, reverb: 0.3 },
-    baglama: { family: "world", gm: 106, center: 64, level: 0.15, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 2, g: 0.3 }, { type: "sawtooth", m: 1, g: 0.4, cents: 9 }], attack: 0.001, sustain: 0, tau: 0.55, release: 0.1, cutoff: 2800, q: 3, noise: pluck(0.25, 3500, 0.006), reverb: 0.25 },
+    baglama: { family: "world", gm: 106, sample: 25, center: 64, level: 0.15, layers: [{ type: "sawtooth", m: 1, g: 1 }, { type: "square", m: 2, g: 0.3 }, { type: "sawtooth", m: 1, g: 0.4, cents: 9 }], attack: 0.001, sustain: 0, tau: 0.55, release: 0.1, cutoff: 2800, q: 3, noise: pluck(0.25, 3500, 0.006), reverb: 0.25 },
     kanun: { family: "world", gm: 107, center: 66, level: 0.22, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.3 }, { type: "sine", m: 2, g: 0.3, d: 0.2 }], attack: 0.001, sustain: 0, tau: 0.8, release: 0.2, cutoff: 3500, noise: pluck(0.15, 4500, 0.006), reverb: 0.35 },
     oud: { family: "world", gm: 24, center: 58, level: 0.24, layers: [{ type: "triangle", m: 1, g: 1 }, { type: "sawtooth", m: 1, g: 0.35 }], attack: 0.002, sustain: 0, tau: 0.6, release: 0.12, cutoff: 1400, fenv: 1.8, fenvT: 0.1, noise: pluck(0.15, 1800, 0.01), reverb: 0.3 },
     ney: { family: "world", gm: 77, sus: true, level: 0.28, layers: [{ type: "sine", m: 1, g: 1 }, { type: "triangle", m: 1, g: 0.25 }, { type: "sine", m: 2, g: 0.06 }], attack: 0.12, sustain: 0.95, tau: 0.2, release: 0.2, vibrato: 5, noise: breath(0.3, 2500), reverb: 0.45 }
@@ -154,6 +156,29 @@ export const INSTRUMENT_KEYS = ["auto", ...Object.keys(INSTRUMENTS)];
 /** Enstrüman aileleri (menülerde bu sırayla gruplanır). */
 export const INSTRUMENT_FAMILIES = ["keys", "mallets", "guitar", "strings", "brass", "winds", "synth", "pad", "bass", "world"];
 export const instrumentFamily = k => INSTRUMENTS[k]?.family ?? null;
+
+// Doğası gereği sentetik sesler "Gerçekçi ses" açıkken de sentezle çalınır.
+const SYNTHETIC = new Set(["synthbrass", "synthstrings", "synthvoice", "synthbass", "acidbass", "reesebass", "wobblebass", "subbass"]);
+/** Parçanın çalınacağı kayıt (General MIDI programı); davul ve sentetik sesler için null. */
+export function sampleProgram(instrument, trackKey, drum) {
+    if (drum || instrument === "drums") return null;
+    const inst = INSTRUMENTS[instrument];
+    if (!inst) return trackKey === "vocals" ? null : trackKey === "bass" ? 33 : 0;
+    return SYNTHETIC.has(instrument) || inst.family === "synth" || inst.family === "pad" ? null : inst.sample ?? inst.gm;
+}
+/** Parçaların notalarına ait kayıtları hazırlar (kapalıysa bir şey yapmaz). Hata bildirilir, atılmaz. */
+export function prepareSamples(tracks) {
+    if (!isRealistic()) return Promise.resolve();
+    return loadSamples(sampleItems(tracks)).catch(reportSampleError);
+}
+export const samplesReady = tracks => hasSamples(sampleItems(tracks));
+function sampleItems(tracks) {
+    return tracks.flatMap(t => {
+        const program = sampleProgram(t.instrument, t.key, t.drum);
+        if (program === null || !t.notes.length) return [];
+        return [{ program, pitches: t.notes.map(n => n[0]), sustain: (INSTRUMENTS[t.instrument]?.sustain ?? 0) >= 0.7 }];
+    });
+}
 
 /**
  * Yöresel vurmalı kiti: pes vuruş (düm), tiz vuruş (tek), ka, şaklatma ve zil sesleri GM perdelerine dağıtılır.
@@ -592,6 +617,8 @@ export function createPreview({ onEnded, context = null } = {}) {
         // Bütün sesler buradan geçer: bozuk nota Web Audio'ya ulaşıp hata vermesin, konsolda iz bıraksın.
         if (![n[0], n[1], n[2], n[3], t0, t1].every(Number.isFinite)) return void console.warn("Geçersiz nota atlandı", tr.key, n, { t0, t1, offset: run?.offset });
         if (tr.drum) return voiceDrum(tr, n, t0);
+        const recorded = tr.program !== null && sample(tr.program, n[0]);
+        if (recorded) return voiceSample(tr, n, recorded, t0, t1, start);
         const inst = tr.inst;
         if (!inst) return voiceBasic(tr, n, t0, t1, start);
         const amp = inst.level * velocityGain(n[3]);
@@ -688,6 +715,30 @@ export function createPreview({ onEnded, context = null } = {}) {
         }
     }
 
+    function voiceSample(tr, n, { buffer, loop, rate, gain }, t0, t1, start) {
+        const amp = 0.7 * gain * velocityGain(n[3]);
+        const release = Math.max(0.12, tr.inst?.release ?? 0.2);
+        const end = Math.max(t1, t0 + 0.04), stopAt = end + release * 2;
+        // Ortasından devam edilen nota kaydın aynı yerinden başlar.
+        let at = Math.max(0, t0 - start) * rate;
+        if (loop && at >= loop.end) at = loop.start + ((at - loop.start) % (loop.end - loop.start));
+        if (at >= buffer.duration) return;
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.playbackRate.value = rate;
+        if (loop) Object.assign(src, { loop: true, loopStart: loop.start, loopEnd: loop.end });
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t0);
+        g.gain.linearRampToValueAtTime(amp, t0 + 0.005);
+        g.gain.setValueAtTime(amp, end);
+        g.gain.setTargetAtTime(0, end, release / 3);
+        setDetune(src.detune, n, 0, t0, start);
+        noteVibrato(n, t0, stopAt, start)?.connect(src.detune);
+        src.connect(g).connect(noteOut(tr, n, t0, start));
+        src.start(t0, at);
+        src.stop(stopAt);
+    }
+
     function voiceBasic(tr, n, t0, t1, start) {
         const timbre = TIMBRE[tr.key] || TIMBRE.default;
         const amp = timbre.level * velocityGain(n[3]);
@@ -739,6 +790,7 @@ export function createPreview({ onEnded, context = null } = {}) {
         wet.gain.value = 0.55;
         reverb.connect(wet).connect(midiBus);
         const startAt = offline ? 0 : ctx.currentTime + 0.06;
+        if (!offline) prepareSamples(tracks);   // hazır olana kadar notalar sentezle çalınır
         const runTracks = tracks.map(t => ({ ...channel(t, midiBus, reverb), i: firstIndex(t.notes, offset) }));
         run = {
             bus, comp, midiBus, reverb, origBus, clickBus: bus, startAt, offset, segments: [{ startAt, offset }], tracks: runTracks,
@@ -759,7 +811,9 @@ export function createPreview({ onEnded, context = null } = {}) {
         let input = gain;
         const inst = INSTRUMENTS[t.instrument] || null;
         const timbre = TIMBRE[t.key] || TIMBRE.default;
-        if (timbre.cutoff && !inst) {
+        const drum = Boolean(t.drum) || t.instrument === "drums";
+        const program = isRealistic() ? sampleProgram(t.instrument, t.key, drum) : null;
+        if (timbre.cutoff && !inst && program === null) {
             const f = ctx.createBiquadFilter();
             f.type = "lowpass";
             f.frequency.value = timbre.cutoff;
@@ -767,7 +821,6 @@ export function createPreview({ onEnded, context = null } = {}) {
             input = f;
         }
         gain.connect(destination);
-        const drum = Boolean(t.drum) || t.instrument === "drums";
         const kit = DRUM_KITS[t.instrument] || DRUM_KITS.standard;
         const send = drum ? kit.reverb ?? 0.08 : inst ? inst.reverb ?? 0.15 : 0.05;
         if (reverb && send > 0) {
@@ -775,7 +828,7 @@ export function createPreview({ onEnded, context = null } = {}) {
             s.gain.value = send;
             gain.connect(s).connect(reverb);
         }
-        return { key: t.key, enabled: t.enabled !== false, volume, notes: t.notes, gain, input, inst, drum, kit };
+        return { key: t.key, enabled: t.enabled !== false, volume, notes: t.notes, gain, input, inst, drum, kit, program };
     }
 
     /** Tek bir notayı hemen çalar (klavyeye ya da notaya tıklayınca). */
@@ -785,6 +838,7 @@ export function createPreview({ onEnded, context = null } = {}) {
         const tr = channel({ ...track, enabled: true, notes: [] }, ctx.destination);
         const t0 = ctx.currentTime + 0.01;
         const len = fx ? 1.2 : 0.4;   // vibrato, kısım ve fade kısa notada duyulmuyor
+        prepareSamples([{ ...track, notes: [[pitch]] }]);
         voice(tr, [pitch, 0, len, velocity, fx], t0, t0 + len);
         setTimeout(() => tr.gain.disconnect(), 2500);
     }
@@ -824,6 +878,7 @@ export function createPreview({ onEnded, context = null } = {}) {
             const old = run.tracks[i], now = ctx.currentTime;
             // Döngünün sıradaki turu önceden kurulduysa bu turun sonu eski sesle biter, yenisi tur başında girer.
             const at = Math.max(now, run.startAt);
+            prepareSamples([{ ...old, instrument }]);
             run.tracks[i] = { ...channel({ ...old, instrument }, run.midiBus, run.reverb), i: firstIndex(old.notes, run.offset + at - run.startAt) };
             old.gain.gain.setTargetAtTime(0, at, 0.015);
             setTimeout(() => old.gain.disconnect(), (at - now) * 1000 + 150);
@@ -854,7 +909,8 @@ export function createPreview({ onEnded, context = null } = {}) {
 
 /** İzleri çalmadan ses tamponuna işler (stereo). */
 /** master: false → ana kompresör atlanır (stem'ler: toplandıklarında sıkıştırma iki kez uygulanmasın). */
-export function renderMix({ tracks, duration, sampleRate = 44100, master = true }) {
+export async function renderMix({ tracks, duration, sampleRate = 44100, master = true }) {
+    await prepareSamples(tracks);
     const context = new OfflineAudioContext(2, Math.ceil(duration * sampleRate), sampleRate);
     const feed = createPreview({ context }).play({ tracks, offset: 0, duration, offline: true, master });
     // Binlerce osilatör baştan kurulursa işleme çok yavaşlar: her saniye yalnız sıradaki iki saniye kurulur.
