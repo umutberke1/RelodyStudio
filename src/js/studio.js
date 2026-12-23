@@ -1672,15 +1672,15 @@ function renderInspector() {
     const range = (name, label, value, text) => `
         <label class="ws-field"><span class="ws-field-head"><span class="field-label">${escapeHtml(t(label))}</span><output data-studio="${name.replace("studio-", "")}">${text}</output></span>
             <input type="range" name="${name}" min="0" max="100" step="5" value="${value}" data-focus="${name.replace("studio-", "")}"></label>`;
-    const g = song.grooveOf(arr);
+    const g = songView(arr), pending = songPending(arr);   // bekleyen seçimler de gösterilir
     const songPane = () => `
         ${groupBox(t("studio.step.sound"), `
             <div class="ws-fields">
-                ${select("studio-style", styleOptions(arr.style), t("midi.gen.style"))}
-                ${select("studio-key", keyOptions(arr.key), t("midi.gen.key"))}
-                ${select("studio-mode", modeOptions(arr.style, arr.mode), t("midi.gen.mode"))}
+                ${select("studio-style", styleOptions(g.style), t("midi.gen.style"))}
+                ${select("studio-key", keyOptions(g.key), t("midi.gen.key"))}
+                ${select("studio-mode", modeOptions(g.style, g.mode), t("midi.gen.mode"))}
             </div>
-            <p class="ws-note">${escapeHtml(styleInfo(arr.style))}</p>`)}
+            <p class="ws-note">${escapeHtml(styleInfo(g.style))}</p>`)}
         ${groupBox(t("studio.groove"), `
             <div class="ws-fields">
                 ${select("studio-swing", [-1, 0, 15, 30, 50, 66, 85, 100].map(v => option(v, v < 0 ? t("studio.swing.auto") : `%${v}`, g.swing)).join(""), t("studio.swing"))}
@@ -1692,14 +1692,23 @@ function renderInspector() {
             ${seg("density", [1, 2, 3].map(n => [n, t(`studio.density.${n}`)]), g.density, "studio.density")}
             <label class="check"><input type="checkbox" name="studio-fills" data-focus="fills"${g.fills ? " checked" : ""}><span>${escapeHtml(t("studio.fills"))}</span></label>`)}
         ${groupBox(t("studio.melodyFeel"), `
-            ${select("studio-texture", ["mono", "poly"].map(k => option(k, t(`midi.gen.texture.${k}`), arr.texture)).join(""), t("midi.gen.texture"))}
-            <label class="check"><input type="checkbox" name="studio-expression" data-focus="expression"${arr.expression ? " checked" : ""}><span>${escapeHtml(t("midi.gen.expr"))}</span></label>`)}
+            ${select("studio-texture", ["mono", "poly"].map(k => option(k, t(`midi.gen.texture.${k}`), g.texture)).join(""), t("midi.gen.texture"))}
+            <label class="check"><input type="checkbox" name="studio-expression" data-focus="expression"${g.expression ? " checked" : ""}><span>${escapeHtml(t("midi.gen.expr"))}</span></label>`)}
         ${groupBox(t("studio.stereo"), `
-            <select name="studio-stereo" data-focus="studio-stereo" aria-label="${escapeHtml(t("studio.stereo"))}">${["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), arr.stereo ? "stereo" : "mono")).join("")}</select>
+            <select name="studio-stereo" data-focus="studio-stereo" aria-label="${escapeHtml(t("studio.stereo"))}">${["stereo", "mono"].map(k => option(k, t(`studio.stereo.${k}`), g.stereo ? "stereo" : "mono")).join("")}</select>
             <p class="ws-note">${escapeHtml(t("studio.stereoHint"))}</p>`)}
+        ${groupBox(t("studio.seed"), `
+            <input type="number" name="studio-seed" min="0" max="${song.MAX_SEED}" step="1" value="${g.seed ?? ""}" placeholder="${escapeHtml(t("studio.seed.none"))}" data-focus="seed" aria-label="${escapeHtml(t("studio.seed"))}">
+            <p class="ws-note">${escapeHtml(t("studio.seedHint"))}</p>`)}
         ${groupBox("", `
-            <div class="ws-actions">${act("generate-all", "studio.generateAll", { icon: ICONS.redo, cls: "is-wide" })}</div>
-            <p class="ws-note">${escapeHtml(t("studio.songHint"))}</p>`)}`;
+            <div class="ws-actions">
+                ${act("generate-all", "studio.generateAll", { icon: ICONS.redo, cls: `is-wide${pending ? " btn-primary" : ""}` })}
+                ${act("generate-new", "studio.generateNew", { icon: DICE_ICON, cls: "is-wide" })}
+            </div>
+            <div class="ws-pending" data-studio="song-pending">
+                <p class="ws-note" role="status">${escapeHtml(t(pending ? "studio.pending" : "studio.songHint"))}</p>
+                <button type="button" class="btn btn-ghost btn-small" data-studio-action="song-discard"${pending ? "" : " hidden"}>${escapeHtml(t("studio.pending.discard"))}</button>
+            </div>`)}`;
     const partPane = () => {
         const P = partNow(arr), role = song.roleOf(arr, P), opts = song.partOpts(arr, P), name = partName(arr, P);
         const patterns = PATTERN_KEYS[role];
@@ -1959,7 +1968,7 @@ function setClip(index, part, on) {
 }
 
 /** Hızlı art arda basışta üretim kaybolmaz: süren iş bitince bir kez daha çalışır. */
-const REGENERATE = new Set(["generate-all", "regenerate", "clip-regenerate", "part-regenerate-here", "part-regenerate"]);
+const REGENERATE = new Set(["generate-all", "generate-new", "regenerate", "clip-regenerate", "part-regenerate-here", "part-regenerate"]);
 let waiting = false;
 async function runWhenIdle(action, anchor) {
     if (waiting) return;
@@ -1985,9 +1994,15 @@ function runAction(action, anchor) {
         case "export": return openExportMenu(anchor);
         case "channel-add": return openChannelMenu(anchor);
         case "channel-remove": return removePart(partNow(arr));
-        // Aynı seed aynı notaları verir: her üretim yalnız istenen klipleri yeni seed'lerle yazar, gerisine dokunmaz.
+        // Aynı seed ve ayarlar aynı şarkıyı verir; "Yeni seed ile üret" başka bir şarkı getirir.
         case "generate-all":
-            return remade(change(a => song.rerollSong(a, song.partKeys(a)), generateInto(arr.sections.map((_, n) => n), "all")), "studio.generated");
+            return generateSong();
+        case "generate-new":
+            return generateSong({ seed: song.randomSeed() });
+        case "song-discard":
+            drafts.delete(projectId);
+            return render();
+        // Bölüm ve klip üretimi yalnız istenen klipleri yeni seed'lerle yazar, gerisine dokunmaz.
         case "regenerate":
             return remade(change(a => song.reroll(a, at(a), song.partKeys(a)), generateInto([i], "all")), "studio.sectionDone", { section: sectionName(arr.sections, i) });
         case "clip-regenerate":
@@ -2157,7 +2172,7 @@ export function handleClick(e) {
     else if (setBtn) {
         const { studioSet: what, value } = setBtn.dataset;
         if (what === "part") { partTab = value; render(); }
-        else if (what === "density") setGroove({ density: Number(value) }, { roles: ["melody", "drums"] }).catch(report);
+        else if (what === "density") { draftSong({ density: Number(value) }); render(); }
     }
     else if (energy) {
         const { index } = selection();
@@ -2295,19 +2310,58 @@ function onInput(e) {
     else if (e.target.name === "studio-creativity") ws.querySelector('[data-studio="creativity"]').textContent = creativityText(e.target.value);
 }
 
-/** Tarz ya da ton değişince: aynı modda akorlar yeni tona taşınır, aksi hâlde tarza göre yeniden yazılır. */
-function setTone(arr, style, key, mode) {
-    const refill = style !== arr.style || mode !== arr.mode;
-    const shift = key - arr.key;
-    if (style !== arr.style) song.restyle(arr, style);
-    Object.assign(arr, { style, key, mode });
-    const cache = new Map();   // aynı akorları paylaşan bölümler yine aynı kalsın
-    for (const s of arr.sections) {
-        if (!refill) { s.chords = song.transposeChart(s.chords, shift); continue; }
-        const id = `${s.seed}:${s.bars}:${s.type}`;
-        if (!cache.has(id)) cache.set(id, song.autoChords(arr, s.bars, s.seed, s.type));
-        s.chords = cache.get(id);
+/* Şarkı sekmesi: seçimler taslakta bekler, "Yeniden üret" hepsini tek adımda uygular. */
+const drafts = new Map();   // çalışma kimliği → bekleyen ayarlar (song.songSettings alanları)
+const TONE_FIELDS = { "studio-style": "style", "studio-key": "key", "studio-mode": "mode" };
+const SONG_INPUTS = {
+    ...TONE_FIELDS, "studio-swing": "swing", "studio-harmony": "harmony", "studio-humanize": "humanize", "studio-creativity": "creativity",
+    "studio-fills": "fills", "studio-texture": "texture", "studio-expression": "expression", "studio-stereo": "stereo", "studio-seed": "seed"
+};
+const NUMERIC = new Set(["key", "swing", "humanize", "creativity", "density", "seed"]);
+const songValue = (field, input) => (input.type === "checkbox" ? input.checked : field === "stereo" ? input.value === "stereo" : NUMERIC.has(field) ? Number(input.value) : input.value);
+const songView = arr => ({ ...song.songSettings(arr), ...drafts.get(projectId) });
+const songPending = arr => {
+    const now = song.songSettings(arr);
+    return Object.entries(drafts.get(projectId) ?? {}).some(([k, v]) => v !== now[k]);
+};
+const draftSong = patch => drafts.set(projectId, { ...drafts.get(projectId), ...patch });
+
+/** Bekleyen değişiklik durumunu yerinde yazar: denetçi yeniden kurulsaydı alandan düğmeye yapılan tıklama kaybolurdu. */
+function paintPending() {
+    const box = ws.querySelector('[data-studio="song-pending"]');
+    if (!box) return;
+    const on = songPending(current().arrangement);
+    box.querySelector('[role="status"]').textContent = t(on ? "studio.pending" : "studio.songHint");
+    box.querySelector('[data-studio-action="song-discard"]').hidden = !on;
+    ws.querySelector('[data-studio-action="generate-all"]').classList.toggle("btn-primary", on);
+}
+
+function onSongInput(input) {
+    const field = SONG_INPUTS[input.name], arr = current().arrangement;
+    if (field === "seed") {
+        const n = Math.round(Number(input.value));
+        if (!input.value.trim() || !(n >= 0 && n <= song.MAX_SEED)) {   // geçersiz: önceki değere dön
+            input.value = songView(arr).seed ?? "";
+            return;
+        }
+        input.value = n;
     }
+    const value = songValue(field, input);
+    draftSong({ [field]: value, ...(field === "style" ? { mode: STYLES[value].mode } : {}) });
+    if (field === "style") render();   // mod listesi ve tarz bilgisi değişir
+    else paintPending();
+}
+
+/** Taslağı uygular ve bütün bölümleri üretir. extra: taslağa eklenen ayarlar (ör. yeni seed). */
+async function generateSong(extra = {}) {
+    const id = projectId, patch = { ...drafts.get(id), ...extra };
+    const ok = await change(a => song.applySong(a, patch), (data, a) => generateInto(a.sections.map((_, i) => i), "all")(data, a));
+    if (!ok) return;
+    drafts.delete(id);
+    await applyInstruments(id);
+    if (projectId !== id) return;
+    render();
+    toast(t("studio.generated"), { kind: "info", key: "remade" });
 }
 
 export async function handleChange(e) {
@@ -2315,27 +2369,19 @@ export async function handleChange(e) {
     const { name, value } = e.target;
     const arr = current().arrangement;
     const { index } = selection(arr);
-    if (name === "studio-style" || name === "studio-key" || name === "studio-mode") {
-        const style = name === "studio-style" ? value : arr.style;
-        const key = name === "studio-key" ? value : arr.key;
-        const mode = name === "studio-mode" ? value : name === "studio-key" ? arr.mode : STYLES[style].mode;
-        const all = arr.sections.map((_, i) => i);
-        // Ton ve tarz bütün şarkıyı değiştirir: nota varsa hepsi yeni akorlarla yeniden üretilir (geri alınabilir).
-        await change(a => setTone(a, style, Number(key), mode), (data, a) =>
-            data.tracks.some(tr => tr.notes.length) ? generateInto(all, "all")(data, a) : {});
-        await applyInstruments(projectId);
+    if (SONG_INPUTS[name] && e.target.closest(".ws-inspector")) onSongInput(e.target);
+    else if (TONE_FIELDS[name]) {
+        // Üst çubuktaki ton ve mod hemen uygulanır: nota varsa bütün şarkı yeniden üretilir (geri alınabilir).
+        const field = TONE_FIELDS[name], patch = { [field]: songValue(field, e.target) };
+        if (await change(a => song.applySong(a, patch), (data, a) =>
+            data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), "all")(data, a) : {})) {
+            delete drafts.get(projectId)?.[field];
+            render();
+        }
     } else if (name === "studio-bpm") {
         const bpm = Number(value);
         if (bpm >= 40 && bpm <= 240) drive("midi-bpm", bpm);
         else { toast(t("midi.tempo.range"), { error: true }); e.target.value = String(bpmOf(current())); }
-    } else if (name === "studio-creativity") await setCreativity(Number(value));
-    else if (name === "studio-swing") await setGroove({ swing: Number(value) }, "all");
-    else if (name === "studio-humanize") await setGroove({ humanize: Number(value) }, "all");
-    else if (name === "studio-fills") await setGroove({ fills: e.target.checked }, { roles: ["drums"] });
-    else if (name === "studio-harmony") {
-        // Akorların yürüyüşü korunur, yalnız zenginliği değişir; akora bağlı parçalar yeniden üretilir.
-        await change(a => { a.groove = { ...song.grooveOf(a), harmony: value }; song.enrichAll(a, value); },
-            (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), HARMONIC)(data, a) : {}));
     } else if (name === "studio-pattern" || name === "studio-octave") {
         const P = partNow(arr), field = name === "studio-pattern" ? "pattern" : "octave";
         await change(a => { a.parts[P][field] = field === "octave" ? Number(value) : value; }, generateInto(arr.sections.map((_, i) => i), [P]));
@@ -2344,10 +2390,7 @@ export async function handleChange(e) {
         const { part } = e.target.dataset;
         // Şarkı çalıyorsa yeni ses zaten duyulur; örnek yalnız sessizken çalınır.
         if (await setPartInstrument(part, value) && !midi.isPlaying()) auditionPart(part);
-    } else if (name === "studio-texture") await change(a => { a.texture = value; });
-    else if (name === "studio-stereo") await change(a => { a.stereo = value === "stereo"; }, (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), "all")(data, a) : {}));
-    else if (name === "studio-expression") await change(a => { a.expression = e.target.checked; });
-    else if (name === "studio-inst") await setPartInstrument(e.target.dataset.part, value);
+    } else if (name === "studio-inst") await setPartInstrument(e.target.dataset.part, value);
     else if (name === "studio-chord-size") await resizeBars(Number(value), Number(e.target.dataset.bar));
     else if (name === "studio-chord-size-all") {
         e.target.value = "";
@@ -2371,25 +2414,6 @@ export async function handleChange(e) {
 
 /** Yaratıcılık yüzdesi ve sözlü karşılığı ("%60 · Dengeli"). */
 const creativityText = v => `%${v} · ${t(Number(v) < 35 ? "studio.creativity.safe" : Number(v) < 70 ? "studio.creativity.balanced" : "studio.creativity.bold")}`;
-
-/**
- * Yaratıcılık: notalar yeniden üretilir; akorları elle değiştirilmemiş bölümlerin akor yazısı da yeni ayarla yeniden
- * kurulur (elle yazılanlara dokunulmaz).
- */
-function setCreativity(value) {
-    const stale = new Set();
-    return change(a => {
-        a.sections.forEach((s, i) => { if (s.chords === song.autoChords(a, s.bars, s.seed, s.type)) stale.add(i); });
-        a.groove = { ...song.grooveOf(a), creativity: value };
-        a.sections.forEach((s, i) => { if (stale.has(i)) s.chords = song.autoChords(a, s.bars, s.seed, s.type); });
-    }, (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), "all")(data, a) : {}));
-}
-
-/** Şarkı geneli çalış ayarını değiştirir ve etkilenen parçaları bütün bölümlerde yeniden üretir (tek geri alma adımı). */
-function setGroove(patch, parts) {
-    return change(a => { a.groove = { ...song.grooveOf(a), ...patch }; },
-        (data, a) => (data.tracks.some(tr => tr.notes.length) ? generateInto(a.sections.map((_, i) => i), parts)(data, a) : {}));
-}
 
 /** Parçanın enstrümanını değiştirir. Art arda seçimler sıraya girer: kayıt sürerken yapılan seçim kaybolmaz. */
 let instQueue = Promise.resolve();
