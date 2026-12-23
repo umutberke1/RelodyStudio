@@ -72,6 +72,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     let expr = null;               // üzerinde ayar şeritleri açık olan nota
     let tool = "select";
     let raf = 0;
+    const scene = canvas.ownerDocument.createElement("canvas");   // oynatma çizgisi dışındaki her şeyin son görüntüsü
+    let drawn = { W: 0, H: 0, dpr: 0 };   // o görüntünün boyutu (boyut değişince ResizeObserver yeniden çizdirir)
+    let stale = true;              // görüntü eskidi: notalar, ızgara ya da görünüm değişti
     let yOff = 0;                  // pan sırasında satır içi piksel kayması (görüntüyü akıcı tutar)
     let expectedLeft = 0;          // kaydırma çubuğuna son yazılan değer (kendi olayımızı ayırt etmek için)
     const selection = new Map();   // nota dizisi → iz
@@ -153,6 +156,10 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
     }
 
     function request() {
+        stale = true;
+        requestFrame();
+    }
+    function requestFrame() {
         if (!raf) raf = view.requestAnimationFrame(() => { raf = 0; draw(); });
     }
 
@@ -236,6 +243,15 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     function draw() {
         const dpr = view.devicePixelRatio || 1;
+        // Çalarken yalnız çizgi kayar: notalar her karede yeniden çizilmez ve ölçülmez, son görüntü kopyalanır.
+        if (!stale && dpr === drawn.dpr) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalAlpha = 1;
+            ctx.drawImage(scene, 0, 0);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            drawPlayhead(drawn.W, drawn.H);
+            return;
+        }
         const W = width(), H = height();
         if (!W || !H) return;
         if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
@@ -243,6 +259,16 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             canvas.height = Math.round(H * dpr);
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawScene(W, H);
+        scene.width = canvas.width;
+        scene.height = canvas.height;
+        scene.getContext("2d").drawImage(canvas, 0, 0);
+        drawn = { W, H, dpr };
+        stale = false;
+        drawPlayhead(W, H);
+    }
+
+    function drawScene(W, H) {
         ctx.fillStyle = colors.bg;
         ctx.fillRect(0, 0, W, H);
         const rh = rowH();
@@ -485,8 +511,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
         drawHandles();
         drawExpression();
+    }
 
-        // Oynatma çizgisi
+    function drawPlayhead(W, H) {
         const px = xOf(playhead);
         if (px >= KEYS_W && px <= W) {
             ctx.fillStyle = colors.accent;
@@ -1668,7 +1695,7 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
 
     const resize = new view.ResizeObserver(() => {
         if (fitted) fit();
-        else { scroll = Math.min(scroll, maxScroll()); syncScroller(); draw(); }
+        else { scroll = Math.min(scroll, maxScroll()); syncScroller(); stale = true; draw(); }
     });
     resize.observe(canvas);
 
@@ -1728,8 +1755,9 @@ export function createPianoRoll(canvas, scroller, hooks = {}) {
             if (follow && followPlayhead && !fitted && (sec > scroll + visibleSec() * 0.92 || sec < scroll)) {
                 scroll = clamp(sec - visibleSec() * 0.08, 0, maxScroll());
                 syncScroller();
+                stale = true;
             }
-            request();
+            requestFrame();
         },
         setFollow(on) { followPlayhead = Boolean(on); },
         redraw: request,

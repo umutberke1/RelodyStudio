@@ -102,6 +102,7 @@ export const STYLE_MODES = Object.fromEntries(Object.entries({
     flamenco: "phrygian hicaz harmonic hicazkar minor",
     celtic: "dorian mixolydian major minor",
     bollywood: "harmonic hicaz hicazkar persian dorian major",
+    symphonic: "minor major harmonic melodic harmonicMajor dorian neapolitan",
     cinematic: "minor harmonic phrygian lydian major mixolydianb6 hungarian neapolitan lydianAug",
     classical: "major minor harmonic melodic neapolitan neapolitanMajor harmonicMajor",
     baroque: "major minor harmonic melodic neapolitan",
@@ -363,14 +364,20 @@ export const STYLES = {
         chords: "block", rhythm: [[0, 1.5], [1.5, 1], [2.5, 1.5]], melody: R.turkish, cadence: C.pop,
         feel: { legato: 0.9, push: 0.2, human: 10, rest: 0.15, repeat: 0.15 }, vel: 88, range: [62, 81]
     },
+    symphonic: {
+        family: "orchestral", bpm: 104, mode: "minor", kit: "orchestra", instruments: ["strings", "slowstrings", "violin", "flute", "oboe", "clarinet", "horn", "trumpet", "cello", "harp"], bassInst: "contrabass",
+        progressions: [[0, 5, 3, 4], [0, 3, 4, 0], [0, 5, 2, 6], [0, 3, 6, 2]],
+        chords: "block", rhythm: CH.half, melody: R.cinematic.concat(R.classical.slice(0, 3)), cadence: C.classical,
+        feel: { legato: 0.98, push: 0, human: 8, rest: 0.08, repeat: 0.05 }, vel: 84, range: [62, 84]
+    },
     cinematic: {
-        family: "orchestral", bpm: 90, mode: "minor", kit: "rock", instruments: ["strings", "strings", "horn", "choir", "piano", "cello", "bass"], bassInst: "cello", bass: "whole",
+        family: "orchestral", bpm: 90, mode: "minor", kit: "orchestra", instruments: ["strings", "strings", "horn", "choir", "piano", "cello", "bass"], bassInst: "cello", bass: "whole",
         progressions: [[0, 5, 2, 6], [0, 3, 5, 4], [5, 3, 0, 4], [0, 6, 5, 6]],
         chords: "block", rhythm: CH.whole, melody: R.cinematic, cadence: C.ambient,
         feel: { legato: 1, push: 0.05, human: 10, rest: 0.1, repeat: 0.05 }, vel: 84, range: [62, 81]
     },
     classical: {
-        family: "orchestral", bpm: 96, mode: "major", soft: true, instruments: ["strings", "piano", "flute", "violin", "harpsichord", "oboe"], bassInst: "cello",
+        family: "orchestral", bpm: 96, mode: "major", soft: true, kit: "orchestra", instruments: ["strings", "piano", "flute", "violin", "harpsichord", "oboe"], bassInst: "cello",
         progressions: [[0, 3, 4, 0], [0, 5, 3, 4], [0, 1, 4, 0]],
         chords: "arp", step: 0.5, arp: [0, 2, 1, 2], melody: R.classical, cadence: C.classical,
         feel: { legato: 0.98, push: 0, human: 7, rest: 0.05, repeat: 0.05 }, vel: 76, range: [62, 84]
@@ -502,13 +509,13 @@ export const STYLES = {
         feel: { legato: 0.92, push: 0.25, human: 10, rest: 0.15, repeat: 0.1, chromatic: 0.1 }, vel: 88, range: [60, 81]
     },
     baroque: {
-        family: "orchestral", bpm: 100, mode: "major", soft: true, drums: "classical", instruments: ["harpsichord", "harpsichord", "violin", "flute", "oboe", "cello"], bassInst: "cello",
+        family: "orchestral", bpm: 100, mode: "major", soft: true, kit: "orchestra", drums: "classical", instruments: ["harpsichord", "harpsichord", "violin", "flute", "oboe", "cello"], bassInst: "cello",
         progressions: [[0, 3, 4, 0], [0, 5, 3, 4], [0, 1, 4, 0], [0, 3, 1, 4]],
         chords: "arp", step: 0.25, arp: [0, 2, 1, 2], melody: R.classical, cadence: C.classical,
         feel: { legato: 0.9, push: 0, human: 5, rest: 0.05, repeat: 0.05 }, vel: 76, range: [62, 84]
     },
     epic: {
-        family: "orchestral", bpm: 120, mode: "minor", kit: "rock", drums: "cinematic", instruments: ["strings", "strings", "horn", "choir", "brass", "piano", "cello"], bassInst: "cello", bass: "eighths",
+        family: "orchestral", bpm: 120, mode: "minor", kit: "orchestra", drums: "cinematic", instruments: ["strings", "strings", "horn", "choir", "brass", "piano", "cello"], bassInst: "cello", bass: "eighths",
         progressions: [[0, 5, 2, 6], [0, 6, 5, 6], [0, 3, 5, 4], [5, 6, 0, 0]],
         chords: "block", rhythm: CH.whole, melody: R.cinematic.concat(R.rock.slice(0, 2)), cadence: C.rock,
         feel: { legato: 0.98, push: 0.1, human: 6, rest: 0.1, repeat: 0.1 }, vel: 98, range: [58, 79]
@@ -572,7 +579,7 @@ const EXPRESSION = {
     techno: { vib: 0.1, rate: 6, scoop: 0 }, dnb: { vib: 0.2, rate: 5.5, scoop: 0.05, swell: 0.25 }, synthwave: { vib: 0.2, rate: 5.5, scoop: 0.05 },
     latin: { vib: 0.2, rate: 6, scoop: 0.2 }, reggae: { vib: 0.15, rate: 5.5, scoop: 0.2 }, turkish: { vib: 0.35, rate: 6, scoop: 0.3 },
     turkpop: { vib: 0.25, rate: 5.5, scoop: 0.25 }, thm: { vib: 0.3, rate: 6, scoop: 0.3 }, tsm: { vib: 0.35, rate: 5.5, scoop: 0.35, swell: 0.15 },
-    cinematic: { vib: 0.3, rate: 5, scoop: 0, swell: 0.35 }
+    cinematic: { vib: 0.3, rate: 5, scoop: 0, swell: 0.35 }, symphonic: { vib: 0.35, rate: 5.5, scoop: 0, swell: 0.3 }
 };
 /** Sürdürülen ses mi (vibrato ve kaydırma uygun)? Enstrüman kataloğundan; eski kayıtlarda bilinmeyenler vurmalı sayılır. */
 const isSustained = k => INSTRUMENTS[k]?.sus === true;
@@ -778,7 +785,7 @@ const ORNAMENTS = Object.fromEntries(Object.entries({
 /** Kök basta olduğu için akorda atlanır (yedili ve üstü). */
 const ROOTLESS = tags("jazz neosoul rnb bossa lofi");
 /** Geniş diziliş: ikinci en tiz ses bir oktav aşağı (drop 2). */
-const OPEN = tags("cinematic classical ambient epic ballad chillout");
+const OPEN = tags("symphonic cinematic classical ambient epic ballad chillout");
 
 /**
  * Tarza uygun akor şeması. Yürüyüş tarzın (ve ortak havuzun) yürüyüşlerinden seçilir; bölüm türü verilirse
@@ -932,6 +939,7 @@ const DRUMS = {
     tsm: [[64, [0, 2], 72], [63, [0.5, 1.5, 3], 60], [54, [1, 3], 36]],
     turkish: [[36, [0, 1.5, 2], 100], [39, [1, 3], 92], [64, [0, 1.5, 2], 82], [63, [1, 2.5, 3, 3.5], 74], [62, [0.75, 3.25], 60], [54, EIGHTHS, 44]],
     cinematic: [[36, [0, 2.5], 104], [41, [0, 1.5, 2, 3], 86], [43, [0.75, 2.75], 72], [38, [3], 88]],
+    symphonic: [[36, [0], 84], [41, [0, 2], 80], [43, [3.5], 68]],   // gran cassa ve timpani
     classical: [[36, [0], 60], [51, [0, 2], 45]],
     ambient: [[36, [0], 55], [51, [0, 1, 2, 3], 42]],
     punk: [[36, [0, 1.5, 2, 3.5], 110], [38, [1, 3], 114], [42, EIGHTHS, 92]],
@@ -1019,6 +1027,8 @@ export function generate(opts) {
     const pattern = opts.pattern && opts.pattern !== "style" ? opts.pattern : null;
     // Bölüm rolü: aynı tarzda bile kıta, nakarat, köprü ve hazırlık birbirinden farklı çalınır (düzenleme).
     const section = SECTION_ROLE[opts.section] || null;
+    // Yeniden üretimde verilir: kalıbı sabit parçalar (uzun akor, arpej, sakin davul) da duyulur biçimde değişsin.
+    const take = Number.isFinite(opts.take) ? rng((opts.take ^ 0x3c6ef35f) >>> 0) : null;
     const prog = pick(rand, style.progressions);
     const degrees = Array.from({ length: bars }, (_, i) => prog[i % prog.length]);
     // Son ölçü (4 ve üzeri ölçüde) tonikte bitsin: dinleyene "kapandı" hissi verir.
@@ -1157,6 +1167,7 @@ export function generate(opts) {
         // Çevrim (akorun hangi sesi üstte) ve ritim çeşidi seed'den gelir; seçilen kalıp tarzınkini değiştirir.
         const lift = section === "high" ? 3 : section === "low" ? -2 : 0;   // nakarat parlak (yukarıda), kıta koyu
         const center = (INSTRUMENTS[opts.instrument]?.center ?? 62) + pick(rand, [-4, -2, 0, 2, 4]) + lift;
+        const shape = take ? Math.floor(take() * 4) : 0;   // akorun dizilişi: olduğu gibi, geniş, üstte ya da çevrilmiş (bazı akorlar ayrıca kendi dizilişini seçer)
         const pat = CHORD_PATTERNS[pattern] || null;
         let how = pat?.chords ?? style.chords;
         const base = pat?.rhythm ?? style.rhythm ?? CH.half;
@@ -1185,7 +1196,7 @@ export function generate(opts) {
             prev = notes0;
             const spread = OPEN.has(opts.style) && how === "block" && notes0.length >= 3
                 ? notes0.map((p, i) => (i === notes0.length - 2 ? p - 12 : p)).sort((a, b) => a - b) : notes0;
-            const notes = fat && spread.length <= 4 ? [...spread, spread[spread.length - 1] + 12] : spread;
+            const notes = reshape(fat && spread.length <= 4 ? [...spread, spread[spread.length - 1] + 12] : spread, take && take() < 0.5 ? Math.floor(take() * 4) : shape);
             const b0 = seg.bar * 4;
             if (how === "arp") {
                 // Arpın altında akorun kökü (en alt sesin altındaki ilk kök): klasik "Alberti" duygusu.
@@ -1210,6 +1221,14 @@ export function generate(opts) {
                 });
             }
         }
+    }
+
+    /** Aynı seslerin başka dizilişi; ses sayısı en çok bir artar. */
+    function reshape(notes, shape) {
+        if (!shape || notes.length < 3) return notes;
+        const [low, ...rest] = notes, n = notes.length;
+        const out = shape === 1 ? notes.map((p, i) => (i === n - 2 ? p - 12 : p)) : shape === 2 ? (n > 4 ? notes : [...notes, low + 12]) : [...rest, low + 12];
+        return [...new Set(out)].sort((a, b) => a - b);
     }
 
     function bassLine() {
@@ -1289,6 +1308,12 @@ export function generate(opts) {
         const busy = clamp(density + energy - 2, 1, 3);
         let pattern1 = varyDrums(base, soft, busy);
         if (!pattern && !soft && section) pattern1 = arrangeDrums(pattern1, section);
+        // Sade kalıpta seed'in değiştireceği pek bir şey yok: yeniden üretimde vuruşların yeri de değişir.
+        if (take && !pattern && (soft || busy === 1)) {
+            const steady = pattern1.find(r => TIMEKEEPERS.has(r[0])), low = pattern1.find(r => r[0] === 36);
+            if (low) low[1] = pick(take, [low[1], [0], [0, 2], [0, 2.5], [0, 3], [0, 1.5, 3]]);
+            if (steady) steady[1] = pick(take, [steady[1], [0, 1, 2, 3], [0, 2], [1, 3], [0, 2, 3]]);
+        }
         // İki ölçülük cümle: ikinci ölçüde kick'in yeri değişir (davul makinesi gibi tek ölçünün kopyası olmasın).
         const pattern2 = soft ? pattern1 : answerBar(pattern1);
         const fills = opts.fills !== false;

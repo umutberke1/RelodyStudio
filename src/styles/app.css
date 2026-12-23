@@ -233,7 +233,7 @@ mark { background: var(--accent-wash); color: var(--accent-strong); border-radiu
 [data-stem="t4"], [data-stem="t9"], [data-stem="t14"] { --c: var(--stem-other); }
 [data-stem="t5"], [data-stem="t10"], [data-stem="t15"] { --c: var(--accent); }
 /* "MIDI oluştur" ile eklenen izler (g1, g2, …): aynı beşli döngü, farklı başlangıç. */
-[data-stem="g1"], [data-stem="g6"], [data-stem="g11"] { --c: var(--accent); }
+[data-stem="g1"], [data-stem="g6"], [data-stem="g11"], [data-stem="g16"] { --c: var(--accent); }
 [data-stem="g2"], [data-stem="g7"], [data-stem="g12"] { --c: var(--stem-other); }
 [data-stem="g3"], [data-stem="g8"], [data-stem="g13"] { --c: var(--stem-bass); }
 [data-stem="g4"], [data-stem="g9"], [data-stem="g14"] { --c: var(--stem-drums); }
@@ -727,7 +727,7 @@ kbd {
 .onboard .seg:has(input:checked) { background: var(--surface-3); color: var(--text-1); box-shadow: 0 0 0 1px var(--line-strong); }
 .onboard-choices { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
 .onboard .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-wash); }
-.onboard-facts { padding-top: var(--sp-4); border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--text-3); line-height: 1.5; }
+.onboard-facts { grid-template-columns: minmax(0, 1fr); padding-top: var(--sp-4); border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--text-3); line-height: 1.5; }
 .onboard-facts p { margin: 0; }
 .onboard-facts p + p { margin-top: var(--sp-2); }
 .onboard-facts strong { color: var(--text-2); font-weight: 600; }

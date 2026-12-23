@@ -16,7 +16,7 @@ const SOURCE_KEYS = ["mix", "vocals", "drums", "bass", "other", "accompaniment",
 const PROGRAMS = { vocals: 53, bass: 33 };
 // Önizlemede seçilen enstrüman → General MIDI programı (dışa aktarmada).
 // Davul kitleri: GS kit program numaraları (davul kanalında program değişikliği kiti seçer).
-const DRUM_KIT_PROGRAMS = { standard: 0, rock: 16, electronic: 24, analog: 25, jazz: 32, trap: 25, house: 24, lofi: 8, brush: 40,
+const DRUM_KIT_PROGRAMS = { standard: 0, rock: 16, electronic: 24, analog: 25, jazz: 32, trap: 25, house: 24, lofi: 8, brush: 40, orchestra: 48,
     darbuka: 0, riq: 0, davul: 0, bendir: 0 };   // GS'de karşılığı yok: standart kit
 // src/js/midiPreview.js INSTRUMENTS[k].gm ile aynı tutulur.
 const INSTRUMENT_PROGRAMS = {

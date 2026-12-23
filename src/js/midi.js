@@ -634,7 +634,7 @@ async function generateInto(project, choice) {
         const base = { ...choice, bpm, start, chords };
         const part = {
             drums: { kind: "drums", instrument: DRUM_KIT_FOR[choice.style] ?? "standard", drum: true },
-            bass: { kind: "chords", instrument: "bass" },
+            bass: { kind: "chords", role: "bass", instrument: gen.STYLES[choice.style]?.bassInst ?? "bass" },
             chords: { kind: "chords", instrument: choice.comp },
             melody: { kind: "melody", instrument: choice.instrument === "bass" ? choice.comp : choice.instrument }
         };
@@ -1116,7 +1116,7 @@ function parsePitch(text) {
 }
 
 const trackRow = (tr, on = true) => `
-        <div class="midi-track" data-stem="${tr.key}" style="--c:${trackColor(tr.key)}" draggable="true">
+        <div class="midi-track" data-stem="${tr.key}" draggable="true">
             <label class="pick" title="${escapeHtml(t("midi.track.toggle"))}">
                 <input type="checkbox" name="midi-track" value="${tr.key}"${on ? " checked" : ""}>
                 <span class="stem-chip" data-stem="${colorStem(tr.key)}"><i></i>${escapeHtml(trackLabel(tr))}<span class="chip-count" data-count="${tr.key}">${tr.notes.length}</span></span>
@@ -2695,6 +2695,14 @@ export function setInstruments(projectId, map) {
 /** Düzenleyiciyi yeniden kurar (iz ya da uzunluk değişince); imleç yerinde kalır. */
 export function redraw(projectId) {
     if (section()?.dataset.projectId === projectId) rerender(projectId);
+}
+
+/** Bölümün başına gider; çalıyorsa oradan sürer. Döngü başka yerdeyse bölüme taşınır, yoksa imleç geri çekilirdi. */
+export function seekSection(projectId, start, end) {
+    if (res?.projectId !== projectId) return;
+    const loop = res.roll.loop;
+    if (loop?.on && (start < loop.start - 0.01 || start >= loop.end - 0.01)) res.roll.setLoop({ start, end, on: true });
+    res.seek(start);
 }
 
 /** Verilen aralığı döngüye alıp baştan çalar. */

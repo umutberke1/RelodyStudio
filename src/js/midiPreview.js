@@ -261,6 +261,14 @@ export const DRUM_KITS = {
         hat: { cut: 7500, decay: 0.05, level: 0.25 }, open: { cut: 7000, decay: 0.3, level: 0.25 },
         ride: { cut: 6500, decay: 1.5, level: 0.35 }, crash: { cut: 4500, decay: 1.6, level: 0.3 }, reverb: 0.2
     },
+    // Senfonik vurmalılar: kick gran cassa, tomlar timpani, hi-hat üçgen zil, ride asılı zil.
+    orchestra: {
+        kick: { f0: 44, sweep: 1.5, sweepT: 0.06, decay: 1.3, click: 0.12, level: 1 },
+        snare: { cut: 1500, decay: 0.2, body: 210, bodyEnd: 190, bodyLevel: 0.4, noise: 0.7, level: 0.7 },
+        tom: { scale: 0.95, decay: 1.1 },
+        hat: { kind: "wood", f0: 5200, decay: 0.3, level: 0.1 }, open: { kind: "wood", f0: 5200, decay: 0.8, level: 0.14 },
+        ride: { cut: 5500, decay: 1.2, level: 0.16, attack: 0.03 }, crash: { cut: 3000, decay: 2.6, level: 0.5 }, reverb: 0.3
+    },
     // Türk ve Arap vurmalıları: "map" GM perdesini o çalgının sesine bağlar, böylece her davul kalıbı bu kitlerle de çalar.
     darbuka: ethnic({
         low: { kind: "kick", f0: 92, sweep: 1.7, sweepT: 0.025, decay: 0.38, click: 0.15, level: 1 },              // düm

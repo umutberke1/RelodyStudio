@@ -344,3 +344,64 @@ test("channel levels: lead in front, layers behind, style changes the balance", 
         assert.ok(v > 0 && v <= 150, `${style} ${kind} ${v}`);
     }
 });
+
+test("reroll: every press gives a new take and touches only the asked channel and section", async () => {
+    const m = await load();
+    const play = (arr, i, p) => JSON.stringify(m.buildPart(arr, i, p, 120).map(n => [n[0], n[1], n[2]]));
+    for (const style of ["pop", "symphonic", "classical", "edm", "thm"]) {
+        const arr = m.createArrangement({ template: "song", style, channels: m.styleChannels(style) });
+        const all = () => Object.fromEntries(arr.sections.flatMap((s, i) => m.partKeys(arr).map(p => [`${i}:${p}`, play(arr, i, p)])));
+        for (const [i, s] of arr.sections.entries()) for (const part of m.partKeys(arr).filter(p => s.parts[p])) {
+            const before = all(), takes = new Set([before[`${i}:${part}`]]);
+            for (let n = 0; n < 4; n++) {
+                const last = play(arr, i, part);
+                m.reroll(arr, i, [part]);
+                assert.notEqual(play(arr, i, part), last, `${style} ${s.type} ${part}: same take again`);
+                takes.add(play(arr, i, part));
+            }
+            // Tek uzun sesli bas (ör. THM çıkışı) az çeşit verir; yine de iki basış üst üste aynı çıkmaz.
+            assert.ok(takes.size >= (m.roleOf(arr, part) === "bass" ? 2 : 3), `${style} ${s.type} ${part}: ${takes.size} takes`);
+            const after = all();
+            for (const k of Object.keys(before)) if (k !== `${i}:${part}`) assert.equal(after[k], before[k], `${style}: ${k} changed`);
+        }
+    }
+});
+
+test("rerollSong keeps twin sections identical", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ template: "song", style: "pop" });
+    const verses = arr.sections.map((s, i) => [s, i]).filter(([s]) => s.type === "verse").map(([, i]) => i);
+    const line = i => m.buildPart(arr, i, "melody", 120).map(n => [n[0], Math.round((n[1] - m.sectionRange(arr.sections, i, 120).start) * 1e3)]);
+    const before = line(verses[0]);
+    m.rerollSong(arr, ["melody"]);
+    assert.notDeepEqual(line(verses[0]), before);
+    assert.deepEqual(line(verses[0]), line(verses[1]));
+    assert.equal(arr.sections[verses[0]].seeds.bass, undefined);
+});
+
+test("orchestral styles use only orchestral instruments; changing style re-orchestrates every channel", async () => {
+    const m = await load();
+    const { INSTRUMENTS } = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiPreview.js")).href);
+    const { STYLES, STYLE_KEYS } = await import(pathToFileURL(path.join(__dirname, "..", "src", "js", "midiGenerate.js")).href);
+    const electric = k => ["synth", "pad", "bass"].includes(INSTRUMENTS[k].family) || /^synth|epiano|electric|overdrive|distortion/.test(k);
+    const check = (arr, what) => {
+        for (const p of m.partKeys(arr)) {
+            const k = arr.parts[p].instrument;
+            if (m.roleOf(arr, p) === "drums") assert.equal(k, "orchestra", what);
+            else assert.ok(!electric(k), `${what}: ${p} plays ${k}`);
+        }
+    };
+    for (const style of STYLE_KEYS.filter(k => STYLES[k].family === "orchestral")) {
+        check(m.createArrangement({ style, channels: m.styleChannels(style) }), style);
+        for (const preset of Object.keys(m.CHANNEL_PRESETS)) check(m.createArrangement({ style, channels: m.presetChannels(preset, style) }), `${style}/${preset}`);
+    }
+    check(m.createArrangement({ style: "pop", channels: m.presetChannels("orchestra", "pop") }), "pop/orchestra");
+    const arr = m.createArrangement({ style: "edm", channels: m.presetChannels("full", "edm") });
+    m.restyle(arr, "symphonic");
+    check(arr, "edm → symphonic");
+    // Tür yazılmamış eski kayıt: synth pad, enstrümanından tanınır.
+    const old = m.createArrangement({ style: "pop", channels: m.styleChannels("pop") });
+    for (const p of Object.values(old.parts)) delete p.kind;
+    m.restyle(old, "symphonic");
+    check(old, "old project");
+});

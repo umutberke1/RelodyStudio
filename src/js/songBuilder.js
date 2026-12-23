@@ -1,6 +1,6 @@
 // MIDI Stüdyo düzenlemesi: bölümler (giriş, kıta, nakarat…), akor yazısı ve bölümlerden nota üretimi.
 // Saf modül (DOM yok). Ölçü 4/4; zamanlar saniye, notalar [perde, başlangıç, bitiş, velocity, fx?].
-import { STYLES, KEY_NAMES, MODES, autoChart, generate, parseChord, enrichChart, diatonicChords } from "./midiGenerate.js";
+import { STYLES, KEY_NAMES, MODES, autoChart, generate, rng, parseChord, enrichChart, diatonicChords } from "./midiGenerate.js";
 import { INSTRUMENTS, DRUM_KIT_KEYS } from "./midiPreview.js";
 
 /** Dört temel parça (eski çalışmalar ve varsayılan kanallar); her temel parçanın anahtarı aynı zamanda rolüdür. */
@@ -121,6 +121,8 @@ export const CHANNEL_KINDS = {
     pad: { role: "chords", group: "harmony", instrument: "pad", pattern: "whole" },
     strings: { role: "chords", group: "harmony", instrument: "strings", pattern: "whole" },
     choir: { role: "chords", group: "harmony", instrument: "choir", pattern: "whole" },
+    winds: { role: "chords", group: "harmony", instrument: "clarinet", pattern: "half" },
+    brass: { role: "chords", group: "harmony", instrument: "horn", pattern: "whole" },
     strum: { role: "chords", group: "harmony", instrument: "nylon", pattern: "strum" },
     arp: { role: "chords", group: "harmony", instrument: "pluck", pattern: "arpup", octave: 1 },
     stabs: { role: "chords", group: "harmony", instrument: "synthbrass", pattern: "offbeat" },
@@ -129,6 +131,36 @@ export const CHANNEL_KINDS = {
     drums: { role: "drums", group: "rhythm" },
     perc: { role: "drums", group: "rhythm", pattern: "minimal" }
 };
+/** Ek kanal türlerinin tarz ailesindeki enstrümanı: senfonide arpej arpla, türküde kanunla çalar (synth ile değil). */
+const FAMILY_KINDS = {
+    soul: { lead: "sax", stabs: "brass", pad: "organ", arp: "epiano", strum: "jazzguitar", subbass: "fretless" },
+    turkish: { lead: "zurna", counter: "ney", keys: "kanun", pad: "slowstrings", arp: "kanun", strum: "baglama", stabs: "strings", vocal: "choir", subbass: "bass" },
+    world: { lead: "panflute", keys: "piano", pad: "strings", arp: "nylon", stabs: "brass", vocal: "choir", subbass: "bass" },
+    orchestral: {
+        lead: "violin", counter: "flute", vocal: "choir", keys: "piano", pad: "slowstrings", strum: "pizzicato", arp: "harp", stabs: "brass", subbass: "contrabass"
+    }
+};
+const ACOUSTIC = { lead: "violin", pad: "slowstrings", arp: "nylon", strum: "guitar", stabs: "piano", keys: "piano", vocal: "choir", subbass: "upright" };
+const BAND = { lead: "electric", pad: "rockorgan", arp: "electric", stabs: "brass", subbass: "pickbass" };
+/** Ailesinden ayrılan tarzlar. */
+const STYLE_KINDS = {
+    ballad: { pad: "slowstrings", arp: "harp", lead: "violin", strum: "guitar", stabs: "strings", keys: "piano", subbass: "bass" },
+    country: ACOUSTIC, folk: ACOUSTIC, celtic: { ...ACOUSTIC, lead: "whistle", arp: "harp" },
+    rock: { ...BAND, lead: "overdrive", strum: "overdrive" }, punk: { ...BAND, lead: "overdrive", strum: "overdrive" },
+    metal: { ...BAND, lead: "distortion", strum: "distortion" }, indie: { ...BAND, strum: "guitar" },
+    jazz: { pad: "vibes", keys: "piano", subbass: "upright" }, blues: { lead: "electric", strum: "electric", subbass: "upright" },
+    bossa: { pad: "slowstrings", strum: "nylon", arp: "nylon", lead: "flute", subbass: "upright" },
+    disco: { pad: "strings", arp: "clav" }, funk: { arp: "clav" }, afrobeat: { arp: "kalimba", stabs: "brass" },
+    reggae: { pad: "organ", arp: "muted" }, ambient: { arp: "bell", stabs: "softlead" }, chillout: { arp: "kalimba", stabs: "epiano" },
+    baroque: { winds: "oboe" },
+    chiptune: { pad: "polysynthpad", arp: "chiplead", stabs: "chiplead", lead: "chiplead" }
+};
+/** Kanal türünün tarzdaki varsayılan enstrümanı. */
+export function kindInstrument(style, kind) {
+    const family = (STYLES[style] || STYLES.pop).family;
+    return STYLE_KINDS[style]?.[kind] ?? FAMILY_KINDS[family]?.[kind] ?? CHANNEL_KINDS[kind].instrument ?? defaultInstrument(style, CHANNEL_KINDS[kind].role);
+}
+
 export const KIND_GROUPS = ["lead", "harmony", "low", "rhythm"];
 /** Hazır kanal dizilimleri (üstten alta; en çok 16 kanal). */
 export const CHANNEL_PRESETS = {
@@ -139,9 +171,13 @@ export const CHANNEL_PRESETS = {
     rock: ["lead", "strum", "keys", "bass", "drums"],
     lofi: ["melody", "keys", "pad", "bass", "drums"],
     electronic: ["lead", "arp", "stabs", "pad", "subbass", "bass", "drums", "perc"],
-    orchestra: ["melody", "counter", "lowline", "strings", "choir", "arp", "stabs", "keys", "chords", "bass", "subbass", "drums"],
+    orchestra: ["melody", "counter", "lowline", "strings", "winds", "brass", "choir", "arp", "stabs", "bass", "drums"],
     full: ["melody", "vocal", "lead", "counter", "lowline", "choir", "keys", "pad", "strings", "strum", "arp", "stabs", "bass", "subbass", "drums", "perc"]
 };
+/** Hazır dizilimin kanalları. "Orkestra" pop gibi bir tarzda da orkestra çalgılarıyla gelir. */
+export const presetChannels = (preset, style) => CHANNEL_PRESETS[preset].map(kind => ({
+    kind, name: "", instrument: preset === "orchestra" && STYLES[style]?.family !== "orchestral" ? kindInstrument("symphonic", kind) : ""
+}));
 export const barSeconds = bpm => 240 / (bpm || 120);
 export const totalBars = sections => sections.reduce((s, x) => s + x.bars, 0);
 
@@ -215,10 +251,13 @@ export function defaultInstrument(style, role) {
 }
 
 /** Bas kanalında bas ailesinin yanında sunulan alçak çalgılar. */
-export const BASS_EXTRA = ["cello", "trombone", "piano", "organ", "synthbrass"];
+export const BASS_EXTRA = ["contrabass", "cello", "trombone", "piano", "organ", "synthbrass"];
 
 /** Kanalın çalacağı enstrüman: seçilen, yoksa türünki, yoksa tarzınki. */
-export const channelInstrument = (style, { kind, instrument }) => instrument || CHANNEL_KINDS[kind].instrument || defaultInstrument(style, CHANNEL_KINDS[kind].role);
+export const channelInstrument = (style, { kind, instrument }) => instrument || kindInstrument(style, kind);
+
+const ORCHESTRA = ["strings", "slowstrings", "tremolo", "pizzicato", "violin", "viola", "cello", "contrabass", "choir", "horn", "brass", "trumpet", "trombone", "tuba",
+    "flute", "piccolo", "oboe", "englishhorn", "clarinet", "bassoon", "harp", "piano", "harpsichord", "celesta", "glockenspiel", "tubularbell", "xylophone", "marimba"];
 
 /**
  * Kanala şimdikinden farklı bir enstrüman seçer. anything: bütün çalgılardan; yoksa tarza uyanlardan (davul ve
@@ -234,9 +273,12 @@ export function shuffleInstrument(style, channel, anything = false, random = Mat
     else if (anything) pool = all.filter(k => INSTRUMENTS[k].family !== "bass");
     else {
         const fits = st.instruments.filter(k => INSTRUMENTS[k] && INSTRUMENTS[k].family !== "bass");
-        const family = INSTRUMENTS[kind.instrument]?.family;
+        const family = kind.instrument && INSTRUMENTS[kindInstrument(style, channel.kind)].family;
+        // Orkestrada seçim orkestra çalgılarıyla sınırlı kalır (arpın yerine elektro gitar gelmesin).
+        const allowed = st.family === "orchestral" ? ORCHESTRA : all;
         const same = family ? fits.filter(k => INSTRUMENTS[k].family === family) : fits;
-        pool = same.some(k => k !== now) ? same : inFamily(family);
+        const kinFamily = inFamily(family).filter(k => allowed.includes(k));
+        pool = same.some(k => k !== now) ? same : kinFamily.some(k => k !== now) ? kinFamily : fits;
     }
     const others = [...new Set(pool)].filter(k => k !== now);
     return others.length ? others[Math.floor(random() * others.length)] : now;
@@ -263,8 +305,8 @@ export function buildParts(style, channels) {
         const name = String(c.name ?? "").trim().slice(0, 40);
         return [key, {
             instrument: (kind.role === "drums" ? DRUM_KIT_KEYS : Object.keys(INSTRUMENTS)).includes(c.instrument) ? c.instrument
-                : kind.instrument || defaultInstrument(style, kind.role),
-            ...(PARTS.includes(key) ? {} : { role: kind.role }),
+                : kindInstrument(style, c.kind),
+            ...(PARTS.includes(key) ? {} : { role: kind.role, kind: c.kind }),
             ...(kind.pattern ? { pattern: kind.pattern } : {}), ...(kind.octave ? { octave: kind.octave } : {}),
             ...(name ? { name } : {})
         }];
@@ -283,10 +325,32 @@ export function addChannel(arr, kind, name = "") {
     if (!fitsChannels([...partKeys(arr).map(k => roleOf(arr, k)), role])) return null;
     const key = PARTS.includes(kind) && !arr.parts[kind] ? kind : EXTRA_KEYS.find(k => !arr.parts[k]);
     const [config] = Object.values(buildParts(arr.style, [{ kind, name }]));
-    // buildParts tek kanalda temel anahtarı verir ve rol yazmaz: ek anahtarda rol gerekir.
-    arr.parts = { [key]: PARTS.includes(key) ? config : { ...config, role }, ...arr.parts };
+    // buildParts tek kanalda temel anahtarı verir ve rol yazmaz: ek anahtarda rol ve tür gerekir.
+    arr.parts = { [key]: PARTS.includes(key) ? config : { ...config, role, kind }, ...arr.parts };
     for (const s of arr.sections) s.parts[key] = (SECTION_TYPES[s.type] || SECTION_TYPES.verse).parts[role];
     return key;
+}
+
+/** Parçanın kanal türü. Türü yazılmamış eski kayıtlarda rol, enstrüman ve kalıptan bulunur; bulunamazsa null. */
+export function kindOf(arr, part) {
+    const p = arr.parts[part];
+    if (CHANNEL_KINDS[p.kind]) return p.kind;
+    if (PARTS.includes(part)) return part;
+    const role = roleOf(arr, part);
+    if (role === "drums") return role;
+    return Object.keys(CHANNEL_KINDS).find(k => CHANNEL_KINDS[k].role === role && (CHANNEL_KINDS[k].pattern ?? "style") === (p.pattern || "style")
+        && [CHANNEL_KINDS[k].instrument, kindInstrument(arr.style, k)].includes(p.instrument)) ?? null;
+}
+
+/** Tarz değişince bütün kanallar yeni tarzın enstrümanlarını alır (türü bilinmeyen kanala dokunulmaz). */
+export function restyle(arr, style) {
+    for (const part of partKeys(arr)) {
+        const kind = kindOf(arr, part);
+        if (!kind) continue;
+        arr.parts[part].instrument = kindInstrument(style, kind);
+        if (PARTS.includes(part)) Object.assign(arr.parts[part], { pattern: "style", octave: 0 });
+    }
+    arr.style = style;
 }
 
 /** Kanalı düzenlemeden çıkarır (son kanal kalır). */
@@ -301,23 +365,31 @@ export function removeChannel(arr, key) {
 const BIG = ["chorus", "drop", "solo"];
 const AIRY = ["intro", "pre", "chorus", "bridge", "drop", "break", "interlude", "outro"];
 const LIFT = ["pre", "build", "chorus", "drop"];
-const layer = (kind, sections, instrument = "") => ({ kind, in: sections, instrument });
+const layer = (kind, sections) => ({ kind, in: sections, instrument: "" });   // enstrümanı kindInstrument seçer
 const FAMILY_LAYERS = {
     popRock: [layer("pad", AIRY), layer("arp", LIFT), layer("drums", BIG)],
     urban: [layer("pad", AIRY), layer("arp", LIFT), layer("drums", BIG)],
-    soul: [layer("stabs", BIG, "brass"), layer("pad", AIRY, "organ"), layer("drums", BIG)],
+    soul: [layer("stabs", BIG), layer("pad", AIRY), layer("drums", BIG)],
     electronic: [layer("arp", LIFT), layer("pad", AIRY), layer("stabs", ["chorus", "drop"]), layer("drums", BIG)],
-    turkish: [layer("strings", AIRY), layer("arp", BIG, "kanun"), layer("drums", BIG)],
-    world: [layer("pad", AIRY, "strings"), layer("arp", LIFT, "nylon"), layer("drums", BIG)],
-    orchestral: [layer("strings", AIRY), layer("choir", BIG), layer("arp", LIFT, "harp")]
+    turkish: [layer("strings", AIRY), layer("arp", BIG), layer("drums", BIG)],
+    world: [layer("pad", AIRY), layer("arp", LIFT), layer("drums", BIG)],
+    orchestral: [layer("strings", AIRY), layer("choir", BIG), layer("arp", LIFT)]
 };
 const STYLE_LAYERS = {
-    rock: [layer("strum", ["verse", ...BIG, "pre"], "overdrive"), layer("pad", ["chorus", "bridge", "outro"], "rockorgan"), layer("drums", BIG)],
-    punk: [layer("strum", BIG, "overdrive"), layer("drums", BIG)],
-    metal: [layer("strum", ["verse", ...BIG, "pre"], "distortion"), layer("choir", ["chorus", "bridge", "outro"])],
-    jazz: [layer("pad", ["chorus", "bridge", "outro"], "vibes")],
-    blues: [layer("stabs", BIG, "brass"), layer("pad", ["chorus", "solo", "outro"], "organ")],
-    ambient: [layer("strings", AIRY), layer("choir", ["chorus", "bridge", "build"]), layer("arp", ["build", "chorus"], "bell")]
+    symphonic: [
+        layer("winds", ["verse", "pre", "bridge", "break", "interlude", "outro"]), layer("brass", ["intro", "build", ...BIG]),
+        layer("stabs", BIG), layer("arp", ["bridge", ...LIFT])
+    ],
+    classical: [layer("strings", AIRY), layer("winds", ["bridge", "interlude", ...BIG]), layer("arp", LIFT)],
+    baroque: [layer("strings", AIRY), layer("winds", ["bridge", "interlude", ...BIG])],
+    cinematic: [layer("strings", AIRY), layer("brass", ["build", ...BIG]), layer("choir", BIG), layer("arp", LIFT)],
+    epic: [layer("strings", AIRY), layer("brass", ["pre", "build", ...BIG]), layer("choir", BIG), layer("stabs", BIG), layer("arp", LIFT)],
+    rock: [layer("strum", ["verse", ...BIG, "pre"]), layer("pad", ["chorus", "bridge", "outro"]), layer("drums", BIG)],
+    punk: [layer("strum", BIG), layer("drums", BIG)],
+    metal: [layer("strum", ["verse", ...BIG, "pre"]), layer("choir", ["chorus", "bridge", "outro"])],
+    jazz: [layer("pad", ["chorus", "bridge", "outro"])],
+    blues: [layer("stabs", BIG), layer("pad", ["chorus", "solo", "outro"])],
+    ambient: [layer("strings", AIRY), layer("choir", ["chorus", "bridge", "build"]), layer("arp", ["build", "chorus"])]
 };
 /** "Tarza göre" kanal dizilimi: melodi, akor, tarzın katmanları, bas ve davul. */
 export const styleChannels = style => [
@@ -329,7 +401,7 @@ export const styleChannels = style => [
 /* Aranje dengesi (kanal ses düzeyi, %): ezgi ve vokal önde, bas ve davul temel, eşlik ve katmanlar geride. */
 const MIX = {
     melody: 100, vocal: 108, lead: 88, counter: 64, lowline: 62,
-    chords: 70, keys: 66, pad: 46, strings: 55, choir: 50, strum: 62, arp: 48, stabs: 60,
+    chords: 70, keys: 66, pad: 46, strings: 55, choir: 50, winds: 56, brass: 54, strum: 62, arp: 48, stabs: 60,
     bass: 92, subbass: 78, drums: 88, perc: 52
 };
 /** Tarz ailesine, sonra tarza göre dengeden sapmalar. */
@@ -340,7 +412,7 @@ const FAMILY_MIX = {
     electronic: { drums: 108, bass: 100, subbass: 90, pad: 52, arp: 56, chords: 66, lead: 92 },
     turkish: { melody: 110, drums: 82, chords: 54, strings: 50, arp: 60, bass: 80 },
     world: { drums: 92, bass: 96, chords: 68 },
-    orchestral: { melody: 104, strings: 80, choir: 64, chords: 72, drums: 62, bass: 84, arp: 56, lowline: 76, counter: 72 }
+    orchestral: { melody: 104, strings: 80, winds: 70, brass: 72, stabs: 58, choir: 64, chords: 72, drums: 62, bass: 84, arp: 56, lowline: 76, counter: 72 }
 };
 const STYLE_MIX = {
     ballad: { drums: 60, chords: 82, bass: 76, pad: 48, melody: 108 },
@@ -419,12 +491,14 @@ function twinRank(arr, part) {
  * Akor: üst ses çizgisi → sırayla giren arpej → kalın alt sesler. Bas: notanın ikinci yarısında oktavdan cevap.
  * Davul: yalnız vurmalı eşlik (shaker, tef). Melodiler zaten kendi seed'iyle farklı.
  */
-function diverge(notes, role, rank) {
+function diverge(notes, role, rank, take) {
     if (!rank || role === "melody") return notes;
+    const rand = Number.isFinite(take) ? rng(take) : () => 0;
     const move = (n, pitch, start = n[1], end = n[2]) => [pitch > 127 ? pitch - 12 : pitch < 0 ? pitch + 12 : pitch, +start.toFixed(4), +end.toFixed(4), ...n.slice(3)];
     if (role === "drums") {
         const shaker = rank % 2 ? 70 : 54;
-        return notes.filter(n => [42, 46, 51, 54, 70].includes(n[0])).map(n => move(n, shaker));
+        // Yeniden üretimde vuruşların bir kısmı susar: zil kalıbı düz olan tarzda da ritim değişsin.
+        return notes.filter(n => [42, 46, 51, 54, 70].includes(n[0]) && rand() < 0.8).map(n => move(n, shaker));
     }
     if (role === "bass") return notes.map(n => move(n, n[0] + 12, (n[1] + n[2]) / 2));
     // Birlikte başlayan notalar bir akordur (gitar vuruşundaki küçük gecikmeler dahil).
@@ -437,12 +511,21 @@ function diverge(notes, role, rank) {
     const kind = (rank - 1) % 3;
     return chords.flatMap(chord => {
         const c = [...chord].sort((a, b) => a[0] - b[0]);
-        if (kind === 0) return [move(c[c.length - 1], c[c.length - 1][0] + 12)];
+        if (kind === 0) {
+            // Tek sesli çizgi akorun üst sesidir; yeniden üretimde bazı akorlarda başka bir akor sesine geçer.
+            const n = c[rand() > 0.6 ? Math.floor(rand() * c.length) : c.length - 1];
+            return [move(n, n[0] + 12)];
+        }
         if (kind === 2) return c.slice(0, 2).map(n => move(n, n[0] - 12));
         const start = c[0][1], step = (Math.max(...c.map(n => n[2])) - start) / c.length;
         return c.map((n, i) => move(n, n[0], start + i * step, start + (i + 1) * step));
     });
 }
+
+/** Belli bir tarzın adını taşıyan hazır yapı ve dizilimler: tarzı henüz seçmemiş kullanıcıda tarzı da belirler. */
+export const TEMPLATE_STYLES = { rock: "rock", ballad: "ballad", hiphop: "hiphop", trap: "trap", club: "edm", house: "house", techno: "techno", dnb: "dnb", lofi: "lofi",
+    blues: "blues", cinematic: "cinematic", ambient: "ambient", folk: "folk" };
+export const PRESET_STYLES = { rock: "rock", lofi: "lofi", electronic: "edm", orchestra: "symphonic" };
 
 const isHook = s => s?.type === "chorus" || s?.type === "drop";
 
@@ -487,15 +570,63 @@ export function buildPart(arr, index, part, bpm) {
         kind, instrument, style: arr.style, key: arr.key, mode: arr.mode, bars: sec.bars, bpm, start: 0,
         seed: sec.seeds?.[part] ?? (sec.seed + partIndex(part) * 101) % 2 ** 31,
         chords: chart.length ? chart : splitChart(autoChords(arr, sec.bars, sec.seed, sec.type)),
+        take: sec.seeds?.[part],   // yalnız yeniden üretilmiş kliplerde
         texture: finale ? "poly" : arr.texture, stereo: arr.stereo === true, expression: arr.expression, role, pattern, section: sec.type,
         swing: g.swing, humanize: g.humanize, density: g.density, fills: g.fills, energy: sec.energy, creativity: g.creativity
     });
     const gain = ENERGY_GAIN[sec.energy - 1] ?? 1;
     const shift = role === "drums" ? 0 : octave * 12;
-    return arrangeMoves(diverge(notes, role, twinRank(arr, part)), arr, index, role, bpm).filter(n => n[1] + start < end - 0.001 && n[0] + shift >= 0 && n[0] + shift <= 127).map(n => {
+    return arrangeMoves(diverge(notes, role, twinRank(arr, part), sec.seeds?.[part]), arr, index, role, bpm).filter(n => n[1] + start < end - 0.001 && n[0] + shift >= 0 && n[0] + shift <= 127).map(n => {
         const out = [n[0] + shift, +(n[1] + start).toFixed(4), +Math.min(n[2] + start, end).toFixed(4), Math.min(127, Math.max(1, Math.round(n[3] * gain)))];
         if (n[4]) out.push(n[4]);
         return out;
+    });
+}
+
+/** Notaların duyulur kimliği: perde ve zaman (şiddet farkı yeni bir üretim sayılmaz). */
+const signature = notes => notes.map(n => `${n[0]}:${n[1].toFixed(2)}:${n[2].toFixed(1)}`).join();
+const seen = new Map();   // "bölüm:parça" → bu oturumda duyulmuş sonuçlar
+
+/**
+ * Bölümün verilen parçalarına yeni seed verir; diğer parça ve bölümlere dokunmaz. Sonuç şimdikinden farklıdır ve
+ * mümkünse bu klip için daha önce de üretilmemiştir: "yeniden üret" her basışta başka bir şey çalar.
+ */
+export function reroll(arr, index, parts, random = randomSeed) {
+    const sec = arr.sections[index];
+    for (const part of parts) {
+        if (!sec.parts[part]) continue;
+        const key = `${sec.id}:${part}`;
+        const take = () => signature(buildPart(arr, index, part, 120));
+        const now = take(), heard = seen.get(key) ?? new Set();
+        heard.add(now);
+        let fallback = null, seed = null;
+        for (let i = 0; i < 16 && seed === null; i++) {
+            const s = random();
+            sec.seeds = { ...sec.seeds, [part]: s };
+            const sign = take();
+            if (!heard.has(sign)) seed = s;
+            else if (sign !== now) fallback ??= s;
+        }
+        if (seed === null) heard.clear();   // çeşitler tükendi: baştan başlanır
+        sec.seeds[part] = seed ?? fallback ?? random();
+        heard.add(take());
+        seen.set(key, heard);
+    }
+}
+
+/** Şarkının verilen parçalarını yeniler; eş bölümler (ör. bütün nakaratlar) yine birbirinin aynısı kalır. */
+export function rerollSong(arr, parts) {
+    const twins = new Map();
+    arr.sections.forEach((sec, i) => {
+        const id = `${sec.type}:${sec.bars}:${sec.chords}`;
+        for (const part of parts) {
+            const key = `${id}:${part}`;
+            if (!twins.has(key)) {
+                if (!sec.parts[part]) continue;
+                reroll(arr, i, [part]);
+                twins.set(key, sec.seeds[part]);
+            } else sec.seeds = { ...sec.seeds, [part]: twins.get(key) };
+        }
     });
 }
 

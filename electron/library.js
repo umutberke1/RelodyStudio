@@ -675,6 +675,7 @@ function cleanArrangement(a) {
         parts: Object.fromEntries(keys.map(k => [k, {
             instrument: word(a.parts?.[k]?.instrument, "piano"),
             ...(BASE_PARTS.includes(k) ? {} : { role: roleOfPart(k, a.parts?.[k]) }),
+            ...(!BASE_PARTS.includes(k) && word(a.parts?.[k]?.kind, "") ? { kind: a.parts[k].kind } : {}),
             ...(typeof a.parts?.[k]?.name === "string" && a.parts[k].name.trim() ? { name: a.parts[k].name.trim().slice(0, 40) } : {}),
             pattern: word(a.parts?.[k]?.pattern, "style"), octave: int(a.parts?.[k]?.octave, -2, 2, 0),
             ...(/^g\d{1,4}$/.test(a.parts?.[k]?.track) ? { track: a.parts[k].track } : {})

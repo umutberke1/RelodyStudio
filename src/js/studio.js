@@ -33,6 +33,11 @@ let tab = "section";
 let partTab = "melody";     // Parça sekmesinde gösterilen parça (çalışmada yoksa ilk parça: partNow)
 let auditioner = null;      // enstrüman önizlemesi (düzenleyicinin çalmasından bağımsız)
 let frame = 0;
+let els = null;             // her karede güncellenen üst çubuk öğeleri
+let src = null;             // düzenleyicinin izlenen öğeleri
+let geometry = null;        // bölümlerin zaman çizelgesindeki yeri; çizim, boyut ya da tempo değişince yeniden ölçülür
+let shown = "";             // çizilmiş son imleç yeri
+let playingAt = null;       // çalma sırasında seçilmiş son bölüm (yalnız bölüm değişince seçim taşınır)
 let seen = null;            // en son bağlanılan düzenleyici tuvali: yeniden kurulunca sustur/solo yeniden uygulanır
 let drag = null;            // sürüklenen bölüm kimliği
 let notesTimer = 0;
@@ -50,7 +55,7 @@ export function unmount() {
     auditioner = null;
     clearTimeout(notesTimer);
     resize?.disconnect();
-    ws = null;
+    ws = els = src = geometry = playingAt = null;
     projectId = null;
     seen = null;
     tracks = [];
@@ -132,11 +137,11 @@ function defaultName() {
 /* ---------------- Yeni çalışma: yapı ve kanal düzenleyicileri ---------------- */
 
 /** Giriş formunun düzenlenen hâli: bölüm planı ve kanal listesi (üstten alta). */
-const plan = { template: "song", preset: "auto", style: "pop", sections: [], channels: [], edited: false, chanEdited: false };
+const plan = { template: "song", preset: "auto", style: "pop", styleChosen: false, sections: [], channels: [], edited: false, chanEdited: false };
 /** "auto" dizilimi seçili tarza göre kurulur. */
-const freshChannels = key => (key === "auto" ? song.styleChannels(plan.style) : song.CHANNEL_PRESETS[key].map(kind => ({ kind, name: "", instrument: "" })));
+const freshChannels = key => (key === "auto" ? song.styleChannels(plan.style) : song.presetChannels(key, plan.style));
 function resetPlan(template = "song", preset = "auto") {
-    Object.assign(plan, { template, preset, style: "pop", edited: false, chanEdited: false, sections: song.templateSections(template), channels: freshChannels(preset) });
+    Object.assign(plan, { template, preset, style: "pop", styleChosen: false, edited: false, chanEdited: false, sections: song.templateSections(template), channels: freshChannels(preset) });
 }
 
 /*
@@ -850,7 +855,15 @@ export function bindHome(root) {
         renderChannels();
     };
     form.addEventListener("change", e => {
-        if (e.target.name === "studio-new-style") applyStyle(e.target.value);
+        if (e.target.name === "studio-new-style") { plan.styleChosen = true; applyStyle(e.target.value); }
+        // Tarz elle seçilmediyse "Sinematik" yapı ya da "Orkestra" dizilimi kendi tarzını da getirir: yoksa pop çalardı.
+        const styles = { "studio-template": song.TEMPLATE_STYLES, "studio-chan-preset": song.PRESET_STYLES }[e.target.name];
+        const own = !plan.styleChosen && styles?.[e.target.value];
+        if (own && own !== plan.style) {
+            form.elements["studio-new-style"].value = own;
+            applyStyle(own);
+            toast(t("studio.styleFollowed", { style: t(`midi.gen.style.${own}`) }), { kind: "info", key: "style" });
+        }
         const mood = e.target.name === "studio-template" && song.MOODS[e.target.value];
         if (!mood) return;
         form.elements["studio-new-bpm"].value = String(mood.bpm);
@@ -1101,7 +1114,13 @@ export function mount(el, project) {
     el.addEventListener("dragend", () => { drag = null; });
     // Denetçi üst çubuğun altında yapışık durur; çubuk satır kaydırınca yüksekliği değişebilir.
     const bar = el.querySelector(".ws-bar");
+    const by = name => el.querySelector(`[data-studio="${name}"]`);
+    els = {
+        bars: by("bars"), time: by("time"), play: by("play"), seek: by("seek"),
+        toggles: ["loop", "metronome", "realistic"].map(name => [name, el.querySelector(`[data-studio-action="${name}"]`)])
+    };
     resize = new ResizeObserver(() => {
+        geometry = null;
         el.style.setProperty("--ws-bar-h", `${bar.offsetHeight}px`);
         fitInspector();
         drawClips();
@@ -1116,6 +1135,7 @@ export function mount(el, project) {
 /** Proje değişince (nota düzenleme, tempo, ad): özet, gösterge ve klipler yenilenir. */
 export function refresh(project) {
     if (project.id !== projectId || !ws) return;
+    geometry = null;   // tempo değişmiş olabilir
     renderSummary(project);
     const bpm = ws.querySelector('[name="studio-bpm"]');
     if (document.activeElement !== bpm) bpm.value = String(bpmOf(project));
@@ -1137,17 +1157,20 @@ async function loadNotes() {
 function tick() {
     if (!ws) return;
     frame = requestAnimationFrame(tick);
-    const editor = midi.editorRoot(projectId);
-    const roll = editor?.querySelector("canvas.roll");
-    if (!roll) return;
-    if (roll !== seen) { seen = roll; applyMix(); }
-    const set = (name, value) => {
-        const el = ws.querySelector(`[data-studio="${name}"]`);
-        if (el.textContent !== value) el.textContent = value;
-    };
-    set("bars", editor.querySelector('[data-midi="bars"]')?.textContent ?? "");
-    set("time", editor.querySelector('[data-midi="now"]')?.textContent ?? "");
-    const play = ws.querySelector('[data-studio="play"]');
+    if (!src?.roll.isConnected) {
+        const editor = midi.editorRoot(projectId), roll = editor?.querySelector("canvas.roll");
+        if (!roll) return;
+        src = {
+            roll, bars: editor.querySelector('[data-midi="bars"]'), time: editor.querySelector('[data-midi="now"]'), seek: editor.querySelector('input[name="midi-seek"]'),
+            toggles: els.toggles.map(([name]) => editor.querySelector(`[data-midi-action="${name}"]`))
+        };
+        if (roll !== seen) { seen = roll; applyMix(); }
+    }
+    for (const name of ["bars", "time"]) {
+        const value = src[name]?.textContent ?? "";
+        if (els[name].textContent !== value) els[name].textContent = value;
+    }
+    const { play, seek } = els;
     const playing = midi.isPlaying();
     if (play.dataset.playing !== String(playing)) {
         play.dataset.playing = String(playing);
@@ -1156,32 +1179,89 @@ function tick() {
         play.title = label;
         play.setAttribute("aria-label", label);
     }
-    for (const name of ["loop", "metronome", "realistic"]) {
-        const value = editor.querySelector(`[data-midi-action="${name}"]`)?.getAttribute("aria-pressed") ?? "false";
-        ws.querySelector(`[data-studio-action="${name}"]`).setAttribute("aria-pressed", value);
-    }
-    const source = editor.querySelector('input[name="midi-seek"]');
+    els.toggles.forEach(([, btn], i) => {
+        const value = src.toggles[i]?.getAttribute("aria-pressed") ?? "false";
+        if (btn.getAttribute("aria-pressed") !== value) btn.setAttribute("aria-pressed", value);
+    });
+    const source = src.seek;
     const sec = Number(source?.value) || 0;
-    const seek = ws.querySelector('[data-studio="seek"]');
     if (source && seek.max !== source.max) seek.max = source.max;
     if (seek.value !== String(sec)) seek.value = String(sec);
     const progress = `${Math.min(100, (sec / Number(seek.max)) * 100)}%`;
     if (seek.style.getPropertyValue("--p") !== progress) seek.style.setProperty("--p", progress);
-    movePlayhead(sec);
+    const i = movePlayhead(sec);
+    if (playing) followSection(i);
+    else playingAt = null;
 }
 
+/** İmleci ve çalan ölçünün akorunu gösterir; konumun düştüğü bölümün sırasını döndürür. */
 function movePlayhead(sec) {
-    const head = ws.querySelector(".ws-playhead");
     const project = current();
-    if (!head || !project) return;
-    const { sections } = project.arrangement;
-    const bpm = bpmOf(project);
-    let i = 0, range = song.sectionRange(sections, 0, bpm);
-    while (i < sections.length - 1 && sec >= range.end) range = song.sectionRange(sections, ++i, bpm);
-    const cell = ws.querySelectorAll(".ws-ruler")[i];
-    if (!cell) return;
-    const f = Math.min(1, Math.max(0, (sec - range.start) / (range.end - range.start)));
-    head.style.transform = `translateX(${cell.offsetLeft + f * cell.offsetWidth}px)`;
+    if (!project) return -1;
+    if (!geometry) {
+        const bar = song.barSeconds(bpmOf(project));
+        const cells = [...ws.querySelectorAll(".ws-ruler")];
+        let at = 0;
+        geometry = {
+            bar, head: ws.querySelector(".ws-playhead"),
+            list: project.arrangement.sections.map((s, i) => {
+                const start = at;
+                at += s.bars * bar;
+                return { id: s.id, start, end: at, left: cells[i]?.offsetLeft ?? 0, width: cells[i]?.offsetWidth ?? 0 };
+            })
+        };
+        shown = "";
+    }
+    const { list, bar, head } = geometry;
+    // Yarım milisaniyelik pay: bölüm başına gidilince yuvarlama yüzünden önceki bölüm sayılmasın.
+    const past = list.findIndex(s => sec + 0.006 < s.end), i = past < 0 ? list.length - 1 : past;
+    const s = list[i];
+    const f = Math.min(1, Math.max(0, (sec - s.start) / (s.end - s.start)));
+    const place = `translateX(${(s.left + f * s.width).toFixed(1)}px)`;
+    const n = Math.max(0, Math.floor((sec + 0.006 - s.start) / bar));
+    if (shown === place + n) return i;
+    shown = place + n;
+    head.style.transform = place;
+    // Denetçideki akor listesi: çalan ölçü işaretlenir ve görünür kalır.
+    const box = ws.querySelector(".ws-chord-preview");
+    if (!box) return i;
+    const cell = box.dataset.section === s.id ? box.children[n] : null, old = box.querySelector(".is-playing");
+    if (cell === old) return i;
+    old?.classList.remove("is-playing");
+    if (!cell) return i;
+    cell.classList.add("is-playing");
+    if (cell.offsetTop < box.scrollTop || cell.offsetTop + cell.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = cell.offsetTop;
+    return i;
+}
+
+/**
+ * Çalma yeni bir bölüme geçince seçim ve denetçi onu izler. Kullanıcı o sırada denetçide, akor penceresinde ya da bir
+ * menüdeyse beklenir: bastığı düğme başka bir bölüme işlemesin.
+ */
+function followSection(i) {
+    const s = geometry?.list[i];
+    if (!s || s.id === playingAt) return;
+    const { section, part } = selection();
+    if (section.id !== s.id) {
+        if (drag || busy || ws.querySelector(".ws-inspector:hover, .ws-inspector :focus-visible, dialog[open]") || document.querySelector(".ctx-menu:not([hidden])")) return;
+        pick(s.id, part);
+        showSelection();
+        const box = ws.querySelector('[data-studio="timeline"]'), label = box.querySelector(".ws-label")?.offsetWidth ?? 0;
+        if (s.left - label < box.scrollLeft || s.left + Math.min(s.width, 120) > box.scrollLeft + box.clientWidth) box.scrollLeft = s.left - label;
+    }
+    playingAt = s.id;
+}
+
+/** Yalnız seçim değişince: zaman çizelgesi yeniden kurulmaz, işaretler ve denetçi yenilenir. */
+function showSelection() {
+    const { section, part } = selection();
+    for (const el of ws.querySelectorAll(".ws-section")) el.setAttribute("aria-pressed", String(el.dataset.studioSection === section.id));
+    for (const el of ws.querySelectorAll(".ws-chords")) el.classList.toggle("is-current", el.dataset.studioSection === section.id);
+    for (const el of ws.querySelectorAll(".ws-clip")) {
+        el.setAttribute("aria-pressed", String(!el.classList.contains("is-empty") && el.dataset.studioClip === section.id && el.dataset.part === part));
+    }
+    renderInspector();
+    renderChordDialog();
 }
 
 /** Düzenleyicinin bir denetimine değer yazar (üst çubuk aynı işi onun üzerinden yapar). */
@@ -1324,6 +1404,7 @@ function renderTimeline() {
     for (const r of box.querySelectorAll(".ws-ruler")) r.style.setProperty("--bars", r.dataset.bars);
     box.scrollLeft = scroll;
     if (focus) box.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
+    geometry = null;
     fitInspector();
     drawClips();
 }
@@ -1347,24 +1428,33 @@ function drawClips() {
     const { sections, parts } = project.arrangement;
     const bpm = bpmOf(project);
     const dpr = window.devicePixelRatio || 1;
+    const ranges = sections.map((_, i) => song.sectionRange(sections, i, bpm));
+    const at = new Map(sections.map((s, i) => [s.id, i]));
     for (const part of song.partKeys(project.arrangement)) {
         const notes = tracks.find(x => x.key === parts[part].track)?.notes || [];
+        // Notalar bir kez bölümlere dağıtılır; her klip yalnız kendininkileri çizer.
+        const bySection = sections.map(() => []);
+        let color = null;
+        for (const n of notes) {
+            const i = ranges.findIndex(r => n[1] >= r.start - 0.001 && n[1] < r.end - 0.001);
+            if (i >= 0) bySection[i].push(n);
+        }
         let lo = 127, hi = 0;
         for (const n of notes) { lo = Math.min(lo, n[0]); hi = Math.max(hi, n[0]); }
         const span = Math.max(8, hi - lo + 1);
         for (const clip of ws.querySelectorAll(`.ws-clip[data-part="${part}"]`)) {
             const canvas = clip.querySelector("canvas");
-            const i = sections.findIndex(s => s.id === clip.dataset.studioClip);
-            if (!canvas || i < 0) continue;
+            const i = at.get(clip.dataset.studioClip);
+            if (!canvas || i === undefined) continue;
             const w = canvas.clientWidth, h = canvas.clientHeight;
             canvas.width = Math.round(w * dpr);
             canvas.height = Math.round(h * dpr);
             const g = canvas.getContext("2d");
             g.scale(dpr, dpr);
-            g.fillStyle = getComputedStyle(clip).getPropertyValue("--c").trim() || getComputedStyle(clip).color;
-            const { start, end } = song.sectionRange(sections, i, bpm);
-            for (const n of notes) {
-                if (n[1] < start - 0.001 || n[1] >= end - 0.001) continue;
+            if (!color) { const css = getComputedStyle(clip); color = css.getPropertyValue("--c").trim() || css.color; }   // renk kanala ait
+            g.fillStyle = color;
+            const { start, end } = ranges[i];
+            for (const n of bySection[i]) {
                 const x = (n[1] - start) / (end - start) * w;
                 const y = h - 2 - (n[0] - lo + 0.5) / span * (h - 4);
                 g.fillRect(x, y - 1, Math.max(1.5, (n[2] - n[1]) / (end - start) * w - 0.5), 2);
@@ -1555,16 +1645,15 @@ function renderInspector() {
                     `<button type="button" data-studio-energy="${n}" data-focus="energy-${n}" aria-pressed="${sec.energy === n}">${energyMeter(n, true)}<span>${escapeHtml(t(`studio.energy.${n}`))}</span></button>`).join("")}</div>
             </div>`)}
         ${groupBox(t("studio.chords"), `
-            <div class="ws-chord-preview">${chordBars(sec).map((c, i) =>
+            <div class="ws-chord-preview" data-section="${sec.id}">${chordBars(sec).map((c, i) =>
                 `<span><small>${first + i}</small>${escapeHtml(c.replace(/%/g, "").trim() || "%")}</span>`).join("")}</div>
             <div class="ws-actions">${act("chords-edit", "studio.chords.edit", { cls: "is-wide" })}</div>`)}
         ${part && sec.parts[part] ? groupBox(t("studio.clipTitle", { part: partName(arr, part) }), `
-            <div class="ws-actions">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo, cls: "is-wide" })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost is-danger is-wide" })}</div>`) : ""}
+            <div class="ws-actions">${act("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo, cls: "is-wide", vars: { part: partName(arr, part) } })}${act("clip-remove", "studio.clipRemove", { icon: ICONS.trash, cls: "btn-ghost is-danger is-wide" })}</div>`) : ""}
         ${groupBox(t("studio.insp.generate"), `
             <div class="ws-actions">
                 ${act("listen", "studio.listen", { icon: ICONS.play, cls: "is-wide" })}
                 ${act("regenerate", "studio.regenerate", { icon: ICONS.redo, cls: "is-wide" })}
-                ${act("variation", "studio.variation", { icon: DICE_ICON, cls: "is-wide" })}
             </div>
             <p class="ws-note">${escapeHtml(t("studio.regenerateHint"))}</p>`)}
         ${groupBox(t("studio.insp.arrange"), `
@@ -1637,8 +1726,7 @@ function renderInspector() {
         ${groupBox(t("studio.insp.generate"), `
             <div class="ws-actions">
                 ${act("part-regenerate", "studio.partRegenerate", { icon: ICONS.redo, cls: "is-wide" })}
-                ${act("part-variation", "studio.partVariation", { icon: DICE_ICON, cls: "is-wide" })}
-                ${act("part-variation-here", "studio.partVariationHere", { icon: DICE_ICON, cls: "is-wide", disabled: !sec.parts[P], vars: { section: sectionName(arr.sections, index) } })}
+                ${act("part-regenerate-here", "studio.partRegenerateHere", { icon: ICONS.redo, cls: "is-wide", disabled: !sec.parts[P], vars: { section: sectionName(arr.sections, index) } })}
             </div>
             <p class="ws-note">${escapeHtml(t(role === "melody" ? "studio.partHint.melody" : "studio.partHint"))}</p>`)}`;
     };
@@ -1646,6 +1734,7 @@ function renderInspector() {
     const pane = tab === "song" ? songPane() : tab === "part" ? partPane() : sectionPane();
     box.innerHTML = `<div class="ws-tabs" role="tablist" aria-label="${escapeHtml(t("studio.inspector"))}">${tabs}</div><div class="ws-pane" role="tabpanel" data-tab="${tab}">${pane}</div>`;
     box.scrollTop = scroll;
+    shown = "";   // çalan ölçünün işareti yeni listede de çizilsin
 }
 
 /* ---------------- Değişiklikler ---------------- */
@@ -1696,8 +1785,10 @@ async function change(mutate, notes) {
         const next = structuredClone(prev);
         mutate(next);
         const before = new Map(), after = new Map();
+        let added = false;
         if (notes) {
-            const data = await ensureTracks(id, next, await midi.readNotes(id));
+            const stored = await midi.readNotes(id), data = await ensureTracks(id, next, stored);
+            added = data !== stored;
             for (const [key, list] of Object.entries(notes(data, next, prev))) {
                 const old = data.tracks.find(x => x.key === key).notes;
                 if (JSON.stringify(old) === JSON.stringify(list)) continue;
@@ -1707,8 +1798,8 @@ async function change(mutate, notes) {
         }
         const saved = await saveArrangement(id, next);
         if (after.size) await midi.writeNotes(id, after);
-        // Yalnız nota ya da uzunluk değişince düzenleyici yeniden kurulur: yoksa çalma boşuna kesilir.
-        const rebuild = after.size || next.sections.length !== prev.sections.length || song.totalBars(next.sections) !== song.totalBars(prev.sections);
+        // Notalar açık düzenleyiciye yerinde yazılır, çalma sürer; yalnız iz ya da uzunluk değişince yeniden kurulur.
+        const rebuild = added || !midi.editorRoot(id) || next.sections.length !== prev.sections.length || song.totalBars(next.sections) !== song.totalBars(prev.sections);
         const restore = async (arr, map) => {
             await saveArrangement(id, arr);
             if (map.size) await midi.writeNotes(id, map);
@@ -1867,7 +1958,20 @@ function setClip(index, part, on) {
     return change(a => { a.sections[index].parts[part] = on; }, generateInto([index], [part]));
 }
 
+/** Hızlı art arda basışta üretim kaybolmaz: süren iş bitince bir kez daha çalışır. */
+const REGENERATE = new Set(["generate-all", "regenerate", "clip-regenerate", "part-regenerate-here", "part-regenerate"]);
+let waiting = false;
+async function runWhenIdle(action, anchor) {
+    if (waiting) return;
+    waiting = true;
+    const id = projectId;
+    try { while (busy) await new Promise(r => setTimeout(r, 40)); }
+    finally { waiting = false; }
+    if (projectId === id) await runAction(action, anchor);
+}
+
 function runAction(action, anchor) {
+    if (busy && REGENERATE.has(action)) return runWhenIdle(action, anchor);
     const project = current();
     const arr = project.arrangement;
     const { index: i, part } = selection(arr);
@@ -1881,34 +1985,22 @@ function runAction(action, anchor) {
         case "export": return openExportMenu(anchor);
         case "channel-add": return openChannelMenu(anchor);
         case "channel-remove": return removePart(partNow(arr));
+        // Aynı seed aynı notaları verir: her üretim yalnız istenen klipleri yeni seed'lerle yazar, gerisine dokunmaz.
         case "generate-all":
-            return change(() => {}, generateInto(arr.sections.map((_, n) => n), "all")).then(() => toast(t("studio.generated"), { kind: "info" }));
-        case "regenerate": return change(() => {}, generateInto([i], "all"));
-        case "variation": return varied(change(a => { const s = a.sections[at(a)]; s.seed = randomSeed(); delete s.seeds; }, generateInto([i], "all")));
-        // Aynı seed aynı notaları verir: klip her basışta kendine ait yeni bir seed'le üretilir.
+            return remade(change(a => song.rerollSong(a, song.partKeys(a)), generateInto(arr.sections.map((_, n) => n), "all")), "studio.generated");
+        case "regenerate":
+            return remade(change(a => song.reroll(a, at(a), song.partKeys(a)), generateInto([i], "all")), "studio.sectionDone", { section: sectionName(arr.sections, i) });
         case "clip-regenerate":
-        case "part-variation-here": {
-            const P = action === "clip-regenerate" ? part : partNow(arr);
-            return varied(change(a => { const s = a.sections[at(a)]; s.seeds = { ...s.seeds, [P]: randomSeed() }; }, generateInto([i], [P])));
-        }
+        case "part-regenerate-here": return regenerateClip(i, action === "clip-regenerate" ? part : partNow(arr));
         case "clip-remove": return setClip(i, part, false);
         case "listen": {
             const { start, end } = song.sectionRange(arr.sections, i, bpmOf(project));
             return midi.playRange(projectId, start, end);
         }
         case "audition": return auditionPart(partNow(arr));
-        case "part-regenerate":
-            return change(() => {}, generateInto(arr.sections.map((_, n) => n), [partNow(arr)])).then(ok => { if (ok) toast(t("studio.partDone", { part: partName(arr, partNow(arr)) }), { kind: "info" }); });
-        case "part-variation": {
-            // Aynı türdeki bölümler (ör. bütün nakaratlar) yine birbirinin aynısı kalsın diye tür başına bir seed.
+        case "part-regenerate": {
             const P = partNow(arr);
-            return varied(change(a => {
-                const byType = new Map();
-                for (const s of a.sections) {
-                    if (!byType.has(s.type)) byType.set(s.type, randomSeed());
-                    s.seeds = { ...s.seeds, [P]: byType.get(s.type) };
-                }
-            }, generateInto(arr.sections.map((_, n) => n), [P])));
+            return remade(change(a => song.rerollSong(a, [P]), generateInto(arr.sections.map((_, n) => n), [P])), "studio.partDone", { part: partName(arr, P) });
         }
         case "chords-edit":
             return ws.querySelector('[data-studio="chord-dialog"]').showModal();
@@ -1976,8 +2068,14 @@ function auditionTrack({ instrument, role, key, mode, octave = 0 }) {
     return { key: "audition", notes, instrument, drum: role === "drums", volume: 1 };
 }
 
-/** Yeni çeşit üretildiğini (ve geri alınabildiğini) söyler; düğme sessiz kalmasın. */
-const varied = done => done.then(ok => { if (ok) toast(t("studio.varied"), { kind: "info" }); });
+/** Yalnız bir kanalın bir bölümünü yeniden üretir. */
+function regenerateClip(index, part) {
+    const { sections } = current().arrangement;
+    return remade(change(a => song.reroll(a, index, [part]), generateInto([index], [part])),
+        "studio.clipDone", { part: partName(current().arrangement, part), section: sectionName(sections, index) });
+}
+/** Neyin yeniden üretildiğini (ve geri alınabildiğini) söyler; düğme sessiz kalmasın. */
+const remade = (done, key, vars) => done.then(ok => { if (ok) toast(t(key, vars), { kind: "info", key: "remade" }); });
 const run = (action, anchor) => Promise.resolve(runAction(action, anchor)).catch(report);
 
 function openMore(btn) {
@@ -2072,9 +2170,13 @@ export function handleClick(e) {
         if (clip.classList.contains("is-empty")) setClip(index, part, true).catch(report);
         else { pick(id, part); render(); }
     } else if (head) {
-        pick(head.dataset.studioSection);
+        // Bölüm başlığı ve akor satırı: bölüm seçilir ve başına gidilir (çalıyorsa oradan sürer).
+        const id = head.dataset.studioSection, { sections } = current().arrangement;
+        pick(id);
         tab = "section";
         render();
+        const { start, end } = song.sectionRange(sections, sections.findIndex(s => s.id === id), bpmOf(current()));
+        midi.seekSection(projectId, start, end);
     } else if (ruler) {
         const { sections } = current().arrangement;
         const i = sections.findIndex(s => s.id === ruler.dataset.studioRuler);
@@ -2110,18 +2212,24 @@ function onContext(e) {
     pick(id, part);
     render();
     const anchor = ws.querySelector(part ? `[data-focus="clip-${part}-${id}"]` : `[data-focus="head-${id}"]`);
-    const { sections } = current().arrangement;
+    const arr = current().arrangement, { sections } = arr;
     const index = sections.findIndex(s => s.id === id);
     const r = anchor.getBoundingClientRect();
-    const item = (action, label, extra = {}) => ({ label: t(label), run: () => run(action), ...extra });
+    const item = (action, label, { vars, ...extra } = {}) => ({ label: t(label, vars), run: () => run(action), ...extra });
+    const playing = song.displayParts(arr).filter(p => sections[index].parts[p]);
     openMenu({
         x: e.clientX || r.left, y: e.clientY || r.bottom, restoreFocus: anchor,
-        title: part ? `${partName(current().arrangement, part)} · ${sectionName(sections, index)}` : sectionName(sections, index),
+        title: part ? `${partName(arr, part)} · ${sectionName(sections, index)}` : sectionName(sections, index),
         items: [
-            ...(part ? [item("clip-regenerate", "studio.clipRegenerate", { icon: ICONS.redo, shortcut: "V" }), item("clip-remove", "studio.clipRemove", { icon: ICONS.trash, shortcut: "Del" }), "-"] : []),
+            ...(part ? [item("clip-regenerate", "studio.clipRegenerate", { vars: { part: partName(arr, part) }, icon: ICONS.redo, shortcut: "V" })]
+                : playing.length ? [{
+                    label: t("studio.regenerateOne"), icon: ICONS.redo,
+                    submenu: playing.map(p => ({ label: partName(arr, p), run: () => regenerateClip(index, p).catch(report) }))
+                }] : []),
+            item("regenerate", "studio.regenerate", { icon: ICONS.redo, shortcut: "Shift+V", disabled: !playing.length }),
+            "-",
             item("listen", "studio.listen", { icon: ICONS.play, shortcut: "Enter" }),
-            item("regenerate", "studio.regenerate"),
-            item("variation", "studio.variation", part ? {} : { shortcut: "V" }),
+            ...(part ? [item("clip-remove", "studio.clipRemove", { icon: ICONS.trash, shortcut: "Del" })] : []),
             "-",
             item("duplicate", "midi.duplicate", { icon: ICONS.copy, shortcut: "Ctrl+D" }),
             item("left", "studio.moveLeft", { shortcut: "Alt+←", disabled: index === 0 }),
@@ -2136,6 +2244,10 @@ function onKey(e) {
     if (e.target.name === "studio-bar") return onCellKey(e);
     if (e.defaultPrevented || !e.target.closest(".ws-scroll") || e.target.closest("select, input")) return;
     const arr = current().arrangement;
+    // Çalma seçimi ilerletmiş olabilir: kısayol odaktaki klibe ya da bölüme işler.
+    const target = e.target.closest("[data-studio-clip], [data-studio-section]");
+    const targetId = target?.dataset.studioClip ?? target?.dataset.studioSection;
+    if (targetId && targetId !== selection(arr).section.id) pick(targetId, target.matches("[data-studio-clip]:not(.is-empty)") ? target.dataset.part : null);
     const { index, part } = selection(arr);
     const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (e.code === "Space") run("play");
@@ -2149,7 +2261,7 @@ function onKey(e) {
         }
     } else if (e.key === "Delete" || e.key === "Backspace") run(part ? "clip-remove" : "remove");
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") run("duplicate");
-    else if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey) run(part ? "clip-regenerate" : "variation");
+    else if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey) run(part && !e.shiftKey ? "clip-regenerate" : "regenerate");
     else if (e.key === "Enter" && e.target.closest("[data-studio-section], [data-studio-clip]:not(.is-empty)")) run("listen");
     else return;
     e.preventDefault();   // genel kısayollar (ör. Delete = projeyi sil) devreye girmesin
@@ -2187,11 +2299,7 @@ function onInput(e) {
 function setTone(arr, style, key, mode) {
     const refill = style !== arr.style || mode !== arr.mode;
     const shift = key - arr.key;
-    if (style !== arr.style) {
-        const fresh = song.createArrangement({ template: "blank", style, key, mode });
-        // Tarz değişince temel parçalar tarzın enstrümanlarını alır; ek kanallar kendi seçimini korur.
-        for (const part of song.PARTS) if (arr.parts[part]) Object.assign(arr.parts[part], { instrument: fresh.parts[part].instrument, pattern: "style", octave: 0 });
-    }
+    if (style !== arr.style) song.restyle(arr, style);
     Object.assign(arr, { style, key, mode });
     const cache = new Map();   // aynı akorları paylaşan bölümler yine aynı kalsın
     for (const s of arr.sections) {
