@@ -670,6 +670,7 @@ function cleanArrangement(a) {
     }));
     if (!sections.length) throw Object.assign(new Error("Arrangement has no sections"), { code: "BAD_ARRANGEMENT" });
     return {
+        ...(Number.isFinite(a.seed) ? { seed: int(a.seed, 0, 2 ** 31 - 1, 1) } : {}),   // eski çalışmalarda yok
         style: word(a.style, "pop"), key: int(a.key, 0, 11, 0), mode: MODE_KEYS.includes(a.mode) ? a.mode : "major",
         texture: a.texture === "poly" ? "poly" : "mono", stereo: a.stereo === true, expression: a.expression === true, groove: cleanGroove(a.groove),
         parts: Object.fromEntries(keys.map(k => [k, {

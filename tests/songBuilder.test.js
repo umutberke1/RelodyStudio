@@ -405,3 +405,45 @@ test("orchestral styles use only orchestral instruments; changing style re-orche
     m.restyle(old, "symphonic");
     check(old, "old project");
 });
+
+test("song seed: same seed and settings give the same song, whatever was there before", async () => {
+    const m = await load();
+    const play = arr => JSON.stringify(arr.sections.map((s, i) => [s.chords, m.partKeys(arr).map(p => m.buildPart(arr, i, p, 120))]));
+    for (const style of ["pop", "jazz", "edm", "thm"]) {
+        const a = m.createArrangement({ style, key: 3, seed: 42 }), b = m.createArrangement({ style, key: 3, seed: 7 });
+        const first = play(a);
+        assert.notEqual(play(b), first, style);
+        m.reroll(b, 1, ["bass"]);
+        m.applySong(b, { seed: 42 });
+        assert.equal(play(b), first, `${style}: seed`);
+        // Ayarları değiştirip geri almak da aynı şarkıya döner.
+        m.applySong(a, { key: 8, harmony: "ninth", creativity: 100, density: 3 });
+        assert.notEqual(play(a), first, style);
+        m.applySong(a, { key: 3, harmony: "auto", creativity: 60, density: 2 });
+        assert.equal(play(a), first, `${style}: settings`);
+    }
+});
+
+test("applySong keeps typed chords and, while the seed stays, single clip takes", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ key: 0, seed: 42 });
+    arr.sections[1].chords = "C | F | G | C | C | F | G | C";
+    m.reroll(arr, 1, ["bass"]);
+    const take = arr.sections[1].seeds.bass;
+    m.applySong(arr, { key: 2, humanize: 40 });
+    assert.equal(arr.sections[1].chords, "D | G | A | D | D | G | A | D");
+    assert.equal(arr.sections[1].seeds.bass, take);
+    m.applySong(arr, { seed: 43 });
+    assert.equal(arr.sections[1].chords, "D | G | A | D | D | G | A | D");
+    assert.equal(arr.sections[1].seeds, undefined);
+});
+
+test("applySong on an old composition without a song seed keeps its section seeds", async () => {
+    const m = await load();
+    const arr = m.createArrangement({ seed: 42 });
+    delete arr.seed;
+    arr.sections.forEach((s, i) => { s.seed = 100 + i; });
+    m.applySong(arr, { swing: 30 });
+    assert.deepEqual(arr.sections.map(s => s.seed), arr.sections.map((_, i) => 100 + i));
+    assert.equal("seed" in arr, false);
+});

@@ -424,6 +424,8 @@ body:has(.sh-create) .toasts { bottom: 104px; }
 .ws-pane .is-danger:hover:not(:disabled) { background: var(--danger-wash); }
 .ws-inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-1); align-items: center; }
 .ws-inline .btn { height: 32px; }
+.ws-pending { display: grid; justify-items: start; gap: var(--sp-1); }
+.ws-pane input[name="studio-seed"] { width: 100%; min-width: 0; height: 32px; font: var(--fs-sm) var(--font-mono); }
 
 /* Alttaki nota düzenleyicisi: çalma denetimleri üst çubukta olduğu için kendi şeridi gizlenir
    (öğeler DOM'da kalır, üst çubuk onları sürer). Tam ekranda ve ayrı pencerede görünür. */

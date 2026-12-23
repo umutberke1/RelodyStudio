@@ -197,7 +197,14 @@ export const sectionNames = (sections, typeName) => sections.map((s, i) => {
 export const sectionMarkers = (sections, bpm, typeName) =>
     sectionNames(sections, typeName).map((name, i) => ({ time: sectionRange(sections, i, bpm).start, name }));
 
-const randomSeed =() => Math.floor(Math.random() * 2 ** 31);
+export const MAX_SEED = 2 ** 31 - 1;
+export const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
+/** Şarkı seed'inden bölümün seed'i: aynı tür ve uzunluktaki bölümler ortaktır, seed aynı kaldıkça hiç değişmez. */
+export const sectionSeed = (seed, type, bars) => {
+    let h = seed ^ 0x9e3779b9;
+    for (const c of `${type}:${bars}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
+    return Math.floor(rng(h)() * 2 ** 31);
+};
 export const newSectionId = () => `s${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 4).toString(36)}`;
 
 /** Akor yazısı → ölçü başına yazı. Ölçüler "|" ile ayrılır; "|" yoksa her akor bir ölçüdür. */
@@ -226,16 +233,13 @@ export function transposeChart(text, semitones) {
 export const autoChords = (arr, bars, seed, section) =>
     joinChart(autoChart({ style: arr.style, key: arr.key, mode: arr.mode, bars, seed, harmony: grooveOf(arr).harmony, section, creativity: grooveOf(arr).creativity }));
 
-/** Bütün bölümlerin akorlarını yeni zenginliğe çevirir (yürüyüş aynı kalır). */
-export const enrichAll = (arr, harmony) => { for (const s of arr.sections) s.chords = enrichChart(s.chords, harmony, arr.key); };
-
 /** Aynı türdeki bölümler aynı tohumu ve akorları paylaşır: nakarat her gelişinde aynı duyulur. */
 export function makeSection(arr, type, like, length) {
     const def = SECTION_TYPES[type] || SECTION_TYPES.verse;
     // Uzunluk verilmişse yalnız aynı uzunluktaki eş bölüm ortak alınır (akor yazısı ölçü sayısına bağlı).
     const twin = like || arr.sections.find(x => x.type === type && (!length || x.bars === length));
     const bars = twin?.bars ?? length ?? def.bars;
-    const seed = twin?.seed ?? randomSeed();
+    const seed = twin?.seed ?? (Number.isFinite(arr.seed) ? sectionSeed(arr.seed, type, bars) : randomSeed());
     return {
         id: newSectionId(), type, bars, energy: twin?.energy ?? def.energy, seed,
         parts: Object.fromEntries(partKeys(arr).map(k => [k, twin?.parts?.[k] ?? def.parts[roleOf(arr, k)] ?? false])),
@@ -445,10 +449,10 @@ export function mixLevels(style, channels) {
  * Yeni düzenlemenin başlangıç hâli. sections: [{ type, bars }] verilirse şablonun yerine geçer;
  * channels: kanal listesi (yoksa dört temel parça).
  */
-export function createArrangement({ template = "song", style = "pop", key = 0, mode, sections, channels, creativity, stereo = true } = {}) {
+export function createArrangement({ template = "song", style = "pop", key = 0, mode, sections, channels, creativity, stereo = true, seed = randomSeed() } = {}) {
     const st = STYLES[style] || STYLES.pop;
     const arr = {
-        style, key, mode: MODES[mode] ? mode : st.mode, texture: "mono", stereo: stereo !== false, expression: true, groove: { ...GROOVE_DEFAULTS, ...(Number.isFinite(creativity) ? { creativity: Math.min(100, Math.max(0, Math.round(creativity))) } : {}) },
+        seed, style, key, mode: MODES[mode] ? mode : st.mode, texture: "mono", stereo: stereo !== false, expression: true, groove: { ...GROOVE_DEFAULTS, ...(Number.isFinite(creativity) ? { creativity: Math.min(100, Math.max(0, Math.round(creativity))) } : {}) },
         parts: buildParts(style, channels),
         sections: []
     };
@@ -459,16 +463,52 @@ export function createArrangement({ template = "song", style = "pop", key = 0, m
         if (!c.in || !arr.sections.some(s => c.in.includes(s.type))) return;
         for (const s of arr.sections) if (!c.in.includes(s.type)) s.parts[keys[i]] = false;
     });
-    // Giriş ve çıkış çoğu şarkıda nakaratın akorlarını çalar: şarkı baştan sona tek bir bütün gibi duyulur.
-    const hook = arr.sections.find(s => s.type === "chorus" || s.type === "drop");
-    if (hook) for (const s of arr.sections) {
-        if (s.type !== "intro" && s.type !== "outro") continue;
-        const bars = splitChart(hook.chords);
-        // Çıkış nakaratın son ölçüleriyle biter (tonikte kapanır).
-        const from = s.type === "outro" ? bars.length - (s.bars % bars.length || bars.length) : 0;
-        s.chords = joinChart(Array.from({ length: s.bars }, (_, i) => bars[(from + i) % bars.length]));
-    }
+    for (const s of arr.sections) s.chords = hookChart(arr, s) ?? s.chords;
     return arr;
+}
+
+/**
+ * Giriş ve çıkış çoğu şarkıda nakaratın akorlarını çalar: şarkı baştan sona tek bir bütün gibi duyulur.
+ * Diğer bölümlerde ya da nakarat yoksa null.
+ */
+function hookChart(arr, s) {
+    if (s.type !== "intro" && s.type !== "outro") return null;
+    const bars = splitChart(arr.sections.find(x => x.type === "chorus" || x.type === "drop")?.chords);
+    if (!bars.length) return null;
+    // Çıkış nakaratın son ölçüleriyle biter (tonikte kapanır).
+    const from = s.type === "outro" ? bars.length - (s.bars % bars.length || bars.length) : 0;
+    return joinChart(Array.from({ length: s.bars }, (_, i) => bars[(from + i) % bars.length]));
+}
+
+const GROOVE_FIELDS = Object.keys(GROOVE_DEFAULTS);
+const SONG_FIELDS = ["style", "key", "mode", "texture", "stereo", "expression", "seed"];
+/** Şarkı geneli ayarlar tek düz tabloda (Şarkı sekmesindeki alanlar). */
+export const songSettings = arr => ({ ...grooveOf(arr), ...Object.fromEntries(SONG_FIELDS.map(k => [k, arr[k]])) });
+
+/**
+ * Şarkı geneli ayarları (songSettings alanlarından değişenler) düzenlemeye işler. Aynı yapı, ayarlar ve seed her zaman
+ * aynı şarkıyı verir: elle yazılmamış akorlar yeni ayar ve seed'le baştan kurulur. Elle yazılanlar korunur (ton değişince
+ * taşınır, zenginlik değişince çevrilir); yalnız tarz ya da mod değişince hepsi yeniden yazılır. Kliplere tek tek verilmiş
+ * seed'ler şarkının seed'i değişince silinir.
+ */
+export function applySong(arr, patch) {
+    const next = { ...songSettings(arr), ...patch };
+    const rewrite = next.style !== arr.style || next.mode !== arr.mode;
+    const auto = new Set(arr.sections.filter(s => rewrite || s.chords === hookChart(arr, s) || s.chords === autoChords(arr, s.bars, s.seed, s.type)));
+    const shift = next.key - arr.key, enrich = next.harmony !== grooveOf(arr).harmony, reseed = next.seed !== arr.seed;
+    if (next.style !== arr.style) restyle(arr, next.style);
+    for (const k of SONG_FIELDS) if (next[k] !== undefined) arr[k] = next[k];
+    arr.groove = Object.fromEntries(GROOVE_FIELDS.map(k => [k, next[k]]));
+    for (const s of arr.sections) {
+        if (Number.isFinite(arr.seed)) s.seed = sectionSeed(arr.seed, s.type, s.bars);   // eski çalışmalarda şarkı seed'i yok: bölümünki kalır
+        if (reseed) delete s.seeds;
+        if (auto.has(s)) s.chords = autoChords(arr, s.bars, s.seed, s.type);
+        else {
+            if (shift) s.chords = transposeChart(s.chords, shift);
+            if (enrich) s.chords = enrichChart(s.chords, next.harmony, arr.key);
+        }
+    }
+    for (const s of auto) s.chords = hookChart(arr, s) ?? s.chords;
 }
 
 /** Kalıbın gerçekte çaldığı ritim: "style" seçiliyse tarzınki adıyla karşılaştırılabilsin. */
